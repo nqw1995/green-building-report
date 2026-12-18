@@ -1,0 +1,34 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+.wrap{width:512px;height:512px;padding:26px;box-sizing:border-box}
+.tile{width:100%;height:100%;border-radius:104px;position:relative;overflow:hidden;
+  background:linear-gradient(145deg,#2fa36b 0%,#1b6f47 62%,#12563a 100%);
+  box-shadow:inset 0 2px 0 rgba(255,255,255,.28), inset 0 -18px 40px rgba(0,0,0,.16)}
+.glow{position:absolute;left:-70px;top:-90px;width:330px;height:330px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,255,255,.22),rgba(255,255,255,0) 68%)}
+</style></head><body>
+<div class="wrap"><div class="tile"><div class="glow"></div>
+<svg width="460" height="460" viewBox="0 0 100 100" style="position:absolute;left:26px;top:26px">
+  <!-- 楼体 -->
+  <rect x="24" y="30" width="30" height="52" rx="3" fill="#ffffff"/>
+  <rect x="57" y="42" width="21" height="40" rx="3" fill="#ffffff" opacity=".92"/>
+  <!-- 窗格 -->
+  <g fill="#1b6f47">
+    <rect x="29" y="36" width="7" height="7" rx="1.4"/>
+    <rect x="41" y="36" width="7" height="7" rx="1.4"/>
+    <rect x="29" y="47" width="7" height="7" rx="1.4"/>
+    <rect x="41" y="47" width="7" height="7" rx="1.4"/>
+    <rect x="29" y="58" width="7" height="7" rx="1.4"/>
+    <rect x="62" y="48" width="5.5" height="6" rx="1.2"/>
+    <rect x="70" y="48" width="4" height="6" rx="1.2"/>
+    <rect x="62" y="58" width="5.5" height="6" rx="1.2"/>
+    <rect x="70" y="58" width="4" height="6" rx="1.2"/>
+  </g>
+  <!-- 门 -->
+  <rect x="34" y="69" width="10" height="13" rx="2" fill="#1b6f47" opacity=".85"/>
+  <!-- 叶片 -->
+  <path d="M63 30c-1-9 6-16 15-17 1 10-4 17-15 17z" fill="#8fe3b4"/>
+  <path d="M62 33c3-6 7-9 12-11" stroke="#1b6f47" stroke-width="2.4" stroke-linecap="round" fill="none" opacity=".55"/>
+  <!-- 底部基线 -->
+  <rect x="18" y="83" width="64" height="4" rx="2" fill="#ffffff" opacity=".55"/>
+</svg></div></div></body></html>

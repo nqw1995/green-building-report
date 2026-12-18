@@ -1,0 +1,17 @@
+{
+  "name": "green-building-report",
+  "productName": "绿色建筑自评估报告",
+  "version": "1.0.0",
+  "description": "绿色建筑自评估报告生成系统 GB/T 50378-2019（2024年版）",
+  "main": "main.js",
+  "author": "WorkBuddy",
+  "license": "UNLICENSED",
+  "private": true,
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^33.2.0"
+  },
+  "dependencies": {
+    "@mlightcad/libredwg-web": "^0.9.10"
+  }
+}

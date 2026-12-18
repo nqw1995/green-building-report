@@ -1,0 +1,1529 @@
+/* docx 引擎：在原模板 document.xml 中按「单元格/段落全局序号」写入内容，保留全部格式 */
+const fs = require('fs');
+const JSZip = require('./lib/jszip.min.js');
+const zipSafe = require('./zip-safe.js');
+
+const RE_TC = /<w:tc(?=[\s>])|<\/w:tc>/g;
+const RE_P = /<w:p(?=[\s>])|<\/w:p>/g;
+const RE_WT = /(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g;
+const RE_RUN = /<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g;
+
+function escXml(s) {
+  return String(s == null ? '' : s)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+function escLinesXml(s) {
+  return String(s == null ? '' : s).split(/\r?\n/).map(escXml).join('</w:t><w:br/><w:t xml:space="preserve">');
+}
+
+/* 扫描开始/结束标签，返回 [[start,end]]（顺序 = 文档顺序），兼容自闭合标签如 <w:p/> */
+function scan(xml, re) {
+  const opens = [];
+  const out = [];
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    if (m[0].charAt(1) === '/') {
+      const s = opens.pop();
+      if (s != null) out.push([s, m.index + m[0].length]);
+    } else {
+      const gt = xml.indexOf('>', m.index);
+      if (gt > m.index && xml.charAt(gt - 1) === '/') {
+        out.push([m.index, gt + 1]);
+      } else {
+        opens.push(m.index);
+      }
+    }
+  }
+  return out;
+}
+
+const indexCells = (xml) => scan(xml, new RegExp(RE_TC.source, 'g'));
+const indexParas = (xml) => scan(xml, new RegExp(RE_P.source, 'g'));
+const RE_TR = /<w:tr(?=[\s>])|<\/w:tr>/g;
+const indexRows = (xml) => scan(xml, new RegExp(RE_TR.source, 'g'));
+
+function hasRealText(seg) {
+  const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
+  let m;
+  while ((m = re.exec(seg)) !== null) {
+    if (m[1].replace(/\s|&#160;|&nbsp;/g, '')) return true;
+  }
+  return false;
+}
+
+/* 模板里的复选框是 Word 旧式 ActiveX 控件（w:object > w:control，渲染成一个方框图片）。
+   程序填充是往单元格写「√/□」文字；若不清掉这个控件，报告里就会出现两个方框。
+   这里把含 w:control 的 object 整体去掉，只保留程序写入的方框/对勾文字。 */
+/* 按标签深度整块移除 <tag>...</tag>（含嵌套，如文本框里的 w:drawing 套 w:drawing）。
+   非贪婪正则会在第一个 </tag> 截断嵌套块、留下孤立的闭合标签把 XML 弄坏。 */
+function stripTagBlocks(seg, tag, decide) {
+  if (seg.indexOf('<' + tag) < 0) return seg;
+  const re = new RegExp('<(\\/?)' + tag + '(?=[\\s>/])[^>]*?(/?)>', 'g');
+  let out = '', last = 0, depth = 0, start = -1, m;
+  while ((m = re.exec(seg)) !== null) {
+    const closing = m[1] === '/';
+    const self = m[2] === '/';
+    if (self) {
+      if (depth === 0) {
+        const whole = seg.slice(m.index, m.index + m[0].length);
+        out += seg.slice(last, m.index) + (decide ? decide(whole) : '');
+        last = m.index + m[0].length;
+      }
+      continue;
+    }
+    if (!closing) {
+      if (depth === 0) start = m.index;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0) {
+        const whole = seg.slice(start, m.index + m[0].length);
+        out += seg.slice(last, start) + (decide ? decide(whole) : '');
+        last = m.index + m[0].length;
+      }
+    }
+  }
+  if (depth !== 0) return seg;   /* 标签不配对就不动，避免把内容截断 */
+  return out + seg.slice(last);
+}
+function stripCtlBox(seg) {
+  if (seg.indexOf('<w:control') === -1) return seg;
+  return stripTagBlocks(seg, 'w:object', function (block) {
+    return block.indexOf('<w:control') >= 0 ? '' : block;
+  });
+}
+
+/* OOXML CT_PPr 子元素顺序（ECMA-376）：往 pPr 里加节点必须按这个顺序插，
+   不能一律插到开头，否则 Word 可能报“文件已损坏/需要修复”。 */
+const PPR_ORDER = {
+  pStyle: 0, keepNext: 1, keepLines: 2, pageBreakBefore: 3, framePr: 4, widowControl: 5,
+  numPr: 6, suppressLineNumbers: 7, pBdr: 8, shd: 9, tabs: 10, suppressAutoHyphens: 11,
+  kinsoku: 12, wordWrap: 13, overflowPunct: 14, topLinePunct: 15, autoSpaceDE: 16,
+  autoSpaceDN: 17, bidi: 18, adjustRightInd: 19, snapToGrid: 20, spacing: 21, ind: 22,
+  contextualSpacing: 23, mirrorIndents: 24, suppressOverlap: 25, jc: 26, textDirection: 27,
+  textAlignment: 28, textboxTightWrap: 29, outlineLvl: 30, divId: 31, cnfStyle: 32,
+  rPr: 33, sectPr: 34, pPrChange: 35
+};
+function pprTagOf(frag) {
+  const m = /^<w:([A-Za-z0-9]+)\b/.exec(frag || '');
+  return m ? m[1] : '';
+}
+function pprInsertInner(inner, frag) {
+  const tag = pprTagOf(frag);
+  const rank = tag && PPR_ORDER[tag] != null ? PPR_ORDER[tag] : 36;
+  const re = /<(\/?)(w:[A-Za-z0-9]+)\b[^>]*?(\/?)>/g;
+  let depth = 0, insertAt = inner.length, m;
+  while ((m = re.exec(inner)) !== null) {
+    const closing = m[1] === '/', self = m[3] === '/';
+    if (!closing && depth === 0) {
+      const name = m[2].slice(2);
+      const r = PPR_ORDER[name] != null ? PPR_ORDER[name] : 36;
+      if (r > rank) { insertAt = m.index; break; }
+    }
+    if (closing) depth = Math.max(0, depth - 1);
+    else if (!self) depth++;
+  }
+  return inner.slice(0, insertAt) + frag + inner.slice(insertAt);
+}
+function pprHasDirectChild(inner, tag) {
+  const re = /<(\/?)(w:[A-Za-z0-9_]+)\b[^>]*?(\/?)>/g;
+  const target = 'w:' + tag;
+  let depth = 0, m;
+  while ((m = re.exec(inner)) !== null) {
+    const closing = m[1] === '/', self = m[3] === '/';
+    if (depth === 0 && !closing && m[2] === target) return true;
+    if (closing) depth = Math.max(0, depth - 1);
+    else if (!self) depth++;
+  }
+  return false;
+}
+function pprReplaceDirectChild(pprXml, tag, frag) {
+  const m = /^<w:pPr>([\s\S]*)<\/w:pPr>$/.exec(pprXml || '');
+  if (!m) return pprXml;
+  const inner = m[1];
+  const re = /<(\/?)(w:[A-Za-z0-9_]+)\b[^>]*?(\/?)>/g;
+  const target = 'w:' + tag;
+  let depth = 0, hitStart = -1, hitEnd = -1, match;
+  while ((match = re.exec(inner)) !== null) {
+    const closing = match[1] === '/', self = match[3] === '/';
+    if (depth === 0 && !closing && match[2] === target) {
+      hitStart = match.index;
+      if (self) { hitEnd = re.lastIndex; break; }
+    } else if (hitStart >= 0 && closing && depth === 1 && match[2] === target) {
+      hitEnd = re.lastIndex;
+      break;
+    }
+    if (closing) depth = Math.max(0, depth - 1);
+    else if (!self) depth++;
+  }
+  if (hitStart >= 0 && hitEnd > hitStart) {
+    return '<w:pPr>' + inner.slice(0, hitStart) + frag + inner.slice(hitEnd) + '</w:pPr>';
+  }
+  return '<w:pPr>' + pprInsertInner(inner, frag) + '</w:pPr>';
+}
+function pprAddElement(pprXml, frag) {
+  const m = /^<w:pPr>([\s\S]*)<\/w:pPr>$/.exec(pprXml || '');
+  if (!m) return pprXml;
+  const tag = pprTagOf(frag);
+  if (!tag) return pprXml;
+  /* 仅检查 <w:pPr> 顶层直接子元素，避免误把 <w:rPr> 里的同名节点（如 <w:spacing>）当成段落属性 */
+  if (pprHasDirectChild(m[1], tag)) return pprXml;
+  return '<w:pPr>' + pprInsertInner(m[1], frag) + '</w:pPr>';
+}
+function pprAddInParaBlocks(seg, frags) {
+  return String(seg).replace(/<w:pPr>[\s\S]*?<\/w:pPr>/g, function (b) {
+    let x = b;
+    (frags || []).forEach(function (f) { x = pprAddElement(x, f); });
+    return x;
+  });
+}
+function pprEnsureInPara(seg, frags) {
+  const block = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(seg);
+  if (block) {
+    let b = block[0];
+    (frags || []).forEach(function (f) { b = pprAddElement(b, f); });
+    return seg.slice(0, block.index) + b + seg.slice(block.index + block[0].length);
+  }
+  const pm = /^(<w:p(?=[\s/>])[^>]*>)/.exec(seg);
+  if (!pm) return seg;
+  let inner = '';
+  (frags || []).forEach(function (f) { inner = pprInsertInner(inner, f); });
+  const selfClose = /\/>$/.test(pm[1]);
+  const open = selfClose ? pm[1].replace(/\s*\/>$/, '>') : pm[1];
+  return open + '<w:pPr>' + inner + '</w:pPr>' + (selfClose ? '</w:p>' : '') + seg.slice(pm[1].length);
+}
+
+/* 替换单元格内匹配 ph 的第 k 个文本节点；无 ph 时替换第 0 个；无文本节点时插入 run */
+/* 单元格里第一个「加粗」run 的 rPr —— 用来给占位文字（小字样式）套上标签的格式。
+   封面「建筑类型：____」这类格子：标签是加粗 14pt，占位文字用的是 rStyle 小字，
+   直接替换占位会得到小字不加粗，与标签不一致。 */
+function boldRPr(seg) {
+  const runs = seg.match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g) || [];
+  for (let i = 0; i < runs.length; i++) {
+    const m = runs[i].match(/<w:rPr>[\s\S]*?<\/w:rPr>/);
+    if (m && /<w:b(?:\s+w:val="(?:1|true|on)")?\s*\/>/.test(m[0])) return m[0];
+  }
+  return '';
+}
+
+/* 单元格内多行时，让续行缩进到「第一个字」的位置（悬挂缩进）。
+   封面标签「建设单位名称：」「参与单位名称：」都是 7 个全角字（14pt）→ 98pt = 1960 twips。 */
+function applyHanging(seg, tw) {
+  if (!tw) return seg;
+  const indFrag = '<w:ind w:left="' + tw + '" w:hanging="' + tw + '"/>';
+  return String(seg).replace(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g, function (p) {
+    const bm = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(p);
+    if (bm && /<w:ind\b[^>]*\/>/.test(bm[0])) {
+      const nb = bm[0].replace(/<w:ind\b([^>]*)\/>/, function (all, attrs) {
+        const a = attrs.replace(/\s*w:(?:left|hanging|firstLine|leftChars|hangingChars|firstLineChars)="[^"]*"/g, '');
+        return '<w:ind' + a + ' w:left="' + tw + '" w:hanging="' + tw + '"/>';
+      });
+      return p.slice(0, bm.index) + nb + p.slice(bm.index + bm[0].length);
+    }
+    return pprEnsureInPara(p, [indFrag]);
+  });
+}
+
+function setCellText(seg, value, opt) {
+  seg = stripCtlBox(seg);
+  const raw = String(value == null ? '' : value);
+  const isCbx = raw === '√' || raw === '□';
+  /* 值里有换行时写成 Word 软换行（<w:br/>），续行 <w:t> 同样保留空格 */
+  const v = escLinesXml(raw);
+  const ph = opt && opt.ph;
+  const k = (opt && opt.k) || 0;
+
+  /* 替换模板里的默认文字（「单击或点击此处输入文字」「一星级」这类）时，
+     统一套用同格内标签的加粗字号，避免封面值比标签小一号、还不变粗。
+     只有格内确实存在加粗 run 才继承，普通表格的「点击填写」格不受影响。 */
+  if (ph && !isCbx) {
+    const keep = boldRPr(seg);
+    if (keep) {
+      let seen = 0, done = false;
+      const out2 = seg.replace(RE_RUN, function (run) {
+        if (done) return run;
+        const t = run.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/);
+        if (!t || t[1] !== ph) return run;
+        if (seen++ !== k) return run;
+        done = true;
+        let r2 = /<w:rPr>[\s\S]*?<\/w:rPr>/.test(run)
+          ? run.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/, function () { return keep; })
+          : run.replace(/^(<w:r(?:\s[^>]*)?>)/, function (m, p1) { return p1 + keep; });
+        return r2.replace(t[0], function () { return '<w:t xml:space="preserve">' + v + '</w:t>'; });
+      });
+      if (done) return applyHanging(out2, opt && opt.hanging);
+    }
+  }
+
+  let cnt = 0, hit = false;
+  const out = seg.replace(RE_WT, function (all, open, inner, close) {
+    if (hit) return all;
+    if (ph) {
+      if (inner === ph) {
+        if (cnt === k) { hit = true; return open + v + close; }
+        cnt++;
+      }
+      return all;
+    }
+    hit = true;
+    return open + v + close;
+  });
+  if (hit) return applyHanging(out, opt && opt.hanging);
+
+  const pm = /<w:p(?=[\s/>])[^>]*>/.exec(out);
+  if (!pm) return out;
+  const selfClose = /\/>$/.test(pm[0]);
+  /* 方框/对勾按正文字号略放大，视觉上接近原模板方框大小 */
+  const rpr = isCbx
+    ? '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>'
+    : '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
+  const run = '<w:r>' + rpr + '<w:t xml:space="preserve">'
+    + v + '</w:t></w:r>';
+  if (selfClose) {
+    /* 自闭合段落没有 </w:p>，先展开成开闭标签，run 必须写在段落内部 */
+    const open = pm[0].replace(/\s*\/>$/, '>');
+    const fixed = out.slice(0, pm.index) + open + run + '</w:p>' + out.slice(pm.index + pm[0].length);
+    return applyHanging(fixed, opt && opt.hanging);
+  }
+  let pos = pm.index + pm[0].length;
+  const rest = out.slice(pos);
+  const ppr = rest.match(/^\s*<w:pPr>[\s\S]*?<\/w:pPr>/);
+  if (ppr) pos += ppr[0].length;
+  return applyHanging(out.slice(0, pos) + run + out.slice(pos), opt && opt.hanging);
+}
+
+/* 段落内的「点击填写」域：按顺序替换成实际值，其余文字与格式不动 */
+function fillParaFields(seg, vals) {
+  let cnt = 0;
+  return seg.replace(RE_WT, function (all, open, inner, close) {
+    if (inner.replace(/[\s\u3000]/g, '') !== '点击填写') return all;
+    const k = cnt++;
+    if (k >= vals.length) return all;
+    return open + escLinesXml(vals[k] == null ? '' : vals[k]) + close;
+  });
+}
+
+/* 新增表格行：按行内顶层 <w:tc> 顺序逐格回填，避免纵向合并占位格 / hid 格 / 嵌套表格造成错位。
+   vals[i] === null 表示跳过该格（如纵向合并占位格或 hid 格），若其为合并首行（restart）则转为续接格；
+   alls[i] 为 true 时整格替换为文本，否则仅替换本单元格内的「点击填写」。 */
+function fillRowFields(seg, vals, alls, keepPPr) {
+  const allTcs = scan(seg, new RegExp(RE_TC.source, 'g'));
+  /* 仅保留顶层 <w:tc>（排除嵌套表格里的内层 <w:tc>），按文档顺序排列 */
+  allTcs.sort(function (a, b) { return a[0] - b[0]; });
+  const topTcs = [];
+  let maxEnd = -1;
+  allTcs.forEach(function (r) {
+    if (r[0] >= maxEnd) { topTcs.push(r); maxEnd = r[1]; }
+  });
+  if (!topTcs.length) return seg;
+
+  const out = [];
+  let prev = 0;
+  topTcs.forEach(function (r, k) {
+    out.push(seg.slice(prev, r[0]));
+    const cell = seg.slice(r[0], r[1]);
+    if (k >= vals.length || vals[k] === null) {
+      /* 克隆行里的纵向合并首行（restart）转为续接格并清空文字，避免拆断合并 */
+      if (/<w:vMerge\s+w:val="restart"\s*\/>/.test(cell)) {
+        const c2 = cell.replace(/<w:vMerge\s+w:val="restart"\s*\/>/, '<w:vMerge/>');
+        out.push(cellAllText(c2, '', keepPPr));
+      } else {
+        out.push(cell);
+      }
+    } else if (alls && alls[k]) {
+      out.push(cellAllText(cell, vals[k] == null ? '' : vals[k], keepPPr));
+    } else {
+      out.push(fillParaFields(cell, [vals[k]]));
+    }
+    prev = r[1];
+  });
+  out.push(seg.slice(prev));
+  return out.join('');
+}
+
+/* 复制整张表时逐行回填：只处理顶层 <w:tr>，行内仍按 fillRowFields 的格序对位 */
+function fillTableRows(tableXml, rows) {
+  const trs = indexRows(tableXml).slice().sort(function (a, b) { return a[0] - b[0]; });
+  const top = [];
+  let maxEnd = -1;
+  trs.forEach(function (r) {
+    if (r[0] >= maxEnd) { top.push(r); maxEnd = r[1]; }
+  });
+  const out = [];
+  let prev = 0;
+  top.forEach(function (r, i) {
+    out.push(tableXml.slice(prev, r[0]));
+    let seg = tableXml.slice(r[0], r[1]);
+    const spec = rows[i];
+    if (spec) seg = fillRowFields(seg, spec.vals, spec.alls, true);
+    out.push(seg);
+    prev = r[1];
+  });
+  out.push(tableXml.slice(prev));
+  return out.join('');
+}
+
+/* 找到包含指定单元格的最内层 <w:tbl> 范围；7.2.4 负荷表没有嵌套表，仍取最内层更稳 */
+function findTableRange(xml, pos) {
+  const ranges = scan(xml, /<w:tbl(?=[\s>])|<\/w:tbl>/g);
+  let best = null;
+  ranges.forEach(function (r) {
+    if (r[0] <= pos && pos < r[1] && (!best || (r[1] - r[0]) < (best[1] - best[0]))) best = r;
+  });
+  return best;
+}
+
+/* 单元格内容整体换成文本（用于含复选框/多段填空的单元格）
+   keepPPr=true 时保留原单元格第一段的段落格式（7.2.4 复制负荷表时保持居中） */
+function cellAllText(seg, value, keepPPr) {
+  const m = seg.match(/^<w:tc(?:\s[^>]*)?>\s*<w:tcPr>[\s\S]*?<\/w:tcPr>/);
+  const head = m ? m[0] : (seg.match(/^<w:tc(?:\s[^>]*)?>/) || ['<w:tc>'])[0];
+  let ppr = '<w:pPr><w:jc w:val="left"/></w:pPr>';
+  if (keepPPr) {
+    const rest = seg.slice(head.length);
+    const pm = rest.match(/^\s*<w:p(?:\s[^>]*)?>\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/);
+    ppr = pm ? pm[1] : '<w:pPr><w:jc w:val="center"/></w:pPr>';
+  }
+  return head + '<w:p>' + ppr
+    + '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t xml:space="preserve">'
+    + escLinesXml(value) + '</w:t></w:r></w:p></w:tc>';
+}
+
+/* 单元格内容整体换成图片（保留 tcPr） */
+function cellWithImage(seg, imgXml) {
+  const m = seg.match(/^<w:tc(?:\s[^>]*)?>\s*<w:tcPr>[\s\S]*?<\/w:tcPr>/);
+  if (m) return m[0] + imgXml + '</w:tc>';
+  const m2 = seg.match(/^<w:tc(?:\s[^>]*)?>/);
+  return (m2 ? m2[0] : '<w:tc>') + imgXml + '</w:tc>';
+}
+
+function imageXml(rid, cx, cy, id, name) {
+  return '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>'
+    + '<w:drawing xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    + ' xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+    + '<wp:inline distT="0" distB="0" distL="0" distR="0">'
+    + '<wp:extent cx="' + cx + '" cy="' + cy + '"/>'
+    + '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+    + '<wp:docPr id="' + id + '" name="Picture ' + id + '"/>'
+    + '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+    + '<a:graphic>'
+    + '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+    + '<pic:pic>'
+    + '<pic:nvPicPr><pic:cNvPr id="' + id + '" name="' + escXml(name) + '"/><pic:cNvPicPr/></pic:nvPicPr>'
+    + '<pic:blipFill><a:blip r:embed="' + rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+    + '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>'
+    + '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+    + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+}
+
+function jpegExifOrientation(buf, start, end) {
+  if (end - start < 14 || buf.toString('ascii', start, start + 6) !== 'Exif\0\0') return 1;
+  const tiff = start + 6;
+  const le = buf[tiff] === 0x49 && buf[tiff + 1] === 0x49;
+  const be = buf[tiff] === 0x4D && buf[tiff + 1] === 0x4D;
+  if (!le && !be) return 1;
+  const u16 = off => le ? buf.readUInt16LE(off) : buf.readUInt16BE(off);
+  const u32 = off => le ? buf.readUInt32LE(off) : buf.readUInt32BE(off);
+  const ifdOff = u32(tiff + 4);
+  const ifd = tiff + ifdOff;
+  if (ifd + 2 > end) return 1;
+  const entries = u16(ifd);
+  for (let n = 0; n < entries; n++) {
+    const pos = ifd + 2 + n * 12;
+    if (pos + 12 > end) break;
+    if (u16(pos) === 0x0112) return u16(pos + 8);
+  }
+  return 1;
+}
+
+/* PNG / JPEG / GIF / BMP / WebP 像素尺寸（拿不到或宽高为 0 时退回 1200x800，避免拉伸/不可见） */
+function imageSize(buf) {
+  function ok(w, h) { return (w > 0 && h > 0) ? { w: w, h: h } : { w: 1200, h: 800 }; }
+  if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+    return ok(buf.readUInt32BE(16), buf.readUInt32BE(20));
+  }
+  if (buf.length >= 10 && buf.toString('ascii', 0, 4) === 'GIF8') {
+    return ok(buf.readUInt16LE(6), buf.readUInt16LE(8));
+  }
+  if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4D) {
+    const dib = buf.readUInt32LE(14);
+    if (dib === 12 && buf.length >= 22) {
+      return ok(buf.readUInt16LE(18), buf.readUInt16LE(20));
+    }
+    if (dib >= 40 && buf.length >= 26) {
+      return ok(Math.abs(buf.readInt32LE(18)), Math.abs(buf.readInt32LE(22)));
+    }
+  }
+  if (buf.length >= 20 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    const form = buf.toString('ascii', 12, 16);
+    if (form === 'VP8X' && buf.length >= 30) {
+      return ok(
+        1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+        1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
+      );
+    }
+    if (form === 'VP8L' && buf.length >= 25) {
+      const bits = (buf[21] | (buf[22] << 8) | (buf[23] << 16) | (buf[24] << 24)) >>> 0;
+      return ok(1 + (bits & 0x3FFF), 1 + ((bits >>> 14) & 0x3FFF));
+    }
+    if (form === 'VP8 ' && buf.length >= 30) {
+      /* 关键帧数据从 20 开始：3 字节帧头 + 3 字节起始码 9d 01 2a，随后宽高各 2 字节（低 14 位） */
+      if (buf[23] === 0x9D && buf[24] === 0x01 && buf[25] === 0x2A) {
+        return ok(buf.readUInt16LE(26) & 0x3FFF, buf.readUInt16LE(28) & 0x3FFF);
+      }
+    }
+  }
+  if (buf.length > 4 && buf[0] === 0xFF && buf[1] === 0xD8) {
+    let i = 2, orient = 1;
+    while (i < buf.length - 1) {
+      if (buf[i] !== 0xFF) { i++; continue; }
+      while (i < buf.length && buf[i] === 0xFF) i++;
+      if (i >= buf.length) break;
+      const marker = buf[i++];
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD9)) {
+        if (marker === 0xD9) break;
+        continue;
+      }
+      if (i + 2 > buf.length) break;
+      const len = buf.readUInt16BE(i);
+      if (len < 2 || i + len > buf.length) break;
+      if (marker === 0xE1 && orient === 1) {
+        orient = jpegExifOrientation(buf, i + 2, i + len);
+      }
+      if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+        if (i + 7 <= buf.length) {
+          const h = buf.readUInt16BE(i + 3), w = buf.readUInt16BE(i + 5);
+          return (orient >= 5 && orient <= 8) ? ok(h, w) : ok(w, h);
+        }
+        break;
+      }
+      i += len;
+    }
+  }
+  return { w: 1200, h: 800 };
+}
+
+const EMU_PER_CM = 360000;
+const MAX_W = Math.round(14.6 * EMU_PER_CM);
+
+/* 整段替换：第一个文本节点写值，其余清空 */
+/* 段落内的图片类元素：ActiveX 复选框、VML 图形（w:pict）、内嵌图。
+   把这些整段重写时都要清掉，否则会留下原模板的「☐达标 ☐不达标」图片，和写进去的文字重复 */
+function stripParaDecor(seg) {
+  let s = stripTagBlocks(seg, 'w:object');
+  s = stripTagBlocks(s, 'w:pict');
+  s = stripTagBlocks(s, 'w:drawing');
+  return s;
+}
+
+function replaceParaText(seg, value, cleanAll, rprFix) {
+  /* 模板选项段落里的复选框是 ActiveX 控件（w:object>w:control，渲染成方框图片）。
+     整段重写时必须先清掉，否则文字换了、方框还在，末尾会残留一串 □ */
+  seg = stripCtlBox(seg);
+  if (cleanAll) seg = stripParaDecor(seg);
+  const v = escLinesXml(value);
+  let used = false;
+  const out2 = seg.replace(RE_WT, function (all, open, inner, close) {
+    if (!used) { used = true; return open + v + close; }
+    return open + close;
+  });
+  if (used) return out2;
+  /* 段落里一个 w:t 都没有（模板把「☐达标 ☐不达标」做成图片）：直接在 pPr 后补一个 run */
+  const ppr = out2.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
+  const rprM = ppr ? ppr[0].match(/<w:rPr>[\s\S]*?<\/w:rPr>/) : null;
+  const rpr = rprFix || (rprM ? rprM[0] : '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>');
+  const run = '<w:r>' + rpr + '<w:t xml:space="preserve">' + v + '</w:t></w:r>';
+  if (ppr) {
+    const pos = out2.indexOf(ppr[0]) + ppr[0].length;
+    return out2.slice(0, pos) + run + out2.slice(pos);
+  }
+  const pm = out2.match(/<w:p(?=[\s/>])[^>]*>/);
+  if (!pm) return out2;
+  if (/\/>$/.test(pm[0])) {
+    const open = pm[0].replace(/\s*\/>$/, '>');
+    return out2.slice(0, pm.index) + open + run + '</w:p>' + out2.slice(pm.index + pm[0].length);
+  }
+  const p2 = pm.index + pm[0].length;
+  return out2.slice(0, p2) + run + out2.slice(p2);
+}
+
+/* 整段重写：保留 pPr，正文换成一个 run（用于段落内带复选框的地方） */
+function paraAllText(seg, value) {
+  seg = stripCtlBox(seg);          /* 同上：先去掉 ActiveX 复选框 */
+  const m = seg.match(/^<w:p(?:\s[^>]*)?>\s*<w:pPr>[\s\S]*?<\/w:pPr>/);
+  let head = m ? m[0] : (seg.match(/^<w:p(?=[\s/>])[^>]*>/) || ['<w:p>'])[0];
+  if (/\/>$/.test(head)) head = head.replace(/\s*\/>$/, '>');
+  /* 值里的 \n 换成 Word 的换行符，保留模板里同一段落内的分行 */
+  const runs = String(value).split(/\r?\n/).map(function (line, i) {
+    return (i ? '<w:r><w:br/></w:r>' : '') +
+      '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t xml:space="preserve">' +
+      escXml(line) + '</w:t></w:r>';
+  }).join('');
+  return head + runs + '</w:p>';
+}
+
+/* 按段落纯文本查找。
+   模板里的选项段落形如「题干：是、否」，而 data 里只存了选项（raw = "是、否"），
+   有的段落还夹着 ActiveX 复选框（文字被拆成多个 run），所以不能只做「完全相等」：
+   依次尝试 ①原文相等 ②题干+选项规范化相等/包含 ③仅选项规范化相等/包含，
+   并且优先在本条文（scope）的段落范围内找，避免同一条里多个「是否」串位。 */
+const normPara = function (s) {
+  return String(s)
+    .replace(/点击填写|单击或点击此处输入文字。?/g, '')   /* 模板占位文字，data 里没有 */
+    .replace(/[\s\u3000、，,；;／\/|｜·]+/g, '');
+};
+
+/* 段落文本缓存按「每次导出」独立保存（返回对象给本次调用持有），不再放模块级变量：
+   多窗口并发导出时互不覆盖，导出结束随调用释放。 */
+function buildParaCache(xml, paras) {
+  const text = paras.map(function (r) {
+    const seg = xml.slice(r[0], r[1]);
+    const hits = seg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [];
+    return hits.map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]/g, '');
+  });
+  return { text: text, norm: text.map(normPara) };
+}
+
+/* 条文段落范围：段落以「条文号开头」为界（取最后一次出现，避开目录页） */
+function buildScopeRanges(textArr, scopeIds) {
+  const start = {};
+  for (let i = 0; i < textArr.length; i++) {
+    const m = /^(\d+\.\d+(?:\.\d+)?)(?![\d.])/.exec(textArr[i]);
+    if (m && scopeIds.has(m[1])) start[m[1]] = i;
+  }
+  const ids = Object.keys(start).sort(function (a, b) { return start[a] - start[b]; });
+  const range = {};
+  ids.forEach(function (id, k) {
+    range[id] = [start[id], k + 1 < ids.length ? start[ids[k + 1]] : textArr.length];
+  });
+  return range;
+}
+
+function findParaByText(xml, paras, old, opt, pc) {
+  const T = pc.text, N = pc.norm;
+  const o = opt || {};
+  const used = o.used || null;   /* 已被别的选项块占用的段落（住宅/公建各一套时按顺序各配一段） */
+  const free = function (i) { return !used || !used.has(i); };
+  const key = String(old).replace(/[\s\u3000]/g, '');
+  const head = String(o.head || '');
+  const headKey = head.replace(/[\s\u3000：:]/g, '');
+  const rawKey = key.replace(/[：:]/g, '');
+  /* data 里 raw 有的已含题干，避免拼两遍 */
+  const withHead = (headKey && rawKey.indexOf(headKey) !== 0) ? normPara(head + old) : normPara(old);
+  const rawNorm = normPara(old);
+  const rg = (o.range && o.scope && o.range[o.scope]) || null;
+  const from = rg ? rg[0] : 0, to = rg ? rg[1] : T.length;
+  let i;
+  if (o.strict && rg) {
+    /* 只在自己条文范围内找，不全局兜底（否则会抢到下一条的段落） */
+    for (i = from; i < to; i++) if (free(i) && T[i] === key) return i;
+    for (i = from; i < to; i++) if (free(i) && N[i] === withHead) return i;
+    for (i = from; i < to; i++) if (free(i) && N[i].indexOf(withHead) >= 0) return i;
+    return -1;
+  }
+  for (i = from; i < to; i++) if (free(i) && T[i] === key) return i;
+  for (i = from; i < to; i++) if (free(i) && N[i] === withHead) return i;
+  for (i = from; i < to; i++) if (free(i) && N[i].indexOf(withHead) >= 0) return i;
+  for (i = from; i < to; i++) if (free(i) && N[i] === rawNorm) return i;
+  for (i = from; i < to; i++) if (free(i) && N[i].indexOf(rawNorm) >= 0) return i;
+  /* 兜底：全文范围（保持旧行为） */
+  for (i = 0; i < T.length; i++) if (free(i) && T[i] === key) return i;
+  for (i = 0; i < T.length; i++) if (free(i) && N[i] === rawNorm) return i;
+  return -1;
+}
+
+/* 把内容控件（sdt）外壳整层剥掉，只留里面的内容（run / 段落 / 表格）。
+   从最内层开始剥（内容里不能再含 <w:sdt>），循环到没有为止，避免嵌套时配对错位。 */
+function unwrapSdt(xml) {
+  let out = xml;
+  for (let guard = 0; guard < 30; guard++) {
+    let changed = false;
+    out = out.replace(/<w:sdt(?:\s[^>]*)?>((?:(?!<w:sdt(?=[\s>]))[\s\S])*?)<\/w:sdt>/g, function (all, inner) {
+      changed = true;
+      let x = inner.replace(/<w:sdtPr(?:\s[^>]*)?>[\s\S]*?<\/w:sdtPr>|<w:sdtPr(?:\s[^>]*)?\/>/g, '');
+      /* sdtEndPr 也要一起删：只删 sdtPr/sdtContent 会留下孤立的 sdtEndPr，
+         XML 结构虽然合法，但 Word 会直接报「文件打开错误」（WPS 能开） */
+      x = x.replace(/<w:sdtEndPr(?:\s[^>]*)?>[\s\S]*?<\/w:sdtEndPr>|<w:sdtEndPr(?:\s[^>]*)?\/>/g, '');
+      const cm = x.match(/<w:sdtContent(?:\s[^>]*)?>([\s\S]*)<\/w:sdtContent>/);
+      if (cm) return cm[1];
+      return x.replace(/<w:sdtContent(?:\s[^>]*)?\/>/g, '');
+    });
+    if (!changed) break;
+  }
+  return out;
+}
+
+/* ================= 版式收口 ================= */
+/* 一、封面：「深圳市绿色建筑协会 编制 V5.0」必须留在第 1 页、且落在模板的底部位置。
+   模板里这张封面表是「浮动表格」（tblpPr，浮在正文流之外），协会行靠表格后面 4 段空行顶到底部；
+   项目名称/建设单位/参与单位一多行，表格长高，协会行要么被挤到紧贴表格（位置偏高），要么翻到第 2 页。
+   做法：协会行改成「页面级固定框架段落」（framePr vAnchor=page），钉在距页顶 712.5pt 处
+   （与模板实测文字顶 716.5pt 一致）；表格后的 4 段空行压到最小，避免把分页符顶到下一页。 */
+const EMU_CM = 360000;
+const TW_PER_CM = 567;
+const COVER_ROWS = 3;        /* 封面里会被单位名称撑高的行：项目名称 / 建设单位 / 参与单位 */
+
+function cellPlain(seg) {
+  return seg.split(/<w:br[^>]*\/>/).map(function (part) {
+    const hits = part.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [];
+    return hits.map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('');
+  }).join('\n');
+}
+
+/* 估算一段文字在给定单元格宽度里占几行（全角按 14pt=280 twips、半角按 150 twips） */
+function estLines(text, widthTw) {
+  const usable = Math.max(800, (widthTw || 6342) - 260);
+  let n = 0;
+  String(text == null ? '' : text).split('\n').forEach(function (line) {
+    let w = 0;
+    for (let i = 0; i < line.length; i++) {
+      const c = line.codePointAt(i);
+      w += c < 128 ? 150 : 280;
+      if (c > 0xFFFF) i++;
+    }
+    n += Math.max(1, Math.ceil(w / usable));
+  });
+  return n;
+}
+
+function coverParts(docXml) {
+  const paras = indexParas(docXml);
+  const tbls = scan(docXml, /<w:tbl(?=[\s>])|<\/w:tbl>/g);
+  let anchor = -1;
+  for (let i = 0; i < paras.length; i++) {
+    const t = cellPlain(docXml.slice(paras[i][0], paras[i][1]));
+    if (t.indexOf('绿色建筑协会') >= 0 && t.indexOf('编制') >= 0) { anchor = i; break; }
+  }
+  if (anchor < 0) return null;
+  const tbl = tbls.filter(function (t) { return t[1] <= paras[anchor][0]; }).pop() || null;
+  const spacers = [];
+  for (let i = anchor - 1; i >= 0 && spacers.length < 6; i--) {
+    const seg = docXml.slice(paras[i][0], paras[i][1]);
+    if (cellPlain(seg).trim()) break;
+    if (/<w:drawing|<w:pict|v:imagedata/.test(seg)) break;
+    spacers.push(i);          /* 由近及远：spacers[0] 紧贴协会行 */
+  }
+  return { paras: paras, tbl: tbl, spacers: spacers, anchor: anchor };
+}
+
+function fitCover(xmlOrig, xml) {
+  if (process.env.COVER_OFF === '1') return xml;
+  const a = coverParts(xmlOrig), b = coverParts(xml);
+  if (!a || !b || !a.tbl || !b.tbl) return xml;
+
+  /* 封面单元格的字号、行距、表格结构一律保持模板原样，只在「单位名称多到换行」把整张表撑高、
+     模板下面那 4 行空行已经顶不住时，才动那 4 行不可见的空行（协会行本身仍是模板原来的段落）。 */
+  const tblNew = xml.slice(b.tbl[0], b.tbl[1]);
+  const rowLines = function (tblSeg) {
+    const out = [];
+    const rows = tblSeg.match(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g) || [];
+    rows.forEach(function (r) {
+      /* 同一单元格内多段分别折行后逐段累加，行高取本行各单元格中的最大值；
+         不能对整行所有段落取最大值，否则多段单位名称会被当成只占 1 行。 */
+      let ln = 1;
+      (r.match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) || []).forEach(function (cell) {
+        let cellLn = 0;
+        (cell.match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || []).forEach(function (p) {
+          cellLn += estLines(cellPlain(p), 6462);
+        });
+        if (cellLn > ln) ln = cellLn;
+      });
+      out.push(ln);
+    });
+    return out;
+  };
+  const lines = rowLines(tblNew);       /* 只看前 3 行（项目名称 / 建设单位 / 参与单位）：表是被这三行撑高的 */
+  let extra = 0;                       /* 比模板多出来的行数 */
+  let units = 1;                       /* 一行里最多几家单位 */
+  for (let i = 0; i < COVER_ROWS; i++) {
+    extra += Math.max(0, (lines[i] || 1) - 1);
+    units = Math.max(units, lines[i] || 1);
+  }
+  /* 不管有没有换行，协会行一律钉死：参与单位 1 家还是 6 家，它都停在同一高度 */
+  if (extra <= 0) return pinAssoc(xml);
+
+  /* 每行 3 家以上单位时，模板那 4 行空行再怎么让也放不下，才动封面单元格的行距 */
+  const tighten = extra >= 4 || units >= 3;
+  let tblFix = tblNew;
+  if (tighten) {
+    /* 行距收到单倍（1.1cm → 0.55cm 一行），两三行文字仍落在模板 1.2cm 的行高里，表格不再长高 */
+    tblFix = pprAddInParaBlocks(tblNew, ['<w:snapToGrid w:val="0"/>'])
+      .replace(/ w:line="288" w:lineRule="auto"/g, ' w:line="240" w:lineRule="auto"');
+    if (units >= 5) {
+      /* 每行 5 家以上，再收一档字号 */
+      tblFix = tblFix.replace(/<w:sz w:val="28"\/>/g, '<w:sz w:val="24"/>')
+        .replace(/<w:szCs w:val="28"\/>/g, '<w:szCs w:val="24"/>');
+    }
+  }
+  /* 协会行钉在封面页底部（距页顶 719pt），不再依赖那 4 段空行的高度；
+     空行本身压到最小，否则表格长高后会把后面的分页符顶到第 2 页、多出一张空白页 */
+  let out = xml.slice(0, b.tbl[0]) + tblFix + xml.slice(b.tbl[1]);
+  return pinAssoc(out);
+}
+
+/* 把「深圳市绿色建筑协会 编制 V5.0」改成页面级固定框架（framePr）
+   y = 14380 twips = 719pt：模板实测文字顶 Word 716.5pt / WPS 729.4pt，取中间值，
+   两种阅读器里都落在封面底部同一档，且不会压到页脚 */
+const COVER_ASSOC_Y = 14380;
+
+function pinAssoc(xml) {
+  const p = coverParts(xml);
+  if (!p || p.anchor < 0) return xml;
+  const t = p.paras;
+  const jobs = [];
+  p.spacers.forEach(function (i) {
+    const seg = xml.slice(t[i][0], t[i][1]);
+    const sp = '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>';
+    const block = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(seg);
+    let ns;
+    if (block) {
+      ns = seg.slice(0, block.index) + pprReplaceDirectChild(block[0], 'spacing', sp) + seg.slice(block.index + block[0].length);
+    } else {
+      ns = pprEnsureInPara(seg, [sp]);
+    }
+    jobs.push({ s: t[i][0], e: t[i][1], xml: ns });
+  });
+  const seg = xml.slice(t[p.anchor][0], t[p.anchor][1]);
+  const fp = '<w:framePr w:w="8300" w:h="44" w:hRule="atLeast" w:wrap="none"'
+    + ' w:vAnchor="page" w:hAnchor="page" w:y="' + COVER_ASSOC_Y + '" w:xAlign="center"/>';
+  const ns = pprEnsureInPara(seg, [fp]);
+  jobs.push({ s: t[p.anchor][0], e: t[p.anchor][1], xml: ns });
+  jobs.sort(function (x, y) { return y.s - x.s; });
+  let out = xml;
+  jobs.forEach(function (j) { out = out.slice(0, j.s) + j.xml + out.slice(j.e); });
+  return out;
+}
+
+/* 二、效果图 / 总平面图：图注与图片各占一页，图注孤零零留在上一页。
+   两件事：① 图片所在的表格行高按图片实际高度收口（模板固定留了 10cm 空框，图小就一大片空白）；
+   ② 给图注段落加 keepNext，使它和下面的图片表格永远同页。 */
+function fixImageBlocks(xml) {
+  const tbls = scan(xml, /<w:tbl(?=[\s>])|<\/w:tbl>/g);
+  const rows = scan(xml, /<w:tr(?=[\s>])|<\/w:tr>/g);
+  const paras = indexParas(xml);
+  const jobs = [];
+  const seenRows = new Set();
+  const seenParas = new Set();
+  tbls.forEach(function (t) {
+    const seg = xml.slice(t[0], t[1]);
+    if (seg.indexOf('name="image_gb_') < 0) return;
+    rows.forEach(function (r) {
+      if (r[0] < t[0] || r[1] > t[1]) return;
+      const rk = r[0] + ':' + r[1];
+      if (seenRows.has(rk)) return;
+      seenRows.add(rk);
+      const rs = xml.slice(r[0], r[1]);
+      const ext = rs.match(/<wp:extent cx="\d+" cy="(\d+)"\/>/);
+      if (!ext) return;
+      const tw = Math.round(+ext[1] / EMU_CM * 567) + 180;
+      const rs2 = /<w:trHeight[^>]*\/>/.test(rs)
+        ? rs.replace(/<w:trHeight[^>]*\/>/, '<w:trHeight w:val="' + tw + '" w:hRule="atLeast"/>')
+        : rs.replace(/<w:trPr>/, '<w:trPr><w:trHeight w:val="' + tw + '" w:hRule="atLeast"/>');
+      if (rs2 !== rs) jobs.push({ s: r[0], e: r[1], xml: rs2 });
+    });
+    /* 图注和图片表格之间可能隔着空段：往前跳过空段找图注，图注和这些空段一起加 keepNext，
+     否则只给紧挨表格的空段加样式，图注仍可能被分到上一页。 */
+    let pi = -1;
+    const gaps = [];
+    for (let i = paras.length - 1; i >= 0; i--) {
+      if (paras[i][1] > t[0]) continue;
+      const inOtherTbl = tbls.some(function (b) {
+        return b[0] < t[0] && b[0] <= paras[i][0] && paras[i][1] <= b[1];
+      });
+      if (inOtherTbl) break;
+      const seg = xml.slice(paras[i][0], paras[i][1]);
+      const ftxt = cellPlain(seg).replace(/\s/g, '');
+      if (!ftxt) {
+        if (gaps.length < 6) gaps.push(i);
+        continue;
+      }
+      pi = i;
+      break;
+    }
+    if (pi >= 0) {
+      const ps = xml.slice(paras[pi][0], paras[pi][1]);
+      const txt = cellPlain(ps).replace(/\s/g, '');
+      if (txt && txt.length < 140) {
+        if (!seenParas.has(pi)) {
+          seenParas.add(pi);
+          if (!/<w:keepNext\b/.test(ps)) {
+            jobs.push({ s: paras[pi][0], e: paras[pi][1], xml: pprEnsureInPara(ps, ['<w:keepNext/>', '<w:keepLines/>']) });
+          }
+        }
+        gaps.forEach(function (gi) {
+          if (seenParas.has(gi)) return;
+          seenParas.add(gi);
+          const gs = xml.slice(paras[gi][0], paras[gi][1]);
+          if (/<w:keepNext\b/.test(gs)) return;
+          jobs.push({ s: paras[gi][0], e: paras[gi][1], xml: pprEnsureInPara(gs, ['<w:keepNext/>']) });
+        });
+      }
+    }
+  });
+  let out = xml;
+  jobs.sort(function (x, y) { return y.s - x.s; });
+  jobs.forEach(function (j) { out = out.slice(0, j.s) + j.xml + out.slice(j.e); });
+  return out;
+}
+
+function addPageBreakBefore(seg) {
+  if (!seg || /<w:pageBreakBefore\b/.test(seg)) return seg;
+  return pprEnsureInPara(seg, ['<w:pageBreakBefore/>']);
+}
+
+/* 克隆表/行的隐形身份标记。
+   <!--gb_dup--> 这类 XML 注释在 Word / WPS 重存时会被整段剥掉，所以正文里再放两个 Word 认得的标记：
+   表格用 tblPr 里的 tblCaption（表格替代文字，正文不显示），表和行都加一个下划线开头的隐藏书签。
+   导入端优先读书签，其次读 tblCaption，两者都没有才退回“紧邻主表/超出行”的结构推断。 */
+let GB_BM_SEQ = 910000;
+function gbBmName(tag) {
+  return '_gb_' + String(tag || '').replace(/[^A-Za-z0-9_]/g, '_').slice(0, 34);
+}
+function gbMark(tag) {
+  const id = GB_BM_SEQ++;
+  return '<w:bookmarkStart w:id="' + id + '" w:name="' + gbBmName(tag) + '"/><w:bookmarkEnd w:id="' + id + '"/>';
+}
+/* 书签是 run 级元素，只能落在段落里；段落首个 pPr 必须留在最前，否则 Word 报结构错误 */
+function gbIntoFirstPara(seg, marker) {
+  const m = /<w:p(?:\s[^>]*)?(\/?)>/.exec(seg);
+  if (!m) return seg;
+  if (m[1] === '/') {
+    return seg.slice(0, m.index) + '<w:p>' + marker + '</w:p>' + seg.slice(m.index + m[0].length);
+  }
+  const at = m.index + m[0].length;
+  const pp = /^<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>/.exec(seg.slice(at));
+  if (pp) return seg.slice(0, at) + pp[0] + marker + seg.slice(at + pp[0].length);
+  return seg.slice(0, at) + marker + seg.slice(at);
+}
+/* tblCaption 在 CT_TblPr 里排在 tblLook 之后、tblDescription / tblPrChange 之前 */
+function gbTblCaption(seg, tag) {
+  let out = String(seg || '').replace(/<w:tblCaption\b[^>]*\/>/g, '');
+  const cap = '<w:tblCaption w:val="gb_tbl:' + String(tag) + '"/>';
+  if (/<w:tblPr\/>/.test(out)) return out.replace('<w:tblPr/>', '<w:tblPr>' + cap + '</w:tblPr>');
+  const m = /<w:tblPr(?:\s[^>]*)?>/.exec(out);
+  if (!m) return out;                    /* 没有 tblPr 就不硬加，免得结构非法 */
+  const start = m.index + m[0].length;
+  const end = out.indexOf('</w:tblPr>', start);
+  if (end < 0) return out;
+  const inner = out.slice(start, end);
+  let cut = -1;
+  ['<w:tblDescription', '<w:tblPrChange'].forEach(function (k) {
+    const i = inner.indexOf(k);
+    if (i >= 0 && (cut < 0 || i < cut)) cut = i;
+  });
+  const at = cut >= 0 ? start + cut : end;
+  return out.slice(0, at) + cap + out.slice(at);
+}
+
+function renderRowDup(fullXml, op) {
+  const seg = fullXml.slice(op.tr[0], op.tr[1]);
+  let dup = '';
+  op.rows.forEach(function (vals, ri) {
+    /* 复制行里的书签如果保留，会和原行重名（Word 报重复书签/链接错乱）；表内无需保留，清掉 */
+    let one = fillRowFields(seg, vals, op.alls && op.alls[ri]);
+    one = one.replace(/<w:bookmarkStart\b[^>]*\/>/g, '').replace(/<w:bookmarkEnd\b[^>]*\/>/g, '')
+      .replace(/<w:bookmarkStart\b[^>]*>[\s\S]*?<\/w:bookmarkStart>/g, '').replace(/<w:bookmarkEnd\b[^>]*>[\s\S]*?<\/w:bookmarkEnd>/g, '');
+    if (op.tag) one = gbIntoFirstPara(one, gbMark(op.tag + '_' + (ri + 1)));
+    dup += '<!--gb_dup-->' + one;
+  });
+  return dup;
+}
+
+function renderTableDup(op) {
+  /* 两张表之间必须留一个空段，否则 Word 会把相邻的 <w:tbl> 视觉上并成一张 */
+  const gap = '<w:p><w:pPr><w:spacing w:before="80" w:after="80"/></w:pPr></w:p>';
+  if (op.side === 'before') {
+    return op.clones.map(function (one) { return '<!--gb_dup_tbl-->' + one + gap; }).join('');
+  }
+  return op.clones.map(function (one) { return gap + '<!--gb_dup_tbl-->' + one; }).join('');
+}
+
+/* 把内层操作应用到外层片段里（坐标按外层片段起点折算）；嵌套操作不再被当重叠丢弃 */
+function applyNestedOps(xml, base, innerOps, fullXml) {
+  if (!innerOps || !innerOps.length) return xml;
+  innerOps.sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); });
+  let out = '', prev = 0;
+  innerOps.forEach(function (o) {
+    const ls = o.s - base, le = o.e - base;
+    if (ls < prev || le > xml.length) return;
+    out += xml.slice(prev, ls);
+    out += applyOpSegment(xml.slice(ls, le), o, fullXml);
+    prev = le;
+  });
+  out += xml.slice(prev);
+  return out;
+}
+
+/* 单个操作作用于它自己的片段（段落/单元格/插入点） */
+function applyOpSegment(seg, op, fullXml) {
+  let out = seg;
+  if (op.kind === 'text') {
+    if (op.innerOps && op.innerOps.length) out = applyNestedOps(out, op.s, op.innerOps, fullXml);
+    op.fs.forEach(function (f) {
+      if ((f.v == null || f.v === '') && !hasRealText(out)) return;
+      out = setCellText(out, f.v, { ph: f.ph, k: f.k, hanging: f.hanging });
+    });
+    return out;
+  }
+  if (op.kind === 'rowDup') return renderRowDup(fullXml || '', op);
+  if (op.kind === 'tableDup') return renderTableDup(op);
+  if (op.kind === 'pageBreak') return addPageBreakBefore(out);
+  if (op.kind === 'paraText') {
+    out = replaceParaText(out, op.f.v, op.f.cleanAll, op.f.rpr);
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'paraAll') {
+    out = paraAllText(out, op.v);
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'paraFill') {
+    out = fillParaFields(out, op.vals);
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'cellAll') {
+    out = cellAllText(out, op.v || '');
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'img') {
+    out = cellWithImage(out, op.xml);
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'para') {
+    return '<w:p><w:pPr><w:spacing w:before="60" w:after="60"/><w:ind w:firstLine="420"/></w:pPr>'
+      + '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t xml:space="preserve">'
+      + escLinesXml(op.f.v) + '</w:t></w:r></w:p>';
+  }
+  return out;
+}
+
+/* 导出后校验：只检查会导致 Word 打不开或图片丢失的结构性问题，不扫描普通文案。
+   在写盘前对生成的 Buffer 调用；校验失败直接抛错，不把坏文件覆盖到用户目标路径。 */
+function _xmlAttr(tag, name) {
+  const m = new RegExp('\\b' + name + '="([^"]*)"', 'i').exec(tag) ||
+    new RegExp("\\b" + name + "='([^']*)'", 'i').exec(tag);
+  return m ? m[1] : null;
+}
+function _resolveRelTarget(relsPath, target) {
+  let t = String(target || '').replace(/\\/g, '/');
+  if (!t || /^[a-z][a-z0-9+.-]*:/i.test(t)) return '';
+  if (t.charAt(0) === '/') t = t.replace(/^\/+/, '');
+  else {
+    let base = relsPath.replace(/[^/]+$/, '');
+    if (base === '_rels/') base = '';
+    else base = base.replace(/\/_rels\/$/, '/');
+    t = base + t;
+  }
+  const out = [];
+  t.split('/').forEach(function (p) {
+    if (!p || p === '.') return;
+    if (p === '..') { if (out.length) out.pop(); return; }
+    out.push(p);
+  });
+  return out.join('/');
+}
+async function verifyDocx(buf, opts) {
+  opts = opts || {};
+  const errors = [];
+  let zip;
+  try {
+    zip = await zipSafe.loadZipSafe(buf, zipSafe.LIMITS.EXTRACT);
+  } catch (e) {
+    return { ok: false, errors: ['zip 包无法重新打开：' + String(e && e.message || e)] };
+  }
+  ['[Content_Types].xml', 'word/document.xml', 'word/_rels/document.xml.rels'].forEach(function (p) {
+    if (!zip.file(p)) errors.push('缺少必需文件 ' + p);
+  });
+  const docFile = zip.file('word/document.xml');
+  if (docFile) {
+    try {
+      const xml = await docFile.async('string');
+      if (/<w:sdt(?=[\s>\/])/.test(xml)) errors.push('正文仍残留内容控件 w:sdt');
+    } catch (e2) { errors.push('word/document.xml 无法读取'); }
+  }
+  const stFile = zip.file('word/settings.xml');
+  if (stFile) {
+    try {
+      const sx = await stFile.async('string');
+      if (/<w:documentProtection(?=[\s>\/])/.test(sx)) errors.push('settings.xml 仍残留 documentProtection');
+    } catch (e3) { errors.push('word/settings.xml 无法读取'); }
+  }
+  const relPaths = Object.keys(zip.files).filter(function (n) {
+    return !zip.files[n].dir && /\.rels$/i.test(n);
+  });
+  const refs = new Set();
+  for (let i = 0; i < relPaths.length; i++) {
+    const rp = relPaths[i];
+    let txt = '';
+    try { txt = await zip.file(rp).async('string'); }
+    catch (e4) { errors.push('关系文件无法读取 ' + rp); continue; }
+    const relRe = /<Relationship\b[^>]*>/g;
+    let m;
+    while ((m = relRe.exec(txt)) !== null) {
+      const tag = m[0];
+      if (/TargetMode\s*=\s*["']External["']/i.test(tag)) continue;
+      const target = _xmlAttr(tag, 'Target');
+      if (!target) continue;
+      const type = _xmlAttr(tag, 'Type') || '';
+      const isImage = /\/image$/i.test(type) || /(^|\/)media\//i.test(target);
+      if (!isImage) continue;
+      const resolved = _resolveRelTarget(rp, target.replace(/&amp;/g, '&'));
+      if (!resolved) { errors.push('图片关系目标无法解析：' + rp + ' -> ' + target); continue; }
+      refs.add(resolved);
+      if (!zip.file(resolved)) errors.push('图片关系指向不存在的文件：' + resolved);
+    }
+  }
+  const newMedia = Array.isArray(opts.newMedia) ? opts.newMedia : [];
+  newMedia.forEach(function (item) {
+    const name = typeof item === 'string' ? item : (item && item.name) || '';
+    if (!name) return;
+    if (!zip.file(name)) errors.push('新增图片未写入 zip：' + name);
+    if (!refs.has(name)) errors.push('新增图片缺少关系引用：' + name);
+  });
+  return { ok: errors.length === 0, errors: errors };
+}
+
+/* 从导出的自评估报告 .docx 中取回封面后的两张效果图（img1 第 80 格 / img2 第 81 格）。
+   模板对应格子里原本嵌着占位图 media/image6.png，没上传效果图时它还在；只有换成
+   其他图片（导出写入的 image_gb_*）才算用户的效果图，占位图一律跳过。 */
+async function extractReportImages(xml, zip, opts) {
+  opts = opts || {};
+  const locs = opts.locs || { img1: 80, img2: 81 };
+  const out = {};
+  const relFile = zip.file('word/_rels/document.xml.rels');
+  if (!relFile) return out;
+  let rels = '';
+  try { rels = await relFile.async('string'); } catch (e) { return out; }
+  const relMap = {};
+  const relRe = /<Relationship\b[^>]*>/g;
+  let m;
+  while ((m = relRe.exec(rels)) !== null) {
+    const tag = m[0];
+    if (/TargetMode\s*=\s*["']External["']/i.test(tag)) continue;
+    const id = _xmlAttr(tag, 'Id');
+    const target = _xmlAttr(tag, 'Target');
+    if (id && target) relMap[id] = target;
+  }
+  const cells = indexCells(xml);
+  const MAX_IMG = 25 * 1024 * 1024;
+  function mimeOf(ext) {
+    if (ext === 'png') return 'image/png';
+    if (ext === 'gif') return 'image/gif';
+    if (ext === 'bmp') return 'image/bmp';
+    if (ext === 'webp') return 'image/webp';
+    return 'image/jpeg';
+  }
+  for (const key of Object.keys(locs)) {
+    const ci = locs[key];
+    const rg = cells[ci];
+    if (!rg) continue;
+    const seg = xml.slice(rg[0], rg[1]);
+    const embeds = [];
+    const re2 = /r:embed\s*=\s*["']([^"']+)["']/g;
+    let e;
+    while ((e = re2.exec(seg)) !== null) embeds.push(e[1]);
+    for (const rid of embeds) {
+      const target = relMap[rid];
+      if (!target) continue;
+      const cleanTarget = target.replace(/&amp;/g, '&');
+      /* 跳过模板自带的占位效果图（默认效果图格里的 image6.png） */
+      if (/(^|\/)image6\.(png|jpe?g)$/i.test(cleanTarget)) continue;
+      const full = _resolveRelTarget('word/_rels/document.xml.rels', cleanTarget);
+      const mf = full && zip.file(full);
+      if (!mf) continue;
+      if (zipSafe.entrySize(mf) > MAX_IMG) continue;
+      let buf;
+      try { buf = await zipSafe.readEntryLimited(mf, MAX_IMG, 'nodebuffer'); } catch (e2) { continue; }
+      if (!buf || !buf.length || buf.length > MAX_IMG) continue;
+      let ext = (full.split('.').pop() || '').toLowerCase();
+      if (ext === 'jpg') ext = 'jpeg';
+      if (['png', 'jpeg', 'gif', 'bmp', 'webp'].indexOf(ext) < 0) ext = 'png';
+      const extOut = ext === 'jpeg' ? 'jpg' : ext;
+      out[key] = {
+        data: 'data:' + mimeOf(ext) + ';base64,' + buf.toString('base64'),
+        ext: ext === 'jpeg' ? 'jpeg' : ext,
+        name: (key === 'img1' ? '效果图1.' : '效果图2.') + extOut
+      };
+      break;
+    }
+  }
+  return out;
+}
+
+async function fillTemplate(templatePath, fills, outPath) {
+  const zip = await zipSafe.loadZipSafe(fs.readFileSync(templatePath), zipSafe.LIMITS.EXTRACT);
+  let xml = await zip.file('word/document.xml').async('string');
+  const xmlOrig = xml;
+  let rels = await zip.file('word/_rels/document.xml.rels').async('string');
+  let ct = await zip.file('[Content_Types].xml').async('string');
+
+  const cells = indexCells(xml);
+  const paras = indexParas(xml);
+  const trs = indexRows(xml);
+
+  let rIdNum = 1000;
+  (rels.match(/Id="rId(\d+)"/g) || []).forEach(function (x) {
+    const n = parseInt(x.replace(/\D/g, ''), 10);
+    if (n >= rIdNum) rIdNum = n + 1;
+  });
+
+  const newRels = [];
+  const newMedia = [];
+  let picId = 100;
+  (xml.match(/<wp:docPr\b[^>]*\bid="(\d+)"/g) || []).forEach(function (x) {
+    const m = /\bid="(\d+)"/.exec(x);
+    if (m) { const n = parseInt(m[1], 10); if (n >= picId) picId = n + 1; }
+  });
+  (rels.match(/image_gb_(\d+)\./g) || []).forEach(function (x) {
+    const n = parseInt(x.replace(/\D/g, ''), 10);
+    if (n >= picId) picId = n + 1;
+  });
+  function detectImgExt(buf, fallback) {
+    if (buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'jpg';
+    if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return 'png';
+    if (buf.length >= 6 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'gif';
+    if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4D) return 'bmp';
+    if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+    const e0 = String(fallback || 'png').toLowerCase();
+    return (e0 === 'jpg' || e0 === 'jpeg') ? 'jpg' : (['png', 'gif', 'bmp', 'webp'].indexOf(e0) >= 0 ? e0 : 'png');
+  }
+  const textGroups = new Map();
+  const ops = [];
+  /* 段落文本缓存 + 条文范围（paraByText / paraAll 定位用，避免只靠「原文完全相等」失配） */
+  const pc = buildParaCache(xml, paras);
+  const scopeIds = new Set();
+  (fills || []).forEach(function (f) { if (f && f.scope) scopeIds.add(f.scope); });
+  const scopeRange = buildScopeRanges(pc.text, scopeIds);
+  const missPara = [];
+  const usedParas = new Set();   /* paraByText 已占用的段落 */
+  const paraOpt = function (f) { return { scope: f.scope, head: f.head, range: scopeRange }; };
+
+  (fills || []).forEach(function (f) {
+    const kind = f.t || 'text';
+    if (kind === 'text') {
+      if (f.l == null || !cells[f.l]) return;
+      if (!textGroups.has(f.l)) textGroups.set(f.l, []);
+      textGroups.get(f.l).push(f);
+      return;
+    }
+    if (kind === 'img') {
+      if (f.l == null || !cells[f.l] || !f.data) return;
+      const b64 = String(f.data).replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(b64, 'base64');
+      if (!buf.length) return;
+      const ext = detectImgExt(buf, f.ext);
+      const sz = imageSize(buf);
+      let cx = sz.w * 9525;          // 1px = 9525 EMU（96dpi）
+      let cy = sz.h * 9525;
+      /* 单张图可指定最大宽/高（cm）—— 效果图两格各约 12cm × 10cm，超了会撑破版式 */
+      const maxW = f.maxW ? Math.round(f.maxW * EMU_PER_CM) : MAX_W;
+      const maxH = f.maxH ? Math.round(f.maxH * EMU_PER_CM) : 0;
+      if (cx > maxW) { cy = cy * maxW / cx; cx = maxW; }
+      if (maxH && cy > maxH) { cx = cx * maxH / cy; cy = maxH; }
+      const rid = 'rId' + (rIdNum++);
+      const media = 'image_gb_' + (picId++) + '.' + ext;
+      newMedia.push({ name: 'word/media/' + media, buf: buf });
+      newRels.push('<Relationship Id="' + rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/' + media + '"/>');
+      ops.push({
+        s: cells[f.l][0], e: cells[f.l][1], kind: 'img',
+        xml: imageXml(rid, Math.round(cx), Math.round(cy), picId, media)
+      });
+      return;
+    }
+    if (kind === 'para') {
+      if (f.l == null || !paras[f.l] || !f.v) return;
+      const pos = paras[f.l][1];
+      ops.push({ s: pos, e: pos, kind: 'para', f: f });
+      return;
+    }
+    if (kind === 'paraByText') {
+      if (!f.old || !f.v) return;
+      const po = paraOpt(f);
+      po.used = usedParas;
+      const idx = findParaByText(xml, paras, f.old, po, pc);
+      if (idx < 0) { missPara.push({ scope: f.scope || '', old: String(f.old).slice(0, 40) }); return; }
+      usedParas.add(idx);
+      /* 模板里「题干」和「选项」有时合在一段、有时分两段（如 8.1.3 所在地）：
+         段落本身已含题干 → 写「题干 + 选项」保持整句；
+         段落只有选项（题干在上一段）→ 只写选项，否则题干会重复一遍 */
+      let val = f.v;
+      if (f.vOpts && f.head) {
+        const hasHead = (pc.norm[idx] || '').indexOf(normPara(f.head)) >= 0;
+        if (!hasHead) val = f.vOpts;
+      }
+      ops.push({ s: paras[idx][0], e: paras[idx][1], kind: 'paraText', f: { v: val } });
+    }
+    if (kind === 'rowDup') {
+      if (f.l == null || !cells[f.l] || !f.rows || !f.rows.length) return;
+      const c0 = cells[f.l][0];
+      let tr = null;
+      for (let i = 0; i < trs.length; i++) {
+        if (trs[i][0] <= c0 && c0 < trs[i][1]) { tr = trs[i]; break; }
+      }
+      if (!tr) return;
+      ops.push({ s: tr[1], e: tr[1], kind: 'rowDup', tr: tr, rows: f.rows, alls: f.alls, tag: f.tag || '' });
+      return;
+    }
+    if (kind === 'tableDup') {
+      if (f.l == null || !cells[f.l] || !f.tables || !f.tables.length) return;
+      const tr = findTableRange(xml, cells[f.l][0]);
+      if (!tr) return;
+      const src = xml.slice(tr[0], tr[1]);
+      const heads = f.heads || [];
+      const clones = f.tables.map(function (rows, ii) {
+        let one = fillTableRows(src, rows);
+        /* 模板里的书签复制后会重名；表内无需要保留的书签，直接去掉 */
+        one = one.replace(/<w:bookmarkStart\b[^>]*\/>/g, '').replace(/<w:bookmarkEnd\b[^>]*\/>/g, '');
+        const tg = (f.tags && f.tags[ii]) ? String(f.tags[ii]) : '';
+        if (tg) {
+          one = gbTblCaption(one, tg);                 /* 表格替代文字：Word/WPS 重存不丢 */
+          one = gbIntoFirstPara(one, gbMark('tbl_' + tg));   /* 双保险：隐藏书签 */
+        }
+        one = '<!--gb_dup_tbl-->' + one;
+        /* 追加表各自带一行「建筑能耗降低幅度：__ %」，放在表头上方 */
+        if (heads[ii]) {
+          one = '<w:p><w:pPr><w:spacing w:before="60" w:after="40"/></w:pPr>' +
+            '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>' +
+            '<w:t xml:space="preserve">' + escLinesXml(heads[ii]) + '</w:t></w:r></w:p>' + one;
+        }
+        return one;
+      });
+      const pos = f.side === 'before' ? tr[0] : tr[1];
+      ops.push({ s: pos, e: pos, kind: 'tableDup', side: f.side === 'before' ? 'before' : 'after', clones: clones });
+      return;
+    }
+    if (kind === 'cellAll') {
+      if (f.l == null || !cells[f.l]) return;
+      ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellAll', v: f.v });
+    }
+    if (kind === 'paraCtl') {
+      /* 控制项「达标自评」：整段重写（会先清掉模板里的空复选框控件） */
+      if (!f.old || !f.v) return;
+      const poC = paraOpt(f);
+      poC.used = usedParas;
+      poC.strict = true;          /* 只在本条文范围内找，避免抢到下一条的「达标自评」 */
+      let idxC = -1;
+      const cands = f.olds && f.olds.length ? f.olds : [f.old];
+      for (let ci = 0; ci < cands.length && idxC < 0; ci++) {
+        idxC = findParaByText(xml, paras, cands[ci], poC, pc);
+      }
+      if (idxC < 0) { missPara.push({ scope: f.scope || '', old: String(f.old).slice(0, 40) }); return; }
+      usedParas.add(idxC);
+      /* 模板结构是：「1、达标自评」标题（保留不动）+ 下一行「☐ 达标　☐ 不达标」的图片段。
+         只改写下一行，格式沿用模板正文，与原始模板一致。 */
+      const nxt = idxC + 1;
+      let tgt = -1;
+      if (nxt < paras.length && !usedParas.has(nxt)) {
+        const segN = xml.slice(paras[nxt][0], paras[nxt][1]);
+        const txtN = (segN.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
+          .map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]/g, '');
+        const hasPic = /<w:object[\s>]|<w:pict[\s>]|<w:drawing[\s>]|v:imagedata/.test(segN);
+        if (!txtN && hasPic) tgt = nxt;
+      }
+      if (tgt >= 0) {
+        usedParas.add(tgt);
+        ops.push({ s: paras[tgt][0], e: paras[tgt][1], kind: 'paraText', f: { v: f.v, cleanAll: true, rpr: f.rpr } });
+      } else {
+        /* 兜底：模板没有单独一行时，写回本段（带前缀，避免只剩「√达标」看不懂） */
+        ops.push({ s: paras[idxC][0], e: paras[idxC][1], kind: 'paraText', f: { v: '达标自评：' + f.v, cleanAll: true, rpr: f.rpr } });
+      }
+      return;
+    }
+    if (kind === 'paraAll') {
+      if (!f.old || f.v == null) return;
+      const poA = paraOpt(f);
+      poA.used = usedParas;
+      const idxAll = findParaByText(xml, paras, f.old, poA, pc);
+      if (idxAll < 0) { missPara.push({ scope: f.scope || '', old: String(f.old).slice(0, 40) }); return; }
+      usedParas.add(idxAll);
+      ops.push({ s: paras[idxAll][0], e: paras[idxAll][1], kind: 'paraAll', v: f.v });
+    }
+    if (kind === 'paraFill') {
+      if (!f.old || !f.vals || !f.vals.length) return;
+      const poF = paraOpt(f);
+      poF.used = usedParas;
+      const idx = findParaByText(xml, paras, f.old, poF, pc);
+      if (idx < 0) { missPara.push({ scope: f.scope || '', old: String(f.old).slice(0, 40) }); return; }
+      usedParas.add(idx);
+      ops.push({ s: paras[idx][0], e: paras[idx][1], kind: 'paraFill', vals: f.vals });
+    }
+  });
+
+  textGroups.forEach(function (fs, loc) {
+    // 从后往前替换：先处理 k 大的，避免前面的替换影响后面的序号
+    fs.sort(function (a, b) { return (b.k || 0) - (a.k || 0); });
+    ops.push({ s: cells[loc][0], e: cells[loc][1], kind: 'text', fs: fs });
+  });
+
+  /* 每条条文强制从新页开始：模板里少数条文（如 4.1.5）前后都没有分页符，
+     会和上一条挤在同一页、内容被拦腰截断。只给「缺分页」的补，已有的不重复加（避免空白页）。 */
+  const seenStart = new Set();
+  scopeIds.forEach(function (id) {
+    const rg = scopeRange[id];
+    if (!rg) return;
+    const si = rg[0];
+    if (seenStart.has(si)) return;
+    seenStart.add(si);
+    if (si <= 0) return;
+    const segP = xml.slice(paras[si][0], paras[si][1]);
+    const segPrev = paras[si - 1] ? xml.slice(paras[si - 1][0], paras[si - 1][1]) : '';
+    const hasBrk = function (seg) {
+      return /<w:br[^>]*w:type="page"|<w:pageBreakBefore/.test(seg);
+    };
+    if (hasBrk(segP) || hasBrk(segPrev)) return;
+    /* 章节首条（前一段是「4.1 控制项」这类标题）本来就在新页，不再加 */
+    const prevTxt = (pc.text[si - 1] || '');
+    if (/控制项|评分项|一般规定/.test(prevTxt)) return;
+    ops.push({ s: paras[si][0], e: paras[si][1], kind: 'pageBreak' });
+  });
+
+  /* ---------- 重叠处理：分页合并、单元格内段落操作嵌进单元格填充；真冲突才跳过并记录 ---------- */
+  const conflicts = [];
+  /* 1) 分页需求：优先并进同一段/同格的改写操作，不再作为独立区间把别的操作挤掉 */
+  const breaks = [];
+  for (let i = ops.length - 1; i >= 0; i--) {
+    if (ops[i].kind === 'pageBreak') breaks.push(ops.splice(i, 1)[0]);
+  }
+  breaks.forEach(function (b) {
+    let host = null, hostSpan = Infinity;
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i];
+      if (o.s === o.e) continue;
+      if (o.s <= b.s && b.e <= o.e) {
+        const span = o.e - o.s;
+        if (span < hostSpan) { host = o; hostSpan = span; }
+      }
+    }
+    if (!host) { ops.push(b); return; }                       /* 单独分页，作为普通操作处理 */
+    if (host.kind === 'text') { ops.push(b); return; }        /* 交给下面的嵌套规则挂进单元格填充 */
+    if (host.kind === 'cellAll' || host.kind === 'img') { host.breakBefore = true; return; }
+    if (host.s === b.s && host.e === b.e && /^(paraText|paraAll|paraFill)$/.test(host.kind)) {
+      host.breakBefore = true;
+      return;
+    }
+    ops.push(b);
+  });
+
+  /* 2) 嵌套：单元格级 text 填充内部还有段落级操作时，挂到单元格操作上先做内层再套填充 */
+  const hosted = new Set();
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i];
+    let host = null, hostSpan = Infinity;
+    for (let j = 0; j < ops.length; j++) {
+      if (i === j) continue;
+      const p = ops[j];
+      if (p.s === p.e) continue;                              /* 零长度插入不能当容器 */
+      if (p.s === o.s && p.e === o.e) continue;               /* 同区间不算嵌套 */
+      const strictInsert = (o.s === o.e) && (p.s < o.s && o.s < p.e);
+      const contains = p.s <= o.s && o.e <= p.e && ((p.e - p.s) > (o.e - o.s) || strictInsert);
+      if (!contains) continue;
+      const span = p.e - p.s;
+      if (span < hostSpan) { host = p; hostSpan = span; }
+    }
+    if (!host) continue;
+    if (host.kind === 'text') {
+      (host.innerOps = host.innerOps || []).push(o);
+      hosted.add(o);
+    } else if (host.kind === 'cellAll' || host.kind === 'img') {
+      conflicts.push({ kind: o.kind, why: '被整格改写覆盖', at: o.s });
+      hosted.add(o);
+    } else {
+      if (o.kind !== 'pageBreak') conflicts.push({ kind: o.kind, why: '嵌套在 ' + host.kind + ' 内', at: o.s });
+      hosted.add(o);
+    }
+  }
+
+  const topOps = ops.filter(function (o) { return !hosted.has(o); });
+  topOps.sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); });
+
+  const parts = [];
+  let prev = 0, filled = 0, skipped = 0;
+  topOps.forEach(function (op) {
+    if (op.s < prev) {
+      skipped++;
+      conflicts.push({ kind: op.kind, why: '区间重叠', at: op.s });
+      return;
+    }
+    if (op.kind === 'text') {
+      const origSeg = xml.slice(op.s, op.e);
+      let seg = origSeg;
+      if (op.innerOps && op.innerOps.length) seg = applyNestedOps(seg, op.s, op.innerOps, xml);
+      let any = seg !== origSeg;
+      op.fs.forEach(function (f) {
+        if ((f.v == null || f.v === '') && !hasRealText(seg)) return;
+        seg = setCellText(seg, f.v, { ph: f.ph, k: f.k, hanging: f.hanging });
+        any = true;
+      });
+      if (!any) { skipped++; return; }
+      parts.push(xml.slice(prev, op.s));
+      parts.push(seg);
+      prev = op.e;
+    } else if (op.kind === 'rowDup') {
+      parts.push(xml.slice(prev, op.s));
+      parts.push(renderRowDup(xml, op));
+      prev = op.e;
+    } else if (op.kind === 'tableDup') {
+      parts.push(xml.slice(prev, op.s));
+      parts.push(renderTableDup(op));
+      prev = op.e;
+    } else {
+      parts.push(xml.slice(prev, op.s));
+      parts.push(applyOpSegment(xml.slice(op.s, op.e), op, xml));
+      prev = op.e;
+    }
+    filled++;
+  });
+  parts.push(xml.slice(prev));
+  xml = parts.join('');
+
+  if (newRels.length) {
+    rels = rels.replace('</Relationships>', newRels.join('') + '</Relationships>');
+    zip.file('word/_rels/document.xml.rels', rels);
+    const exts = {};
+    newMedia.forEach(function (m) { exts[m.name.split('.').pop()] = true; });
+    const mimeMap = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp' };
+    Object.keys(exts).forEach(function (e) {
+      const type = mimeMap[e.toLowerCase()] || 'image/png';
+      if (!(new RegExp('Extension="' + e + '"', 'i').test(ct))) {
+        ct = ct.replace(/(<Types[^>]*>)/, '$1<Default Extension="' + e + '" ContentType="' + type + '"/>');
+      }
+    });
+    zip.file('[Content_Types].xml', ct);
+    newMedia.forEach(function (m) { zip.file(m.name, m.buf); });
+  }
+
+  /* 模板里 5500+ 个「内容控件」sdt，很多还带 <w:showingPlcHdr/>（显示占位符状态）。
+     这种状态在 Word 里显示成灰底、点击才进输入态，配合模板自带的窗体保护就完全改不动。
+     这里把占位符状态去掉（有值的地方本来就已经写进控件内容里，不受影响）。 */
+  xml = xml.replace(/<w:showingPlcHdr\/>/g, '');
+  /* 再剥掉全部内容控件外壳：报告在 Word 里就是普通文字，任何一个字都能直接改 */
+  xml = unwrapSdt(xml);
+
+  /* 版式收口：封面「协会 编制」行固定在首页、效果图/总平面图与图注同页 */
+  xml = fitCover(xmlOrig, xml);
+  xml = fixImageBlocks(xml);
+
+  zip.file('word/document.xml', xml);
+
+  /* 模板自带「仅允许填写窗体」的保护（settings.xml: w:documentProtection w:edit="forms"），
+     这份保护会跟着导出的报告走 —— 打开后在 Word 里正文全都点不动、改不了名字。
+     这里只删导出结果里的这个节点，模板文件本身不动，报告即可自由编辑。 */
+  try {
+    const stFile = zip.file('word/settings.xml');
+    if (stFile) {
+      const sx = await stFile.async('string');
+      const nx = sx.replace(/<w:documentProtection[^>]*\/?>/g, '').replace(/<\/w:documentProtection>/g, '');
+      if (nx !== sx) zip.file('word/settings.xml', nx);
+    }
+  } catch (e2) { }
+  const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 1 } });
+  const vr = await verifyDocx(out, { newMedia: newMedia.map(function (m) { return m.name; }) });
+  if (!vr.ok) throw new Error('导出校验失败：' + vr.errors.join('；'));
+  const { writeFileAtomicSync } = require('./atomic-write.js');
+  writeFileAtomicSync(outPath, out);
+  return { bytes: out.length, filled: filled, cells: cells.length, images: newMedia.length, skipped: skipped, conflicts: conflicts.slice(0, 20), missPara: missPara };
+}
+
+module.exports = { fillTemplate, verifyDocx, extractReportImages, indexCells, indexParas, setCellText, _imageSize: imageSize, _pprEnsureInPara: pprEnsureInPara, _pprAddInParaBlocks: pprAddInParaBlocks,
+  _fixImageBlocks: fixImageBlocks, _fitCover: fitCover, _replaceParaText: replaceParaText, _paraAllText: paraAllText };

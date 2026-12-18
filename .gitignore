@@ -1,0 +1,22 @@
+# 依赖与构建产物
+node_modules/
+desktop/node_modules/
+dist/
+*.log
+
+# 手工备份（已由 Git 接管）
+backup/
+
+# 本地存档与私有密钥，禁止入库
+*.gbr
+*.pem
+*.key
+*.pfx
+*.p12
+.env
+.env.*
+
+# 工具本地缓存
+.workbuddy/
+.DS_Store
+Thumbs.db

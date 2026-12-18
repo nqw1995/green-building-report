@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>绿色建筑自评估报告</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="topbar-main">
+      <div class="brand" id="brand">
+        <div class="logo">绿</div>
+        <div class="brand-txt">
+          <h1>绿色建筑自评估报告</h1>
+          <p id="stdName">GB/T 50378-2019（2024年版）· 预评价</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="save-tag" id="saveTag">已保存</span>
+        <button class="btn ghost" id="btnSearch" title="搜索全部规范条文（Ctrl+F）">🔍 搜索</button>
+        <span class="tb-sep"></span>
+        <button class="btn ghost" id="btnNew" title="新建空白报告">新建</button>
+        <button class="btn ghost" id="btnOpen" title="打开 .gbr 项目文件（Ctrl+O）">打开</button>
+        <button class="btn ghost" id="btnSave" title="保存到当前文件（Ctrl+S）">保存</button>
+        <span class="tb-sep"></span>
+        <button class="btn ghost" id="btnCheck" title="全报告体检：检查漏填、控制项、得分一致性和识别数据（不修改报告）">体检</button>
+        <button class="btn ghost" id="btnTemplate" title="配置识别模型与上传并切换三类报告的 Word 模板">识别与模板</button>
+        <div class="export-wrap">
+          <button class="btn primary" id="btnReport" title="选择导出：自评估 / 绿建专篇 / 审查报告" aria-haspopup="menu" aria-expanded="false">导出报告 ▾</button>
+          <div class="export-menu" id="exportMenu" role="menu" hidden>
+            <button type="button" class="export-item" role="menuitem" data-export="self"><span>自评估</span><small>自评估报告（GB/T 50378 模板）</small></button>
+            <button type="button" class="export-item" role="menuitem" data-export="shenzhen"><span>绿建专篇</span><small>深圳市绿色专篇（设计阶段）</small></button>
+            <button type="button" class="export-item" role="menuitem" data-export="review"><span>审查报告</span><small>国家绿色建筑施工图审查报告</small></button>
+            <button type="button" class="export-item export-all" role="menuitem" data-export="all"><span>全部一起导出（3 份）</span><small>选择一次文件夹，生成三份报告</small></button>
+            <div class="export-tpl-note" id="exportTplNote" hidden></div>
+          </div>
+        </div>
+        <button class="btn ghost" id="btnHelp" title="使用说明、免责声明与自动备份恢复">说明</button>
+        <button class="btn ghost" id="btnUpdate" title="联网检查更新（Ctrl+U）">⟳ 更新</button>
+        <input type="file" id="fileImport" accept=".gbr,.json" hidden>
+      </div>
+    </div>
+    <!-- 文件标签 + 得分摘要单独一行，放在「总览」导航上方；窄窗口不截断 -->
+    <div class="topbar-status" id="topbarStatus">
+      <div class="ftabs" id="fileTabs" title="已打开的报告（点标签切换，Ctrl+O 再开一份）"></div>
+      <div class="topbar-mid" id="topbarMid"></div>
+    </div>
+  </header>
+  <nav class="nav" id="nav"></nav>
+  <main id="view" class="view"></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<div class="srch" id="srch" hidden>
+  <div class="srch-box">
+    <div class="srch-hd">
+      <span class="srch-ico">🔍</span>
+      <input id="srchInput" placeholder="搜索条文号、条文内容、评价要点、证明材料…" autocomplete="off" spellcheck="false">
+      <span class="srch-count" id="srchCount"></span>
+      <button class="btn sm ghost" id="srchClose">Esc</button>
+    </div>
+    <div class="srch-list" id="srchList"></div>
+    <div class="srch-ft"><b>↑</b> <b>↓</b> 选择　<b>Enter</b> 打开　<b>Esc</b> 关闭</div>
+  </div>
+</div>
+<div class="cls" id="cls" hidden>
+  <div class="cls-box">
+    <div class="cls-ico">💾</div>
+    <div class="cls-main">
+      <h3 id="clsTitle">退出前保存当前界面？</h3>
+      <p id="clsDesc">保存后，下次打开会直接回到这里：</p>
+      <div class="cls-where" id="clsWhere">总览</div>
+    </div>
+    <div class="cls-btns">
+      <button class="btn primary" id="clsSave">保存并退出</button>
+      <button class="btn ghost" id="clsNo">不保存</button>
+      <button class="btn ghost" id="clsCancel">取消</button>
+    </div>
+  </div>
+</div>
+<div class="dropmask" id="dropMask" hidden>
+  <div class="dropmask-in">
+    <b>松开即可打开这份报告</b>
+    <span>支持 .gbr / .json 项目文件；其他文件拖到条文里的「评价要点」区域可识别填入</span>
+  </div>
+</div>
+<div class="upd" id="upd" hidden>
+  <div class="upd-box">
+    <div class="upd-hd">
+      <b>软件更新</b><span class="upd-cur" id="updCur"></span>
+      <button class="btn sm ghost" id="updClose">关闭</button>
+    </div>
+    <div class="upd-tabs">
+      <button class="upd-tab on" data-tab="check">检查更新</button>
+      <button class="upd-tab" data-tab="publish" hidden>发布更新</button>
+    </div>
+
+    <div class="upd-pane" id="updPaneCheck">
+      <div class="upd-state" id="updStatus">点“检查更新”获取最新版本</div>
+      <div class="upd-bar"><i id="updBar"></i></div>
+      <div class="upd-notes" id="updNotes"></div>
+      <div class="upd-actions">
+        <button class="btn ghost" id="updCheckBtn">检查更新</button>
+        <button class="btn primary" id="updGoBtn" hidden>下载并安装</button>
+        <button class="btn ghost" id="updCfgBtn">更新源设置</button>
+      </div>
+      <div class="upd-cfg" id="updCfg" hidden>
+        <label>来源
+          <select id="cfgMode">
+            <option value="github">GitHub Release</option>
+            <option value="gitee">Gitee Release</option>
+            <option value="url">自定义 version.json 地址</option>
+          </select>
+        </label>
+        <label>仓库所有者<input id="cfgOwner" placeholder="如 zhangsan"></label>
+        <label>仓库名<input id="cfgRepo" placeholder="如 green-building-report"></label>
+        <label>自定义清单地址<input id="cfgUrl" placeholder="https://…/version.json"></label>
+        <label>访问令牌（发布用，可留空）<input id="cfgToken" type="password" placeholder="仅保存在本机"></label>
+        <div class="upd-actions"><button class="btn primary" id="cfgSave">保存设置</button></div>
+      </div>
+    </div>
+
+    <div class="upd-pane" id="updPanePub" hidden>
+      <label class="upd-field">版本号<input id="pubVer" placeholder="如 1.0.1"></label>
+      <label class="upd-field">更新说明<textarea id="pubNotes" rows="3" placeholder="本次更新内容，会显示在对方的更新提示里"></textarea></label>
+      <label class="upd-chk"><input type="checkbox" id="pubSkipBuild"> 跳过打包，直接压缩已有 dist</label>
+      <div class="upd-actions"><button class="btn primary" id="pubBtn">打包并发布</button></div>
+      <div class="upd-note">首次发布前，在「检查更新 → 更新源设置」填写仓库 owner / repo 与访问令牌（仅存本机）。发布后，用户点「⟳ 更新」即可获取新版本。</div>
+      <pre class="upd-log" id="pubLog"></pre>
+    </div>
+  </div>
+</div>
+
+<!-- 多文件识别填入 -->
+<div class="imp" id="imp" hidden>
+  <div class="imp-box">
+    <div class="imp-hd">
+      <b>从文件识别填入</b>
+      <span class="imp-cur" id="impCur"></span>
+      <button class="btn sm ghost" id="impClose">关闭</button>
+    </div>
+    <div class="imp-body">
+      <div class="imp-drop" id="impDrop">
+        <b>把文件拖到这里</b>
+        <span>可一次拖入多个：Word / PDF / Excel / 图片 / 文本</span>
+      </div>
+      <div class="imp-list" id="impList"></div>
+      <div class="imp-mode">
+        <span class="imp-mode-lb">落位方式</span>
+        <label class="imp-rd"><input type="radio" name="impMode" value="col" checked><i>按类型分列（Ⅰ / Ⅱ / Ⅲ）</i></label>
+        <label class="imp-rd"><input type="radio" name="impMode" value="merge"><i>合并到「类型Ⅰ」</i></label>
+      </div>
+      <div class="imp-hint" id="impHint"></div>
+    </div>
+    <div class="imp-ft">
+      <button class="btn sm" id="impPick">选择文件</button>
+      <button class="btn sm primary" id="impRun">开始识别</button>
+      <button class="btn sm ghost" id="impUndo" disabled>撤销本次导入</button>
+      <button class="btn sm ghost" id="impClear">清空列表</button>
+      <span class="imp-stat" id="impStat"></span>
+    </div>
+  </div>
+</div>
+
+<!-- 导入历史报告预览 / 覆盖确认 -->
+<div class="pre ipv" id="impPreview" hidden>
+  <div class="pre-box">
+    <div class="pre-hd">
+      <b id="ipvTitle">导入历史报告预览</b>
+      <span class="pre-sum" id="ipvSum"></span>
+      <button class="btn sm ghost" id="ipvX">关闭</button>
+    </div>
+    <div class="pre-body" id="ipvBody"></div>
+    <div class="pre-ft">
+      <span class="pre-tip" id="ipvTip">确认前不会改动当前报告。</span>
+      <button class="btn ghost" id="ipvCancel">取消</button>
+      <button class="btn ghost" id="ipvNew">导入到新标签</button>
+      <button class="btn primary" id="ipvOk">合并到当前报告</button>
+    </div>
+  </div>
+</div>
+
+<!-- 识别覆盖确认（已有/人工修改数据保护） -->
+<div class="pre cf" id="impConflict" hidden>
+  <div class="pre-box">
+    <div class="pre-hd">
+      <b id="cfTitle">识别会覆盖已有内容</b>
+      <span class="pre-sum" id="cfSum"></span>
+      <button class="btn sm ghost" id="cfX">关闭</button>
+    </div>
+    <div class="pre-body" id="cfBody"></div>
+    <div class="pre-ft">
+      <span class="pre-tip" id="cfTip">默认保留原值，确认后再覆盖。</span>
+      <button class="btn ghost" id="cfCancel">取消</button>
+      <button class="btn danger" id="cfOverwrite">覆盖并导入</button>
+      <button class="btn primary" id="cfKeep">只填空格，保留原值</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导出前自动检查 / 全报告体检 -->
+<div class="pre" id="pre" hidden>
+  <div class="pre-box">
+    <div class="pre-hd">
+      <b id="preTitle">导出前检查</b>
+      <span class="pre-sum" id="preSum"></span>
+      <button class="btn sm ghost" id="preX">关闭</button>
+    </div>
+    <div class="pre-body" id="preBody"></div>
+    <div class="pre-ft">
+      <span class="pre-tip" id="preTip"></span>
+      <button class="btn ghost" id="preCopy" type="button">复制清单</button>
+      <button class="btn ghost" id="preExport" type="button">导出体检清单</button>
+      <button class="btn ghost" id="preBack">返回修改</button>
+      <button class="btn primary" id="preGo">忽略提醒，仍然导出</button>
+    </div>
+  </div>
+</div>
+
+<!-- 全部一起导出：应用内选择导出位置，直接显示文件夹与已有 docx，同名文件标出覆盖 -->
+<div class="pre exp" id="expPick" hidden>
+  <div class="pre-box exp-box">
+    <div class="pre-hd">
+      <b>全部一起导出 - 选择导出位置</b>
+      <span class="pre-sum" id="expSum"></span>
+      <button class="btn sm ghost" id="expX" type="button">取消</button>
+    </div>
+    <div class="exp-tools">
+      <button class="btn sm ghost" id="expUp" type="button">上一级</button>
+      <input id="expPath" class="exp-path" type="text" spellcheck="false" aria-label="当前文件夹路径">
+      <button class="btn sm ghost" id="expGo" type="button">转到</button>
+      <button class="btn sm ghost" id="expNew" type="button">新建文件夹</button>
+    </div>
+    <div class="exp-newrow" id="expNewRow" hidden>
+      <input id="expNewName" type="text" maxlength="80" placeholder="新文件夹名称" aria-label="新文件夹名称">
+      <button class="btn sm primary" id="expNewOk" type="button">创建</button>
+      <button class="btn sm ghost" id="expNewCancel" type="button">取消</button>
+    </div>
+    <div class="exp-places" id="expPlaces"></div>
+    <div class="exp-main">
+      <div class="exp-pane exp-left">
+        <div class="exp-hd">文件夹</div>
+        <div class="exp-list" id="expFolders"></div>
+      </div>
+      <div class="exp-pane exp-right">
+        <div class="exp-hd" id="expFilesHd">已有 Word 文档</div>
+        <div class="exp-list" id="expFiles"></div>
+      </div>
+    </div>
+    <div class="exp-target" id="expTarget"></div>
+    <div class="pre-ft">
+      <span class="pre-tip" id="expTip"></span>
+      <button class="btn ghost" id="expCancel" type="button">取消</button>
+      <button class="btn primary" id="expOk" type="button">导出到当前文件夹</button>
+    </div>
+  </div>
+</div>
+
+<!-- 识别与模板：三类报告各自上传 / 启用 / 删除 Word 模板，以及模型识别设置 -->
+<div class="pre tpl" id="tplMg" hidden>
+  <div class="pre-box tpl-box">
+    <div class="pre-hd">
+      <b>识别与模板</b>
+      <span class="pre-sum" id="tplSum">正在读取…</span>
+      <button class="btn sm ghost" id="tplX" type="button">关闭</button>
+    </div>
+    <div class="tpl-tabs" id="tplTabs">
+      <button class="tpl-tab on" type="button" data-tpl-kind="ai">智能识别</button>
+      <button class="tpl-tab" type="button" data-tpl-kind="self">自评估模板</button>
+      <button class="tpl-tab" type="button" data-tpl-kind="shenzhen">绿色专篇模板</button>
+      <button class="tpl-tab" type="button" data-tpl-kind="review">审查报告模板</button>
+    </div>
+    <div class="pre-body tpl-body" id="tplBody"></div>
+    <div class="pre-body tpl-body ai-pane" id="aiPane" hidden></div>
+    <div class="pre-ft">
+      <span class="pre-tip" id="tplTip">上传 .docx 后自动扫描可填位置；启用的模板会用于导出报告。</span>
+      <button class="btn primary" id="tplOk" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 首次使用说明 / 免责声明 / .gbr 自动备份恢复 -->
+<div class="pre help" id="help" hidden>
+  <div class="pre-box help-box">
+    <div class="pre-hd">
+      <b>使用说明与免责声明</b>
+      <span class="pre-sum" id="helpSum">数据只存本机 · 导出前请核对</span>
+      <button class="btn sm ghost" id="helpX">关闭</button>
+    </div>
+    <div class="pre-body help-body" id="helpBody">
+      <div class="help-grid">
+        <section class="help-sec">
+          <h4>① 数据只存在本机</h4>
+          <p>自动存档、备份和错误日志都保存在这台电脑，不会上传。换电脑或发给同事前，请用顶部「保存」存成 <b>.gbr</b> 文件。</p>
+        </section>
+        <section class="help-sec">
+          <h4>② 导出前先点「体检」</h4>
+          <p>智能识别、自动计分和导入还原仅作辅助。导出前请点顶部「体检」，并核对项目基本信息、控制项、得分、证明材料与效果图。</p>
+        </section>
+        <section class="help-sec">
+          <h4>③ 不替代正式审查</h4>
+          <p>生成结果为自评估草稿，不构成正式审查结论、绿色建筑标识认定或主管部门认可文件；以现行标准、施工图审查机构和主管部门要求为准。</p>
+        </section>
+        <section class="help-sec">
+          <h4>④ 自动备份与恢复</h4>
+          <p>覆盖保存 <b>.gbr</b> 前会自动保留上一版（每个项目单独一个子文件夹，最多 3 份；内容未变不重复备份）。下方只列每个文件的最近一份，「打开文件夹」可查看该项目全部备份；「恢复为副本」会另存并在新标签打开，不覆盖原文件或当前报告。</p>
+        </section>
+        <section class="help-sec">
+          <h4>⑤ 出错时怎么排查</h4>
+          <p>程序内部错误写入用户数据目录的 <b>logs\main-error.log</b>（超过 2MB 轮转，保留最近 3 份）。反馈时请附日志和操作步骤；已保存的 .gbr 不会因程序崩溃丢失。</p>
+        </section>
+      </div>
+      <div class="help-bak">
+        <div class="hb-hd">
+          <b>最近自动备份</b>
+          <span id="helpBakTip">读取中…</span>
+          <button class="btn sm ghost" id="helpBakRefresh">刷新</button>
+        </div>
+        <div id="helpBakList" class="help-bak-list">正在读取备份列表…</div>
+      </div>
+    </div>
+    <div class="pre-ft">
+      <span class="pre-tip">按 Esc 关闭；可随时从顶部「说明」再次打开。</span>
+      <button class="btn primary" id="helpOk">我知道了</button>
+    </div>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script src="rules.js"></script>
+<script src="report-io.js"></script>
+<script src="sz-measures.js"></script>
+<script src="app.js"></script>
+</body></html>
