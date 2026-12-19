@@ -1218,14 +1218,16 @@ app.whenReady().then(async () => {
     const mainSrc19 = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
     const preSrc19 = fs.readFileSync(path.join(ROOT, 'desktop', 'preload.js'), 'utf8');
     const defUpd = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'update-default.json'), 'utf8'));
-    const defOk = !defUpd.owner && !defUpd.repo;
+    const defBlank = !defUpd.owner && !defUpd.repo;
+    const defOfficial = defUpd.mode === 'github' && defUpd.owner === 'nqw1995' && defUpd.repo === 'green-building-report';
+    const defOk = defBlank || defOfficial;
     const dedupeOk = /function findDocByFilePath\(/.test(appSrc19) &&
       /function openInto\([\s\S]{0,260}findDocByFilePath\(filePath\)[\s\S]{0,260}switchDoc\(dup\)/.test(appSrc19);
     const closeOk = /restoreDocView\(\{ hash: DOCS\[ACTIVE\]\.hash, scroll: DOCS\[ACTIVE\]\.scroll \}\)/.test(appSrc19) &&
       !/sigSaved = DOCS\[ACTIVE\]\.sig \|\| '';\s*\n\s*gotoHash\(DOCS\[ACTIVE\]\.hash\)/.test(appSrc19);
     const forgetOk = /payload\.forget && w\.__rememberUi\)\s*\{[\s\S]{0,260}writeUiState\(\{ hash: '#\/', scroll: 0, file: '' \}, w\)/.test(mainSrc19) &&
       !/clearUiState/.test(mainSrc19);
-    report('更新默认源未配置/空白标签打开重复文件切回旧标签/关标签恢复滚动/不保存保留窗口记忆',
+    report('默认更新源配置（空白或官方仓库）/空白标签打开重复文件切回旧标签/关标签恢复滚动/不保存保留窗口记忆',
       defOk && dedupeOk && closeOk && forgetOk,
       JSON.stringify({ defOk, dedupeOk, closeOk, forgetOk }));
     const ctrlWOk = /if \(DOCS\.length > 1\) closeDoc\(ACTIVE\);[\s\S]{0,180}requestCloseWindow/.test(appSrc19) &&
@@ -6986,7 +6988,8 @@ app.whenReady().then(async () => {
       /CompanyName:\s*'nqw'/.test(build73) && !/WorkBuddy/.test(build73) && !/WorkBuddy/.test(JSON.stringify(pkg73)) &&
       /id="verBadge"/.test(html73) && /verBadge/.test(app73) && /官方版 v/.test(app73) &&
       /ver-badge/.test(css73) && /官方发布与校验/.test(readme73) &&
-      /assetName \+ '\.sha256'/.test(upd73) && /assetName \+ '\.sig'/.test(upd73);
+      /assetName \+ '\.sha256'/.test(upd73) && /assetName \+ '\.sig'/.test(upd73) &&
+      /const assetName = `green-building-report-\$\{opt\.version\}-win32-x64\.zip`;/.test(upd73);
     ipcMain.handle('update:info', async () => ({
       ok: true, version: '1.0.0', packaged: true, cfg: { mode: 'github', owner: '', repo: '' }
     }));

@@ -673,7 +673,8 @@ async function publishUpdate(cfg, opt, onLog) {
   const size = fs.statSync(zip).size;
   const sha = await sha256File(zip);
   log(`· 压缩完成：${(size / 1048576).toFixed(1)} MB，sha256 ${sha.slice(0, 16)}…`);
-  const assetName = `绿色建筑自评估报告-${opt.version}-win32-x64.zip`;
+  /* GitHub 上传附件会把非 ASCII 文件名替换成 '-'，导致签名里的 assetName 与实际附件名不一致；统一用 ASCII 包名 */
+  const assetName = `green-building-report-${opt.version}-win32-x64.zip`;
   /* 校验文件必须和安装包一起发布；客户端没有 sha256 就拒绝下载。 */
   sidecar = zip + '.sha256';
   fs.writeFileSync(sidecar, sha + '  ' + assetName + '\n', 'utf8');
