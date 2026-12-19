@@ -65,6 +65,13 @@ function cleanText(s) {
 
 function median(a) { a = a.slice().sort(function (x, y) { return x - y; }); return a.length ? a[Math.floor(a.length / 2)] : 0; }
 
+/* 行聚类容差必须跟着图纸文字高度走：米制图纸字高常为 0.2～0.5，不能再用 1 个单位的下限，
+   否则会把相邻行粘成一行。只有完全没有字高信息时才保留 1 作为兜底。 */
+function rowTol(hs) {
+  const mh = median((hs || []).filter(function (h) { return h > 0; }));
+  return mh > 0 ? Math.max(mh * 1.6, 1e-6) : 1;
+}
+
 /* 文字实体 → {s, x, y} */
 function collect(db) {
   const out = [];
@@ -403,16 +410,18 @@ function buildHvacRows(allRows, i) {
   const colXs = anchors.map(function (a) { return a.x; });
   const firstX = Math.min(nameA.x, Math.min.apply(null, colXs));
   const lastX = Math.max(nameA.x, Math.max.apply(null, colXs));
-  const gap = anchors.length > 1 ? (lastX - firstX) / anchors.length : 1;
+  const hvacH = median(allRows[i].items.map(function (it) { return it.h; }).filter(function (h) { return h > 0; }));
+  const minGap = hvacH > 0 ? Math.max(hvacH * 0.2, 1e-6) : 1;
+  const gap = anchors.length > 1 ? (lastX - firstX) / anchors.length : (hvacH > 0 ? hvacH * 4 : 1);
   if (!(gap > 0)) return [];
 
-  /* 行距：数据行 y 差的常见值 */
+  /* 行距：数据行 y 差的常见值（同样按字高缩放，不能写死 1） */
   const gapsY = [];
   for (let k = Math.max(1, j - 3); k < Math.min(allRows.length, j + 30); k++) {
     const d = Math.abs(allRows[k - 1].y - allRows[k].y);
-    if (d > 1) gapsY.push(d);
+    if (d > minGap) gapsY.push(d);
   }
-  const pitch = median(gapsY) || 1;
+  const pitch = median(gapsY) || (hvacH > 0 ? hvacH * 3 : 1);
 
   const out = [];
   out.push(['房间类型'].concat(anchors.map(function (a) { return a.label; })).join('\t'));
@@ -425,7 +434,7 @@ function buildHvacRows(allRows, i) {
     let name = '';
     row.items.forEach(function (it) {
       if (it.x < firstX - gap * 0.45 || it.x > lastX + gap * 0.45) return;
-      if (Math.abs(it.x - nameA.x) <= Math.max(gap * 0.45, 1)) { if (!name) name = it.s; return; }
+      if (Math.abs(it.x - nameA.x) <= Math.max(gap * 0.45, hvacH > 0 ? hvacH * 0.14 : 1)) { if (!name) name = it.s; return; }
       let best = -1, bd = 1e9;
       for (let a = 0; a < anchors.length; a++) {
         const d = Math.abs(anchors[a].x - it.x);
@@ -448,7 +457,7 @@ function hvacItemTable(items) {
   const mh = median(hs) || 300;
   /* 图纸可能以毫米或米为单位：所有距离阈值都按字高换算，不能写死 1500/3000/22000 */
   const U = mh;
-  const tol = Math.max(mh * 1.6, U * 0.5, 0.5);
+  const tol = Math.max(mh * 1.6, U * 0.5, 1e-6);
   const heads = items.filter(function (i) { return /^(房间名称|房间类型|房间)$/.test(String(i.s).trim()); });
   const allOut = [];
   const seenLine = {};
@@ -591,7 +600,7 @@ function equipTables(items) {
   const hs = items.map(function (i) { return i.h; }).filter(function (h) { return h > 0; }).sort(function (a, b) { return a - b; });
   const mh = median(hs) || 300;
   const U = mh;
-  const rows = toRows(items, Math.max(mh * 0.6, 1));
+  const rows = toRows(items, Math.max(mh * 0.6, 1e-6));
   const norm = function (s) { return String(s == null ? '' : s).replace(/\s+/g, ''); };
   const out = [], seen = {};
   const DBG = !!process.env.DBG_EQ;
@@ -667,7 +676,7 @@ function equipTables(items) {
         return it.y < rows[i].y - U * 0.35 && it.y > rows[i].y - U * 300 &&
           it.x > firstX - Math.max(step * 0.95, U * 2) && it.x < lastX + Math.max(step * 1.2, U * 4);
       });
-      const clusters = toRows(inside, Math.max(U * 0.55, 1));
+      const clusters = toRows(inside, Math.max(U * 0.55, 1e-6));
       if (DBG) console.error('[grp2] firstX=' + firstX.toFixed(0) + ' lastX=' + lastX.toFixed(0) + ' anchors=' + anchors.length + ' inside=' + inside.length + ' clusters=' + clusters.length);
       if (!clusters.length) return;
       clusters.sort(function (a, b) { return b.y - a.y; });
@@ -678,7 +687,7 @@ function equipTables(items) {
       const gy = [];
       for (let q = 1; q < clusters.length; q++) {
         const d0 = clusters[q - 1].y - clusters[q].y;
-        if (d0 > 1) gy.push(d0);
+        if (d0 > Math.max(U * 0.1, 1e-6)) gy.push(d0);
       }
       const pitch = median(gy) || U * 2;
       const stopGap = Math.max(pitch * 1.8, U * 2.2);
@@ -808,7 +817,7 @@ function elevTables(items) {
       return it.y < firstY - U * 0.4 && it.y > firstY - U * 400 &&
         it.x >= firstX - step * 0.6 && it.x <= lastX + step * 0.6;
     });
-    const clusters = toRows(below, Math.max(U * 0.7, 1)).sort(function (a, b) { return b.y - a.y; });
+    const clusters = toRows(below, Math.max(U * 0.7, 1e-6)).sort(function (a, b) { return b.y - a.y; });
     if (!clusters.length) continue;
     const gy = [];
     for (let q = 1; q < clusters.length; q++) {
@@ -902,7 +911,7 @@ async function loadDwg(file) {
     const items = collect(db);
     if (!items.length) throw new Error('这个 DWG 里没有可读文字（可能全是图形或文字被炸开成线）');
     const hs = items.map(function (i) { return i.h; }).filter(function (h) { return h > 0; });
-    const globalTol = Math.max(median(hs) * 1.6, 1);
+    const globalTol = rowTol(hs);
     const allRows = toRows(items, globalTol);
     const lines = allRows.map(function (r) { return r.items.map(function (i) { return i.s; }).join('  '); });
     return { db: db, items: items, allRows: allRows, lines: lines };
@@ -920,11 +929,8 @@ async function loadDwg(file) {
   }
 }
 
-async function readDwg(file) {
-  const ld = await loadDwg(file);
-  const allRows = ld.allRows, lines = ld.lines;
-
-  /* 找照明表：表头行 + 下一行（规范值/设计值） */
+/* 找照明表：表头行 + 下一行（规范值/设计值）；独立成函数便于用合成米制数据回归 */
+function lightingTables(allRows) {
   const tables = [];
   for (let i = 0; i < allRows.length; i++) {
     if (!isHeaderRow(allRows[i].items)) continue;
@@ -952,6 +958,13 @@ async function readDwg(file) {
     const rows = buildTableRows(inTable, a);
     if (rows.length) tables.push(rows);
   }
+  return tables;
+}
+
+async function readDwg(file) {
+  const ld = await loadDwg(file);
+  const allRows = ld.allRows, lines = ld.lines;
+  const tables = lightingTables(allRows);
 
   /* 同一张表在图纸里可能出现多次（不同视口/布局），按整行文字去重 */
   const rowsAll = [];
@@ -1031,7 +1044,8 @@ async function readDwg(file) {
   return { text: text, fullText: lines.join('\n'), kind: 'dwg', tables: tables.length, rows: realRows.length || rowsAll.length, hvac: hvacAll.length, equip: eqTabs.length, elev: elevTabs.length, elevNotes: elevNotes.length, entities: ((ld.db || {}).entities || []).length };
 }
 
-module.exports = { readDwg: readDwg, cleanText: cleanText, loadDwg: loadDwg, dxfBytesToUtf8: dxfBytesToUtf8, equipTables: equipTables, _collect: collect };
+module.exports = { readDwg: readDwg, cleanText: cleanText, loadDwg: loadDwg, dxfBytesToUtf8: dxfBytesToUtf8, equipTables: equipTables, _collect: collect,
+  _rowTol: rowTol, _toRows: toRows, _lightingTables: lightingTables, _elevTables: elevTables, _hvacItemTable: hvacItemTable, _buildHvacRows: buildHvacRows };
 
 
 

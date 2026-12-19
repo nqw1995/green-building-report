@@ -115,9 +115,8 @@
       if (x[k] != null && (typeof x[k] !== 'object' || Array.isArray(x[k]))) x[k] = {};
     });
     if (!x.project) x.project = {};
-    /* 总览的「建筑类型」只有 3 个选项、没有"请选择"占位：空值会被浏览器显示成第一项，
-       导致"看着选了住宅建筑、实际是空值"→ 计分按两侧平均。这里统一补成住宅建筑。 */
-    if (!x.project.type) x.project.type = '住宅建筑';
+    /* 建筑类型不再自动补成“住宅建筑”：未选择时保持为空，
+       首页下拉显示“— 请选择 —”，导出前检查会提醒用户明确选择。 */
     /* 项目字段在导出文件名、页面输入框里都按字符串用；旧文件/手改文件可能存成数字或对象，
        不先收口会在导出时抛 “replace is not a function”。 */
     ['name', 'builder', 'partners', 'reviewUnit', 'type', 'level', 'brief'].forEach(function (k) {
@@ -288,11 +287,19 @@
     AUTO.saveErr = saveErrText(e);
     refreshSaveTag();
   }
-  /* 异步写盘结果回来时只更新“最新一次保存”的状态；旧请求的完成/失败不能覆盖新状态 */
+  /* 异步写盘结果回来时只更新“最新一次保存”的状态；旧请求的完成/失败不能覆盖新状态。
+     等待关窗的 Promise 按保存序号放行：成功时只放行序号不大于本次的等待，
+     失败时只放行本次等待，避免旧请求回包提前放行新一次 flush，或失败后干等 3 秒超时。 */
   function settleSave(seq, err) {
-    var q = AUTO.settled; AUTO.settled = [];
-    q.forEach(function (fn) { try { fn(); } catch (e) { } });
     if (seq == null) { if (err) markLocalSaveError(err); return; }
+    var keep = [];
+    AUTO.settled.forEach(function (w) {
+      if (!w) return;
+      var hit = err ? (w.seq === seq) : (w.seq <= seq);
+      if (hit) { try { w.done(); } catch (e) { } }
+      else keep.push(w);
+    });
+    AUTO.settled = keep;
     if (seq !== AUTO.saveSeq) return;
     AUTO.saving = false;
     AUTO.saveErr = err ? saveErrText(err) : '';
@@ -322,16 +329,21 @@
     /* 关窗前要等这次写入真的落盘，所以这里给一个“落盘或超时”的承诺；
        普通编辑时的 flush() 不看返回值，行为不变。 */
     var settled = new Promise(function (resolve) {
-      var t = setTimeout(function () { resolve(true); }, 3000);
-      AUTO.settled.push(function () { clearTimeout(t); resolve(true); });
+      var waiter = null;
+      var t = setTimeout(function () {
+        if (waiter) { var qi = AUTO.settled.indexOf(waiter); if (qi >= 0) AUTO.settled.splice(qi, 1); }
+        resolve(true);
+      }, 3000);
+      waiter = { seq: seq, done: function () { clearTimeout(t); resolve(true); } };
+      AUTO.settled.push(waiter);
     });
     try {
       if (DOCS[ACTIVE]) { DOCS[ACTIVE].S = S; DOCS[ACTIVE].sig = sigSaved; }
       /* KEY_DOCS 是多标签的权威存档，含当前文档；先写它，成功后才清掉旧版 KEY。
          旧版 KEY 只在没有 KEY_DOCS 时作为一次性迁移兜底，避免同一份报告存两遍。 */
-      if (!persistDocs(seq)) return settled;   /* 标签列表写入失败：persistDocs 已提示，别覆盖成“已存本机” */
+      if (!persistDocs(seq)) return settled;   /* 标签列表写入失败：persistDocs 已结算等待并提示，别覆盖成“已存本机” */
       try { localStorage.removeItem(KEY); } catch (e) { }
-    } catch (e) { markLocalSaveError(e); }
+    } catch (e) { settleSave(seq, e); }
     return settled;
   }
   /* 所有标签页状态存到本机：桌面主窗口走主进程按标签增量存档，其余走 localStorage。
@@ -348,7 +360,7 @@
     return null;
   }
   function persistDocs(seq) {
-    if (FRESH || AUTO.localOnly) return true;
+    if (FRESH || AUTO.localOnly) { settleSave(seq, null); return true; }
     try {
       var activeDoc = DOCS[ACTIVE] || null;
       if (activeDoc) { activeDoc.S = S; activeDoc.sig = sigSaved; }
@@ -376,10 +388,10 @@
         var pr = window.GBApi.autosavePatch(patch);
         if (pr && pr.then) pr.then(function (r) {
           if (r && r.local) {
-            /* 主进程说这个窗口只能用内存存档：不再写 localStorage，直接按“临时窗口”提示 */
+            /* 主进程说这个窗口只能用内存存档：不再写 localStorage，直接按“临时窗口”提示；
+               本窗口不会再有写盘结果，立即放行所有在等的关窗承诺，避免白等 3 秒超时 */
             AUTO.localOnly = true; AUTO.enabled = false;
-            AUTO.saving = false; AUTO.saveErr = '';
-            refreshSaveTag();
+            settleSave(AUTO.saveSeq, null);
             return;
           }
           if (!r || r.ok === false) {
@@ -427,8 +439,8 @@
         DOCS.forEach(function (d) { if (typeof d._body === 'string') d._syncedBody = d._body; });
         settleSave(seq, null);
         return true;
-      } catch (e) { markLocalSaveError(e); return false; }
-    } catch (e) { markLocalSaveError(e); return false; }
+      } catch (e) { settleSave(seq, e); return false; }
+    } catch (e) { settleSave(seq, e); return false; }
   }
   function save() {
     AUTO.saveSeq++;         /* 新改动使更早的在途保存结果失效 */
@@ -648,8 +660,27 @@
     action();
     if (!force && !undoSnapshotChanged(snap)) return false;
     var seq = ++UNDO_SEQ;
-    UNDO_LAST = { seq: seq, snap: snap };
+    var docId = DOCS[ACTIVE] ? DOCS[ACTIVE].id : '';
+    UNDO_LAST = { seq: seq, snap: snap, docId: docId };
     toastAction(msg, '撤销', function () {
+      if (!UNDO_LAST || UNDO_LAST.seq !== seq) return;
+      var curId = DOCS[ACTIVE] ? DOCS[ACTIVE].id : '';
+      if (curId !== docId) {
+        var idx = -1;
+        for (var di = 0; di < DOCS.length; di++) {
+          if (DOCS[di] && DOCS[di].id === docId) { idx = di; break; }
+        }
+        if (idx < 0) {
+          UNDO_LAST = null;
+          toast('原报告标签已关闭，无法撤销');
+          return;
+        }
+        if (!window.confirm('这次撤销属于另一份报告，是否切回原报告并撤销？')) {
+          UNDO_LAST = null;
+          return;
+        }
+        switchDoc(idx);
+      }
       if (!UNDO_LAST || UNDO_LAST.seq !== seq) return;
       var s = UNDO_LAST.snap;
       UNDO_LAST = null;
@@ -2498,8 +2529,8 @@
       var k = fd[0], full = (k === 'name' || k === 'builder' || k === 'partners' || k === 'reviewUnit');
       h += '<div class="field' + (full ? ' full' : '') + '"><label>' + fd[1] + '</label>';
       if (k === 'type' || k === 'level') {
-        var curVal = P[k] || (k === 'type' ? '住宅建筑' : '');
-        var opts = k === 'type' ? ['住宅建筑', '公共建筑', '住宅+公建混合'] : ['', '基本级', '一星级', '二星级', '三星级'];
+        var curVal = P[k] || '';
+        var opts = k === 'type' ? ['', '住宅建筑', '公共建筑', '住宅+公建混合'] : ['', '基本级', '一星级', '二星级', '三星级'];
         h += '<select data-p="' + k + '">' + opts.map(function (o) {
           return '<option value="' + esc(o) + '"' + (curVal === o ? ' selected' : '') + '>' + (o || '— 请选择 —') + '</option>';
         }).join('') + '</select>';
@@ -3187,7 +3218,14 @@
         return applyPickedImage(DOCS[i], idx, dataUrl, name);
       },
       touch: save,
+      flush: flush,
+      autoSnap: function () {
+        return { saving: !!AUTO.saving, saveSeq: AUTO.saveSeq, waiting: AUTO.settled.length, localOnly: !!AUTO.localOnly };
+      },
       lastImp: function () { return LASTIMP; },
+      impOpen: openImp,
+      impAdd: addImpPaths,
+      impFiles: function () { return IMP.files; },
       expHtml: function (id) { return expHtml(id); },
       materialsData: collectMaterialsSummary,
       exportMaterials: exportMaterialsSummary
@@ -3427,6 +3465,12 @@ function aiEnsureDom() {
       maxCols: Math.max(20, Math.min(500, parseInt(c.maxCols, 10) || (c.excelAll ? 500 : 120))),
       docImages: !!(c.docImages && c.vision)
     };
+  }
+  /* 单文件识别 / 识别面板 / 多文件拖入统一从这里取读取选项，避免面板和多文件退回默认 40 页 OCR */
+  function curReadOpts() { return aiReadOpts(aiCfgLoad()); }
+  function readDocsNow(paths, api) {
+    api = api || window.GBApi || {};
+    return api.readDocs(paths, curReadOpts());
   }
   function aiSyncFields() {
     var c = aiReadFields(), local = c.engine === 'local';
@@ -5866,9 +5910,13 @@ function aiEnsureDom() {
             (c.allPages === false ? '勾选“扫描 PDF 读全部页”后重跑' : '单份文件最多 200 页，建议拆分后再识别'), 'err');
         }
         if (f.ocrFailed && f.ocrFailed.length) {
+          var ofCnt = f.ocrFailed.reduce(function (n, x) {
+            var a = +x.from || 0, b = +x.to || a;
+            return n + (+x.count || Math.max(1, b - a + 1));
+          }, 0);
           var ofTxt = f.ocrFailed.slice(0, 12).map(function (x) { return x.from === x.to ? String(x.from) : x.from + '-' + x.to; }).join('、') + (f.ocrFailed.length > 12 ? ' 等' : '');
           var ofWhy = f.ocrFailed[0].error ? ('（' + String(f.ocrFailed[0].error).slice(0, 80) + '）') : '';
-          aiLog('  ⚠ 有 ' + f.ocrFailed.length + ' 页扫描页未完成：第 ' + ofTxt + ' 页' + ofWhy + '；这些页按未识别处理，可改用视觉模型读图或人工核对原 PDF', 'err');
+          aiLog('  ⚠ 有 ' + ofCnt + ' 页扫描页未完成：第 ' + ofTxt + ' 页' + ofWhy + '；这些页按未识别处理，可改用视觉模型读图或人工核对原 PDF', 'err');
         }
         if (f.pages && f.read && f.read < f.pages) {
           aiLog('  ⚠ 这份 PDF 共 ' + f.pages + ' 页，本次只读了前 ' + f.read + ' 页，后面的内容没有参与识别', 'err');
@@ -6431,8 +6479,7 @@ function aiEnsureDom() {
     var myDoc = DOCS[ACTIVE] || null;
     var sameDoc = function () { return (DOCS[ACTIVE] || null) === myDoc; };
     toast('正在本机识别，请稍候…');
-    var c0 = aiCfgLoad();
-    var readOpts = aiReadOpts(c0);
+    var readOpts = curReadOpts();
     var pr = filePath ? window.GBApi.readDoc(filePath, readOpts) : window.GBApi.pickDoc(readOpts);
     pr.then(function (r) {
       if (!sameDoc()) { toast('识别期间已切换到其他标签，本次结果已丢弃；请回到原标签重新识别'); return; }
@@ -6670,6 +6717,27 @@ function aiEnsureDom() {
       '只写该列空格，不动你已填的内容；第 4 个起无处落位会被跳过。';
   }
 
+  /* 识别面板卡片上提示读取警告、OCR 截断/失败页与 PDF 读取页数限制 */
+  function impFileWarnList(f) {
+    var ws = [], rawWarn = [];
+    (f.warnings || []).forEach(function (w) { w = String(w == null ? '' : w).trim(); if (w) { ws.push(w); rawWarn.push(w); } });
+    if (f.ocrCapped) {
+      var needN = (f.ocrNeed && f.ocrNeed.length) || 0;
+      var doneN = (f.ocrPages && f.ocrPages.length) || 0;
+      ws.push('需要 OCR 的扫描页共 ' + needN + ' 页，本次只识别前 ' + doneN + ' 页（上限 ' + (f.ocrMax || 40) + ' 页）');
+    }
+    if (f.pages && f.read && f.read < f.pages) ws.push('这份 PDF 共 ' + f.pages + ' 页，本次只读了前 ' + f.read + ' 页');
+    if (f.ocrFailed && f.ocrFailed.length && !/没识别出|未完成|识别失败|失败页|未能识别|OCR 失败/.test(rawWarn.join('；'))) {
+      var failN = f.ocrFailed.reduce(function (n, x) {
+        var a = +x.from || 0, b = +x.to || a;
+        return n + (+x.count || Math.max(1, b - a + 1));
+      }, 0);
+      var ranges = f.ocrFailed.slice(0, 8).map(function (x) { return x.from === x.to ? String(x.from) : x.from + '-' + x.to; }).join('、');
+      ws.push('扫描页有 ' + failN + ' 页未完成：第 ' + ranges + ' 页');
+    }
+    return ws;
+  }
+
   function renderImpList() {
     var box = document.getElementById('impList');
     if (!box) return;
@@ -6682,13 +6750,17 @@ function aiEnsureDom() {
             : '待识别';
       var colTxt = IMP_COL[IMP.id] && IMP.scope !== 'load' && f.col >= 5 && f.col <= 7 ? ('类型' + ['Ⅰ', 'Ⅱ', 'Ⅲ'][f.col - 5]) : '';
       var missTip = (f.miss && f.miss.length) ? ' title="未识别：' + esc(f.miss.join('、')) + '"' : '';
+      var warns = impFileWarnList(f);
       return '<div class="' + cls + '">' +
+        '<div class="imp-row">' +
         '<span class="no">' + (i + 1) + '</span>' +
         '<span class="nm" title="' + esc(f.path || f.name) + '">' + esc(f.name) + '</span>' +
         (colTxt ? '<span class="col">' + colTxt + '</span>' : '') +
         '<span class="st ' + (f.status === 'ok' ? 'ok' : f.status === 'err' ? 'err' : '') + '"' + missTip + '>' +
         esc(stTxt) + '</span>' +
-        '<span class="rm" data-rm="' + i + '">移除</span></div>';
+        '<span class="rm" data-rm="' + i + '">移除</span></div>' +
+        (warns.length ? '<div class="imp-warn">⚠ ' + esc(warns.join('；')) + '</div>' : '') +
+        '</div>';
     }).join('');
   }
 
@@ -6735,28 +6807,31 @@ function aiEnsureDom() {
     if (el) el.hidden = true;
   }
 
-  function addImpPaths(paths) {
-    if (!(window.GBApi && window.GBApi.readDocs)) { toast('桌面版才支持本地识别'); return; }
+  function addImpPaths(paths, api) {
+    api = api || window.GBApi || {};
+    if (!api.readDocs) { toast('桌面版才支持本地识别'); return Promise.resolve(false); }
     var list = (paths || []).filter(Boolean);
-    if (!list.length) return;
+    if (!list.length) return Promise.resolve(false);
     var myDoc = DOCS[ACTIVE] || null, myImp = IMP;
     IMP.busy = true; updateImpStat();
-    window.GBApi.readDocs(list).then(function (r) {
+    return readDocsNow(list, api).then(function (r) {
       /* 读取大文件/OCR 期间可能切换报告或重新打开识别面板，结果只回原面板、原文档 */
       if ((DOCS[ACTIVE] || null) !== myDoc || IMP !== myImp) {
         myImp.busy = false; myImp.autoRun = false;
-        return;
+        return false;
       }
       (r && r.files ? r.files : []).forEach(function (f) {
         var hasText = !!(f.ok && f.text);
-        IMP.files.push({
+        /* 保留完整读取结果：kind/pages/pageStarts/warnings/ocrCapped/ocrFailed/key/images 等
+           识别来源页码、警告提示和视觉读图都需要它们，不能只留 path/name/text */
+        IMP.files.push(Object.assign({}, f, {
           path: f.path,
           name: f.name || String(f.path || '').split(/[\\/]/).pop(),
           text: f.text || '',
           status: hasText ? 'ready' : 'err',
-          err: f.error || (f.ok ? '文件里没读到文字（可能是扫描件，请换清晰版）' : '读取失败'),
+          err: hasText ? '' : (f.error || (f.ok ? '文件里没读到文字（可能是扫描件，请换清晰版）' : '读取失败')),
           done: [], miss: [], col: 0, hit: 0
-        });
+        }));
       });
       IMP.busy = false;
       renderImpList(); updateImpStat();
@@ -6765,11 +6840,13 @@ function aiEnsureDom() {
         IMP.autoRun = false;
         runImp();
       }
+      return true;
     }).catch(function (err) {
       myImp.busy = false; myImp.autoRun = false;
-      if ((DOCS[ACTIVE] || null) !== myDoc || IMP !== myImp) return;
+      if ((DOCS[ACTIVE] || null) !== myDoc || IMP !== myImp) return false;
       renderImpList(); updateImpStat();
       toast('读取失败：' + ((err && err.message) || err));
+      return false;
     });
   }
 
@@ -7459,11 +7536,10 @@ function aiEnsureDom() {
     if (!IMP_RULES[id] || !api.readDocs) {
       openImp(id, scope);
       IMP.autoRun = true;
-      addImpPaths(paths);
-      return;
+      return addImpPaths(paths, api);
     }
     toast('正在读取 ' + paths.length + ' 个文件，请稍候…');
-    return api.readDocs(paths).then(function (r) {
+    return readDocsNow(paths, api).then(function (r) {
       if (!sameDoc()) { toast('识别期间已切换到其他标签，本次结果已丢弃；请回到原标签重新识别'); return; }
       var files = (r && r.files) || [], n = 0, oN = 0, okN = 0, fullN = 0, fails = [];
       /* 7.2.8 建筑能耗：一份文件一张表，表空了占空表，全满了自动加表 */
@@ -10815,7 +10891,7 @@ function aiEnsureDom() {
   function importIntoNewTab(data, full, path) {
     flush(); stashDoc();
     cancelSwitchScroll();
-    var st = { project: { type: '住宅建筑' }, c: {}, tech: {}, scene: {}, file: '' };
+    var st = { project: {}, c: {}, tech: {}, scene: {}, file: '' };
     DOCS.push(newDocEntry(st, '', '#/', 0));
     ACTIVE = DOCS.length - 1;
     S = st; sigSaved = '';
@@ -10861,6 +10937,14 @@ function aiEnsureDom() {
     var missBase = [];
     if (!String(P.name || '').trim()) {
       add('error', '基本信息', '', '项目名称未填写', '项目名称是必填项，会写入封面和导出文件名。', 'name');
+    }
+    var typeNow = String(P.type || '').trim();
+    var typeKnown = /混合/.test(typeNow) || /公共|公建/.test(typeNow) || /住宅|居住|居建/.test(typeNow);
+    if (!typeKnown) {
+      add('warn', '基本信息', '', typeNow ? '建筑类型无法识别' : '未选择建筑类型',
+        typeNow
+          ? '当前建筑类型「' + typeNow + '」不是住宅建筑 / 公共建筑 / 住宅+公建混合，审查报告封面不会勾选建筑类型；请到首页重新选择。'
+          : '建筑类型为空，审查报告封面不会勾选建筑类型，条文计分也会同时显示住宅和公共建筑两张表；请到首页选择。', 'type');
     }
     if (!full) {
       var Zc = szZ();
@@ -11816,7 +11900,9 @@ function aiEnsureDom() {
         var path = szClean(row[0]), file = szClean(row[1]), dwg = szClean(row[2]);
         var base = [file, dwg].filter(Boolean).join(' ') || path;
         if (!base) return;
-        if (/图纸|设计说明|设计总说明|总说明|大样|平面图|立面图|剖面图|门窗表|详图|总平面|设计图/.test(file + ' ' + dwg)) {
+        /* 归类要连路径一起看：很多附件文件名是 1.pdf，只有所在文件夹写了设计说明/平面图/详图 */
+        var hay = [path, file, dwg].filter(Boolean).join(' ');
+        if (/图纸|设计说明|设计总说明|总说明|大样|平面图|立面图|剖面图|门窗表|详图|总平面|设计图/.test(hay)) {
           if (attDraw.indexOf(base) < 0) attDraw.push(base);
         } else add(base);
       });
@@ -12063,11 +12149,11 @@ function aiEnsureDom() {
     }
     if (basic.pollutantReduce) basicOwn['4'] = '最不利房间室内主要空气污染物（氨、总挥发性有机物）浓度降低比例为' + szUnitTxt(basic.pollutantReduce, '%') + '。';
     if (basic.airTight) basicOwn['5'] = '外窗气密性能为' + basic.airTight.replace(/\s*级$/, '') + '级。';
-    if (basic.carbon) basicOwn['6'] = '建筑全寿命期碳排放强度为' + szUnitTxt(basic.carbon, ' kgCO2/㎡•a') + '。';
+    if (basic.carbon) basicOwn['6'] = '建筑全寿命期碳排放强度为' + szUnitTxt(basic.carbon, ' kgCO₂/(m²·a)') + '。';
     if (basic.greenMat) basicOwn['7'] = '绿色建材应用比例为' + szUnitTxt(basic.greenMat, '%') + '。';
-    if (basic.energyIdx) basicOwn['8'] = '公共建筑能耗指标为' + szUnitTxt(basic.energyIdx, ' kWh/㎡•a') + '。';
+    if (basic.energyIdx) basicOwn['8'] = '公共建筑能耗指标为' + szUnitTxt(basic.energyIdx, ' kWh/(m²·a)') + '。';
     if (basic.waterGrade) basicOwn['9'] = '节水器具用水效率等级为' + basic.waterGrade.replace(/\s*级$/, '') + '级。';
-    if (basic.dailyWater) basicOwn['11'] = '宿舍和公共建筑的平均日生活用水量为' + szUnitTxt(basic.dailyWater, ' m3/㎡•a') + '。';
+    if (basic.dailyWater) basicOwn['11'] = '宿舍和公共建筑的平均日生活用水量为' + szUnitTxt(basic.dailyWater, ' m³/(m²·a)') + '。';
     var basicMeasures = {};
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '11'].forEach(function (it) {
       var refId = basicClauseMap[it], ref = refId ? clauses[refId] : null;
@@ -12103,8 +12189,9 @@ function aiEnsureDom() {
     var P = S.project || {}, Z = szZ(), R = rvZ(), T = totals(), gi = calcGradeInfo(T);
     var starLabel = szClean(P.level) || (gi && gi.valid ? gi.label : '');
     var star = /三星/.test(starLabel) ? 3 : (/二星/.test(starLabel) ? 2 : (/一星/.test(starLabel) ? 1 : 0));
-    var ptype = String(P.type || '');
-    var typeKey = /混合/.test(ptype) ? 'mix' : (/公共|公建/.test(ptype) ? 'p' : 'r');
+    var ptype = String(P.type || '').trim();
+    /* 只有明确选中的建筑类型才映射到封面勾选；空值或未识别值保持为空，由导出前检查提醒选择 */
+    var typeKey = /混合/.test(ptype) ? 'mix' : (/公共|公建/.test(ptype) ? 'p' : (/住宅|居住|居建/.test(ptype) ? 'r' : ''));
     var areaAbove = szClean(Z.areaAbove), areaBelow = szClean(Z.areaBelow), areaTotal = szClean(Z.areaTotal);
     if (!areaAbove && !areaBelow) {
       var ext = szExtractDescLocal(String(P.brief || ''));
@@ -12297,13 +12384,27 @@ function aiEnsureDom() {
     else if (/公共建筑|公建|办公楼|商业综合体|学校|医院|厂房/.test(src)) o.type = '公共建筑';
     var gtM = /(?:绿色建筑(?:建设)?目标|绿色建筑(?:星级|等级)|绿建(?:目标|等级))[^。\n]{0,16}(一星级|二星级|三星级|一星|二星|三星)/.exec(src);
     if (gtM) o.greenTarget = gtM[1];
-    var areaRe = function (prefix) {
-      return new RegExp('(?:' + prefix + ')[^0-9\\n]{0,10}([0-9][0-9，,.]*\\s*万?\\s*(?:㎡|m2|m²|平方米|平米)?)');
+    var areaNumRe = function (prefix) {
+      return new RegExp('(?:' + prefix + ')[^0-9\\n]{0,10}([0-9][0-9，,.]*\\s*万?\\s*(?:㎡|m2|m²|平方米|平米)?)', 'g');
     };
-    cap(areaRe('项目用地面积|总用地面积|规划用地面积|用地面积'), 'landArea', szAreaNum);
-    cap(areaRe('总建筑面积|项目建筑面积|建筑总面积|总建筑规模'), 'areaTotal', szAreaNum);
-    cap(areaRe('地上总建筑面积|地上建筑面积|其中地上'), 'areaAbove', szAreaNum);
-    cap(areaRe('地下总建筑面积|地下建筑面积|其中地下'), 'areaBelow', szAreaNum);
+    var capArea = function (prefix, key, rejectIdx) {
+      var re = areaNumRe(prefix), m;
+      while ((m = re.exec(src))) {
+        if (rejectIdx && rejectIdx(m.index)) { re.lastIndex = m.index + 1; continue; }
+        var v = szAreaNum(m[1]);
+        if (v) { o[key] = v; return; }
+      }
+    };
+    /* 先识别地上/地下分项，再找独立的总量；总量关键词前若带“地上 / 地下 / 其中”
+       只是分项的子串，不能拿来填 areaTotal（例如“地上总建筑面积：15000㎡”） */
+    var isSubAreaPrefix = function (idx) {
+      var before = src.slice(Math.max(0, idx - 10), idx).replace(/[\s，,。；;、：:（）()【】\[\]]+$/g, '');
+      return /(?:地上|地下|其中)(?:建筑|部分)?$/.test(before);
+    };
+    capArea('地上总建筑面积|地上建筑面积|其中地上', 'areaAbove');
+    capArea('地下总建筑面积|地下建筑面积|其中地下', 'areaBelow');
+    capArea('总建筑面积|项目建筑面积|建筑总面积|总建筑规模', 'areaTotal', isSubAreaPrefix);
+    capArea('项目用地面积|总用地面积|规划用地面积|用地面积', 'landArea');
     cap(/(?:地上(?:建筑)?层数|地上)[^0-9\n]{0,4}(\d+)\s*层/, 'floorsAbove');
     cap(/(?:地下(?:建筑)?层数|地下)[^0-9\n]{0,4}(\d+)\s*层/, 'floorsBelow');
     cap(/(?:建筑高度|建筑最高高度|高度)[^0-9\n]{0,4}(\d+(?:\.\d+)?)\s*(?:m|米)/, 'height');
@@ -13023,7 +13124,7 @@ function aiEnsureDom() {
 
   function fileNew() {
     flush(); stashDoc();
-    var st = { project: { type: '住宅建筑' }, c: {}, tech: {}, file: '' };
+    var st = { project: {}, c: {}, tech: {}, file: '' };
     DOCS.push(newDocEntry(st, '', '#/', 0));
     ACTIVE = DOCS.length - 1;
     S = st;
@@ -13793,6 +13894,9 @@ function aiEnsureDom() {
           ' · 常见字段 ' + (s.fields || 0) + ' 项 · 条文表 ' + (s.clauseTables || 0) + ' 张' +
           ((s.clauseRows || 0) ? '（' + s.clauseRows + ' 行）' : '');
         html += '<div class="tpl-analysis">' + sumLine + tplAiLine(t);
+        if (a.unsupported && a.unsupported.length) {
+          html += '<br><span class="warn">模板结构：含' + a.unsupported.map(esc).join('、') + '，暂不能安全填充，导出前会拦截。</span>';
+        }
         if (!a.usable && !(t.ai && t.ai.status === 'ok' && ((t.ai.fields || 0) + (t.ai.tables || 0) > 0))) {
           html += '<br><span class="warn">未识别到可自动填写的位置。可在模板里加入 {{项目名称}} 等占位符，或使用带「条文号 / 得分 / 结论」表头的条文表格，再重新上传。</span>';
         } else {
@@ -13859,11 +13963,13 @@ function aiEnsureDom() {
                 }
               }
               var s = (t.analysis && t.analysis.summary) || {};
+              var un = (t.analysis && t.analysis.unsupported) || [];
               var aiNote = '';
               if (r.ai && r.ai.status === 'ok') aiNote = '；模型补漏：字段 ' + (r.ai.fields || 0) + ' / 条文表 ' + (r.ai.tables || 0);
               else if (r.ai && r.ai.status === 'error') aiNote = '；模型补漏失败：' + String(r.ai.error || '').slice(0, 60);
               toast((r.existed ? '模板已存在，已设为当前使用：' : '模板已上传并设为当前使用：') + (t.name || '') +
-                '（占位符 ' + (s.placeholders || 0) + ' · 字段 ' + (s.fields || 0) + ' · 条文表 ' + (s.clauseTables || 0) + '）' + aiNote);
+                '（占位符 ' + (s.placeholders || 0) + ' · 字段 ' + (s.fields || 0) + ' · 条文表 ' + (s.clauseTables || 0) + '）' +
+                (un.length ? '；注意：模板含' + un.join('、') + '，暂不能安全填充' : '') + aiNote);
               loadTplList();
             } else {
               loadTplList('模板已上传，但设为当前失败：' + ((ar && ar.error) || '未知错误'));
@@ -14200,6 +14306,8 @@ function aiEnsureDom() {
        原来 flush() 只发起 IPC 就 destroy 窗口，存档可能被截断。 */
     function closeQuiet() {
       var snap = snapshot();
+      /* 无改动关窗也先回执，让主进程的 4 秒强制关窗定时器及时撤掉；再等本机存档落稳后正常关窗 */
+      try { if (window.GBApi.ackClose) window.GBApi.ackClose(); } catch (e) { }
       Promise.resolve(flush()).catch(function () { }).then(function () {
         try { window.GBApi.closeApp({ remember: true, state: snap }); } catch (e) { }
       });

@@ -6,6 +6,7 @@ if (!gotLock) {
   return;
 }
 const path = require('path');
+const { pickOpenFileArg } = require('./open-file-arg.js');
 const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
@@ -456,6 +457,17 @@ function createWindow(opts) {
 /* 新开一个独立窗口（各自独立的本地数据，互不覆盖） */
 function openNewWindow(file) {
   return createWindow({ file: file || '', partition: true });
+}
+
+/* 命令行 / 双击 .gbr 打开：启动前收到的路径先缓存，窗口就绪后由渲染层按 ?open= 接管 */
+let pendingOpenFile = '';
+let bootReady = false;
+function handleOpenFileEvent(filePath) {
+  let fp = '';
+  try { fp = pickOpenFileArg(['', filePath], path.dirname(String(filePath || ''))); } catch (e) { fp = ''; }
+  if (!fp) return;
+  if (!bootReady) { pendingOpenFile = fp; return; }
+  openNewWindow(fp);
 }
 
 /* 在新窗口里打开一份报告（先选文件） */
@@ -1865,9 +1877,16 @@ async function runSmoke() {
   }
 }
 
-app.on('second-instance', () => {
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  handleOpenFileEvent(filePath);
+});
+app.on('second-instance', (event, argv, workingDirectory) => {
   const target = (win && !win.isDestroyed()) ? win : (BrowserWindow.getAllWindows().find(x => !x.isDestroyed()) || null);
   if (target) { if (target.isMinimized()) target.restore(); target.focus(); }
+  /* 应用已开着时再双击另一个 .gbr：在新窗口打开，不覆盖当前窗口的数据分区 */
+  const fp = pickOpenFileArg(argv || [], workingDirectory || process.cwd());
+  if (fp) openNewWindow(fp);
 });
 app.whenReady().then(() => {
   app.setAppUserModelId('com.workbuddy.greenbuilding');
@@ -1879,7 +1898,9 @@ app.whenReady().then(() => {
   } catch (err) { console.warn('spellcheck init failed', err && err.message); }
   buildMenu();
   installContextMenu();
-  createWindow();
+  const startupFile = pickOpenFileArg(process.argv, process.cwd()) || pendingOpenFile;
+  bootReady = true;
+  createWindow(startupFile ? { file: startupFile } : undefined);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

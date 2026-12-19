@@ -2418,6 +2418,7 @@ app.whenReady().then(async () => {
       }
       var ok = {};
       ok.name = set('#view [data-p="name"]', '体检测试项目');
+      ok.type = set('#view [data-p="type"]', '住宅建筑');
       ok.lvl = set('#view [data-p="level"]', '基本级');
       ok.brief = set('#view [data-p="brief"]', '体检测试说明');
       ok.builder = set('#view .mf-list[data-mf="builder"] input', '测试建设单位');
@@ -2444,7 +2445,7 @@ app.whenReady().then(async () => {
         c36a.goHidden === true && c36a.back === '关闭' && /项目名称未填写/.test(c36a.body) &&
         c36a.hasName === true && c36a.hasClause === true &&
         c36b === true && c36c && c36c.hidden === true && c36c.hash === '#/' && c36c.active === 'name' &&
-        c36d && c36d.ok && c36d.ok.name && c36d.ok.builder && c36d.ok.partners && c36d.ok.brief && c36d.ok.lvl &&
+        c36d && c36d.ok && c36d.ok.name && c36d.ok.type && c36d.ok.builder && c36d.ok.partners && c36d.ok.brief && c36d.ok.lvl &&
         c36d.items.length === 0 && c36d.hidden === false && /全报告体检：未发现问题/.test(c36d.title) &&
         /没有发现/.test(c36d.body) && c36d.goHidden === true && c36d.back === '关闭' &&
         c36e === true),
@@ -6199,6 +6200,108 @@ app.whenReady().then(async () => {
       ok70e, JSON.stringify(ui70e));
   } catch (e) { report('清空表格确认与单步撤销', false, String(e && e.stack || e)); }
 
+  /* 70f. 单步撤销绑定原报告标签：切到别的报告后点撤销不得覆盖当前数据 */
+  try {
+    const undoCross = await run(`(async function(){
+      var T = window.__gbTest, out = {}, origConfirm = window.confirm;
+      try {
+        T.docNew();
+        var iA = T.docList().filter(function(d){ return d.active; })[0].i;
+        window.__gbSt('7.1.6').ev = { t2_0_1_1: '电梯A', n4: 'A备注' };
+        T.docNew();
+        var iB = T.docList().filter(function(d){ return d.active; })[0].i;
+        window.__gbSt('7.1.6').ev = { t2_0_1_1: '电梯B', n4: 'B备注' };
+        var msgs = [], ans = true;
+        window.confirm = function(m){ msgs.push(String(m || '')); return ans; };
+        T.docSwitch(iA);
+        location.hash = '#/c/7/7.1.6';
+        await new Promise(function(r){ setTimeout(r, 240); });
+        document.getElementById('evClear').click();
+        out.aCleared = JSON.stringify(window.__gbSt('7.1.6').ev);
+        T.docSwitch(iB);
+        var bBefore = JSON.stringify(window.__gbSt('7.1.6').ev);
+        ans = false;
+        var act = document.querySelector('.toast-act');
+        out.hasAct = !!act;
+        if (act) act.click();
+        out.cancelMsg = msgs[msgs.length - 1] || '';
+        out.bAfterCancel = JSON.stringify(window.__gbSt('7.1.6').ev);
+        out.bCancelSame = bBefore === out.bAfterCancel;
+
+        T.docSwitch(iA);
+        location.hash = '#/c/7/7.1.6';
+        await new Promise(function(r){ setTimeout(r, 240); });
+        window.__gbSt('7.1.6').ev = { t2_0_1_1: '电梯A2', n4: 'A2备注' };
+        ans = true;
+        document.getElementById('evClear').click();
+        T.docSwitch(iB);
+        window.__gbSt('7.1.6').ev = { t2_0_1_1: '电梯B2', n4: 'B2备注' };
+        var act2 = document.querySelector('.toast-act');
+        if (act2) act2.click();
+        out.afterSwitchIdx = T.docList().filter(function(d){ return d.active; })[0].i;
+        out.expectIdx = iA;
+        out.aRestored = JSON.stringify(window.__gbSt('7.1.6').ev);
+        T.docSwitch(iB);
+        out.bAfterSwitchUndo = JSON.stringify(window.__gbSt('7.1.6').ev);
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+      finally { window.confirm = origConfirm; }
+    })()`);
+    const ux = undoCross || {};
+    const okUndoCross = !!(undoCross && !undoCross.__err && ux.aCleared === '{}' && ux.hasAct &&
+      ux.bCancelSame && /另一份报告/.test(ux.cancelMsg || '') &&
+      ux.afterSwitchIdx === ux.expectIdx && ux.aRestored === JSON.stringify({ t2_0_1_1: '电梯A2', n4: 'A2备注' }) &&
+      ux.bAfterSwitchUndo === JSON.stringify({ t2_0_1_1: '电梯B2', n4: 'B2备注' }));
+    report('单步撤销绑定原报告标签：跨标签点撤销不会覆盖当前报告，确认后切回原报告才恢复',
+      okUndoCross, JSON.stringify(undoCross));
+  } catch (e) { report('单步撤销跨标签隔离回归', false, String(e && e.stack || e)); }
+
+  /* 70g. PDF 局部导入：未解析条文/选项组保留原数据，命中未勾选组才清空，缺条文不向后借用 */
+  try {
+    const pdfPart = await run(`(function(){
+      var T = window.__gbTest, out = {};
+      try {
+        T.docNew();
+        var s611 = window.__gbSt('6.1.1'), s612 = window.__gbSt('6.1.2'), s621 = window.__gbSt('6.2.1');
+        s611.ev = { o2_0: '1', o4_0: '1', keep: 'x' };
+        s611.recSnap = { d: 's611', s: '' }; s611.recProv = [{ bid: 'p611' }]; s611.recField = { o2_0: { b: 'p611', v: '1' } };
+        s612.ev = { o2_0: '1', o2_1: '1', o6_0: '1', keep: 'y' };
+        s612.recSnap = { d: 's612', s: '' }; s612.recProv = [{ bid: 'p612' }]; s612.recField = { o2_0: { b: 'p612', v: '1' } };
+        s621.ev = { o2_0: '1', keep: 'z' };
+        s621.recSnap = { d: 's621', s: '' }; s621.recProv = [{ bid: 'p621' }]; s621.recField = { keep: { b: 'p621', v: 'z' } };
+        var pdf = ['6.1.1 控制项', '□是 □否', '6.1.2 控制项', '√是 □否'].join('\\n');
+        var r = window.__gbParsePdf(pdf);
+        var by = {}, m = {};
+        window.GB_DATA.clauses.forEach(function(c){ by[c.id] = c; });
+        var sum = window.GBReportIO.importSummary(r, false, { BY: by });
+        window.__gbApplyImported(r, false, { silent: true });
+        out.after611 = window.__gbSt('6.1.1');
+        out.after612 = window.__gbSt('6.1.2');
+        out.after621 = window.__gbSt('6.2.1');
+        out.sum = sum;
+        var pdf2 = ['6.1.1 控制项', '□是 □否', '6.2.2 评分项', '√是 □否'].join('\\n');
+        var r2 = window.__gbParsePdf(pdf2);
+        out.miss612 = r2.c['6.1.2'] || {};
+        out.miss622 = r2.c['6.2.2'] || {};
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const pp = pdfPart || {};
+    const e611 = pp.after611 && pp.after611.ev || {};
+    const e612 = pp.after612 && pp.after612.ev || {};
+    const e621 = pp.after621 && pp.after621.ev || {};
+    const okPdfPart = !!(pdfPart && !pdfPart.__err &&
+      e611.o4_0 === '1' && e611.keep === 'x' && !('o2_0' in e611) && !('o2_1' in e611) &&
+      !pp.after611.recSnap && !pp.after611.recProv && !pp.after611.recField &&
+      e612.o2_0 === true && !('o2_1' in e612) && e612.o6_0 === '1' && e612.keep === 'y' &&
+      !pp.after612.recSnap && !pp.after612.recProv && !pp.after612.recField &&
+      e621.o2_0 === '1' && e621.keep === 'z' && !!(pp.after621.recSnap && pp.after621.recProv && pp.after621.recField) &&
+      pp.sum && pp.sum.clauses === 2 && pp.sum.ev === 1 &&
+      !(pp.miss612.ev && pp.miss612.ev.o2_0) && !!(pp.miss622.ev && pp.miss622.ev.o1_0 === true));
+    report('PDF 部分导入只覆盖命中项：未解析条文/选项组保留旧勾选和识别来源，命中未勾选组才清空，缺条文不吞后一条选项',
+      okPdfPart, JSON.stringify(pdfPart));
+  } catch (e) { report('PDF 局部导入只覆盖命中项回归', false, String(e && e.stack || e)); }
+
   /* 71. 深圳专篇技术措施：7.2.14 公建装修部位、9.2.9 承保范围、除零与缺省值、withUnit 全角/中文单位 */
   try {
     const fix71 = await run(`(function(){
@@ -6466,7 +6569,7 @@ app.whenReady().then(async () => {
       /fs\.rmSync\(autosaveV2Dir\(\), \{ recursive: true, force: true \}\)/.test(mainSrc25) &&
       /autosaveClear: \(\) => ipcRenderer\.invoke\('autosave:clear'\)/.test(preloadSrc25) &&
       /GBApi\.autosaveClear/.test(appSrc25) &&
-      /if \(FRESH \|\| AUTO\.localOnly\) return true;/.test(appSrc25) &&
+      /if \(FRESH \|\| AUTO\.localOnly\) \{ settleSave\(seq, null\); return true; \}/.test(appSrc25) &&
       /if \(AUTO\.localOnly\) \{[\s\S]{0,200}?refreshSaveTag\(\);\s*return Promise\.resolve\(true\);/.test(appSrc25) &&
       /Promise\.resolve\(flush\(\)\)[\s\S]{0,200}?closeApp\(\{ remember: true, state: snap \}\)/.test(appSrc25);
 
@@ -7009,6 +7112,510 @@ app.whenReady().then(async () => {
     report('发布署名与官方标识：exe 元数据/package.json 改为作者署名，顶栏显示官方版本号，发布保留 sha256 与数字签名',
       ok73b, JSON.stringify({ author: pkg73.author, license: pkg73.license, ok73, badge73 }));
   } catch (e) { report('发布署名与官方标识回归', false, String(e && e.stack || e)); }
+
+  /* 74. 自动存档等待队列按序号结算、无改动关窗先回执、.doc 转换清理不自递归 */
+  let ackOn74 = null;
+  try {
+    const appSrc74 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const extSrc74 = fs.readFileSync(path.join(ROOT, 'desktop', 'extract.js'), 'utf8');
+    const dropM74 = /const dropOut = function \(\) \{([^}]*)\};/.exec(extSrc74);
+    const dropBody74 = dropM74 ? dropM74[1] : '';
+    const dropOk74 = !!dropM74 && !/dropOut\s*\(/.test(dropBody74) &&
+      /dropTmpFile\(out\)/.test(dropBody74) && /dropTmpFile\(srcCopy\)/.test(dropBody74);
+    const srcOk74 = /var hit = err \? \(w\.seq === seq\) : \(w\.seq <= seq\);/.test(appSrc74) &&
+      !/AUTO\.settled\.push\(function/.test(appSrc74) &&
+      /if \(r && r\.local\) \{[\s\S]{0,500}?settleSave\(AUTO\.saveSeq, null\)/.test(appSrc74) &&
+      (appSrc74.match(/catch \(e\) \{ settleSave\(seq, e\); return false; \}/g) || []).length >= 2 &&
+      /function closeQuiet\(\) \{[\s\S]{0,500}?GBApi\.ackClose[\s\S]{0,300}?Promise\.resolve\(flush\(\)\)/.test(appSrc74);
+    report('.doc 转换失败清理不再自递归，存档失败/local 分支会结算等待',
+      dropOk74 && srcOk74, JSON.stringify({ dropOk74, srcOk74, dropBody74: dropBody74.slice(0, 120) }));
+
+    let calls74 = [], res74 = [];
+    autoGetMock = async () => ({ ok: true, format: 1, content: '' });
+    autoPatchMock = (e, patch) => new Promise(res => { calls74.push(patch); res74.push(res); });
+    const w74 = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        partition: 'temp:gb-regress-74', preload: path.join(ROOT, 'desktop', 'preload.js'),
+        contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true
+      }
+    });
+    try {
+      await w74.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+      await new Promise(r => setTimeout(r, 1300));
+      const run74 = code => w74.webContents.executeJavaScript(code, true).catch(e => ({ __err: String(e && e.message || e) }));
+      await run74(`window.__T74 = {}; window.__T74.p1 = window.__gbTest.flush().then(function(){ window.__T74.t1 = 1; return 'p1'; }); true`);
+      for (let i = 0; i < 60 && calls74.length < 1; i++) await new Promise(r => setTimeout(r, 20));
+      const snapA74 = await run74(`window.__gbTest.autoSnap()`);
+      await run74(`window.__T74.p2 = window.__gbTest.flush().then(function(){ window.__T74.t2 = 1; return 'p2'; }); true`);
+      for (let i = 0; i < 60 && calls74.length < 2; i++) await new Promise(r => setTimeout(r, 20));
+      const snapB74 = await run74(`window.__gbTest.autoSnap()`);
+      if (res74[0]) res74[0]({ ok: true });
+      await new Promise(r => setTimeout(r, 70));
+      const afterOld74 = await run74(`(function(){
+        return { t1: !!window.__T74.t1, t2: !!window.__T74.t2, snap: window.__gbTest.autoSnap(), tag: (document.getElementById('saveTag') || {}).textContent || '' };
+      })()`);
+      if (res74[1]) res74[1]({ ok: true });
+      await new Promise(r => setTimeout(r, 70));
+      const afterBoth74 = await run74(`(function(){
+        return { t1: !!window.__T74.t1, t2: !!window.__T74.t2, snap: window.__gbTest.autoSnap(), tag: (document.getElementById('saveTag') || {}).textContent || '' };
+      })()`);
+      /* local 分支：主进程说窗口只能内存存档，等待中的 flush 必须立即放行，不能等 3 秒超时 */
+      await run74(`window.__T74.p3 = window.__gbTest.flush().then(function(){ window.__T74.t3 = 1; return 'p3'; }); true`);
+      for (let i = 0; i < 60 && calls74.length < 3; i++) await new Promise(r => setTimeout(r, 20));
+      if (res74[2]) res74[2]({ local: true });
+      let localDone74 = false;
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        localDone74 = await run74(`!!window.__T74.t3`);
+        if (localDone74 === true) break;
+      }
+      const snapLocal74 = await run74(`(function(){
+        return { snap: window.__gbTest.autoSnap(), t3: !!window.__T74.t3, tag: (document.getElementById('saveTag') || {}).textContent || '' };
+      })()`);
+      const waitOk74 = !!(snapA74 && snapA74.saving === true && snapA74.waiting === 1 &&
+        snapB74 && snapB74.waiting === 2 && calls74.length >= 2 &&
+        afterOld74 && afterOld74.t1 === true && afterOld74.t2 === false &&
+        afterOld74.snap.saving === true && afterOld74.snap.waiting === 1 &&
+        afterBoth74 && afterBoth74.t1 === true && afterBoth74.t2 === true &&
+        afterBoth74.snap.saving === false && afterBoth74.snap.waiting === 0 &&
+        localDone74 === true && snapLocal74 && snapLocal74.t3 === true &&
+        snapLocal74.snap.localOnly === true && snapLocal74.snap.waiting === 0 && snapLocal74.snap.saving === false &&
+        /临时窗口·关闭即丢/.test(snapLocal74.tag || ''));
+      report('自动存档等待队列按序号放行：旧回包不提前放行新 flush，local 分支立即结算不干等 3 秒',
+        waitOk74, JSON.stringify({ snapA74, snapB74, afterOld74, afterBoth74, snapLocal74, calls: calls74.length }));
+    } finally {
+      try { if (!w74.isDestroyed()) w74.destroy(); } catch (e) { }
+    }
+
+    /* 无改动关窗：先回 ackClose 撤掉主进程 4 秒强关定时器，再等 flush 落盘后 closeApp */
+    let calls74b = [], res74b = [];
+    autoPatchMock = (e, patch) => new Promise(res => { calls74b.push(patch); res74b.push(res); });
+    const ack74 = [], close74 = [];
+    ackOn74 = () => ack74.push(Date.now());
+    ipcMain.on('app:close-ack', ackOn74);
+    try { ipcMain.removeHandler('app:close'); } catch (e) { }
+    ipcMain.handle('app:close', async (e, payload) => { close74.push({ at: Date.now(), payload: payload || null }); return { ok: true }; });
+    const w74b = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        partition: 'temp:gb-regress-74b', preload: path.join(ROOT, 'desktop', 'preload.js'),
+        contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true
+      }
+    });
+    try {
+      await w74b.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+      await new Promise(r => setTimeout(r, 1200));
+      w74b.webContents.send('app:ask-close', { primary: true });
+      await new Promise(r => setTimeout(r, 120));
+      const ackBefore74 = { ack: ack74.length, calls: calls74b.length, close: close74.length };
+      if (res74b[0]) res74b[0]({ ok: true });
+      await new Promise(r => setTimeout(r, 150));
+      const closeAfter74 = {
+        ack: ack74.length, close: close74.length,
+        order: !!(close74[0] && ack74[0] && ack74[0] <= close74[0].at),
+        remember: !!(close74[0] && close74[0].payload && close74[0].payload.remember === true)
+      };
+      report('无改动关窗先回执：先 ackClose 撤掉强关定时器，等本机存档落稳后再 closeApp',
+        ackBefore74.ack === 1 && ackBefore74.calls >= 1 && ackBefore74.close === 0 &&
+        closeAfter74.ack === 1 && closeAfter74.close === 1 && closeAfter74.order === true && closeAfter74.remember === true,
+        JSON.stringify({ ackBefore74, closeAfter74 }));
+    } finally {
+      try { if (!w74b.isDestroyed()) w74b.destroy(); } catch (e) { }
+    }
+  } catch (e) { report('自动存档等待与关窗回执回归', false, String(e && e.stack || e)); }
+  finally {
+    if (ackOn74) ipcMain.removeListener('app:close-ack', ackOn74);
+    try { ipcMain.removeHandler('app:close'); } catch (e) { }
+    autoGetMock = null; autoPatchMock = null;
+  }
+
+  /* 75. 项目概况总建筑面积不误取地上/地下分项；OCR 空页/失败页不使来源页码前移、整批失败按实际页数提示 */
+  try {
+    const desc75 = await run(`(function(){
+      var T = window.__gbTest;
+      return {
+        rev: T.szExtractDesc('项目名称：面积测试\\n地上总建筑面积：15000㎡\\n地下总建筑面积：5000㎡\\n总建筑面积：20000㎡'),
+        onlySub: T.szExtractDesc('地上总建筑面积：15000㎡\\n地下总建筑面积：5000㎡'),
+        mixed: T.szExtractDesc('总建筑面积：36000㎡，其中地上建筑面积：30000㎡，地下建筑面积：6000㎡')
+      };
+    })()`);
+    const descOk75 = !!(desc75 && desc75.rev && desc75.rev.areaAbove === '15000' && desc75.rev.areaBelow === '5000' &&
+      desc75.rev.areaTotal === '20000' && desc75.onlySub && desc75.onlySub.areaAbove === '15000' &&
+      desc75.onlySub.areaBelow === '5000' && !desc75.onlySub.areaTotal &&
+      desc75.mixed && desc75.mixed.areaAbove === '30000' && desc75.mixed.areaBelow === '6000' && desc75.mixed.areaTotal === '36000');
+
+    const ex75 = require('../desktop/extract.js');
+    const oa75 = ex75._buildOcrPageText(['', '第二页海绵设施', '', '第四页雨水回用']);
+    const pageAt75 = function (sub) {
+      const hit = oa75.text.indexOf(sub);
+      if (hit < 0) return 0;
+      let lo = 0, hi = oa75.pageStarts.length - 1, idx = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (+oa75.pageStarts[mid] <= hit) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+      }
+      return idx + 1;
+    };
+    const failCnt75 = ex75._ocrFailedPageCount([
+      { from: 1, to: 40, count: 40, error: '整批失败' },
+      { from: 41, to: 41, count: 1, error: '单页失败' }
+    ]);
+    const legacyCnt75 = ex75._ocrFailedPageCount([{ from: 1, to: 40, error: '旧记录无 count' }]);
+    const extSrc75 = fs.readFileSync(path.join(ROOT, 'desktop', 'extract.js'), 'utf8');
+    const appSrc75 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const wire75 = /buildOcrPageText\(pageTexts\)/.test(extSrc75) &&
+      /count: batch\.length/.test(extSrc75) && /ocrFailedPageCount\(ocrFailed\)/.test(extSrc75) &&
+      /var ofCnt = f\.ocrFailed\.reduce/.test(appSrc75) && /有 ' \+ ofCnt \+ ' 页扫描页未完成/.test(appSrc75);
+    const ocrOk75 = oa75.pageStarts.length === 4 && oa75.pageStarts[0] === 0 && oa75.pageStarts[1] === 0 &&
+      oa75.pageStarts[2] === oa75.pageStarts[3] && oa75.pageStarts[2] > 0 &&
+      pageAt75('第二页海绵设施') === 2 && pageAt75('第四页雨水回用') === 4 &&
+      /第 2 页/.test(oa75.text) && /第 4 页/.test(oa75.text) && !/第 1 页/.test(oa75.text) &&
+      failCnt75 === 41 && legacyCnt75 === 40 && wire75;
+    report('项目概况总建筑面积不误取分项；OCR 空页/失败页不使来源页码前移、整批失败按实际页数提示',
+      descOk75 && ocrOk75,
+      JSON.stringify({ desc75, pageStarts: oa75.pageStarts, page2: pageAt75('第二页海绵设施'), page4: pageAt75('第四页雨水回用'), failCnt75, legacyCnt75, wire75 }));
+  } catch (e) { report('项目概况面积与 OCR 页码回归', false, String(e && e.stack || e)); }
+
+  /* 76. 识别面板/多文件拖入统一读取选项并保留完整读取结果；建筑类型空值不再默认居建且预检提醒 */
+  try {
+    const r76 = await run(`(async function(){
+      var T = window.__gbTest, out = {};
+      var oldCfg = localStorage.getItem('gbrpt_ai_cfg_v1');
+      try {
+        localStorage.setItem('gbrpt_ai_cfg_v1', JSON.stringify({ engine:'local', allPages:false, excelHidden:true, excelAll:false, maxRows:500, maxCols:50, vision:true, docImages:true }));
+        var dropCap = null;
+        function fakeF(t, n) { return { ok:true, text:t, name:n, path:'/tmp/' + n }; }
+        await window.__gbDropMany('7.1.1', ['/x1','/x2'], '', {
+          readDocs: function(paths, opts) { dropCap = opts; return Promise.resolve({ files: [fakeF('测试内容A', 'a.txt'), fakeF('测试内容B', 'b.txt')] }); }
+        });
+        out.dropOpts = dropCap;
+        T.impOpen('5.2.10');
+        var addCap = null;
+        var fullFile = {
+          ok:true, path:'/tmp/海绵.pdf', name:'海绵.pdf', text:'第 1 页\\n海绵设施面积 120㎡',
+          kind:'pdf', ext:'.pdf', pages:4, read:3, ocrPages:[1,2], ocrNeed:[1,2,5], ocrMax:40, ocrCapped:true,
+          ocrFailed:[{ from:5, to:5, count:1, error:'超时' }],
+          pageStarts:[0, 20], warnings:['大文件提示：已拆分读取'], key:'k76', cached:false,
+          images:[{ dataUrl:'data:image/png;base64,AA', name:'img1.png' }]
+        };
+        await T.impAdd(['/tmp/海绵.pdf'], { readDocs: function(paths, opts) { addCap = opts; return Promise.resolve({ ok:true, files:[fullFile] }); } });
+        out.addOpts = addCap;
+        var fl = T.impFiles(), f = fl[fl.length - 1] || {};
+        out.keep = { kind:f.kind, pages:f.pages, read:f.read, ocrPages:f.ocrPages, ocrNeed:f.ocrNeed, ocrMax:f.ocrMax,
+          ocrCapped:f.ocrCapped, ocrFailed:f.ocrFailed, pageStarts:f.pageStarts, warnings:f.warnings,
+          key:f.key, imagesLen:(f.images || []).length, status:f.status, text:f.text };
+        out.card = (document.getElementById('impList') || {}).textContent || '';
+      } finally {
+        if (oldCfg == null) localStorage.removeItem('gbrpt_ai_cfg_v1'); else localStorage.setItem('gbrpt_ai_cfg_v1', oldCfg);
+      }
+      var blank = T.sanitizeState({ project:{}, c:{} });
+      out.blankType = blank.project.type === undefined || blank.project.type === '';
+      T.docNew();
+      var sel = document.querySelector('#view [data-p="type"]');
+      out.sel = sel ? { value: sel.value, first: sel.options[0] ? sel.options[0].textContent : '', n: sel.options.length } : null;
+      out.rvBlank = T.rvData().project.typeKey;
+      function typeWarn(kind, type) {
+        T.rvSetProj({ type: type });
+        var c = T.exportPrecheck(kind);
+        var hit = (c.items || []).filter(function(x) { return x.focus === 'type'; })[0] || null;
+        return { key: T.rvData().project.typeKey, title: hit ? hit.title : '', detail: hit ? hit.detail : '' };
+      }
+      out.preBlankReview = typeWarn('review', '');
+      out.preBlankSelf = typeWarn('self', '');
+      out.preUnknown = typeWarn('review', '宿舍建筑');
+      out.typeRes = typeWarn('review', '住宅建筑');
+      out.typePub = typeWarn('review', '公共建筑');
+      out.typeMix = typeWarn('review', '住宅+公建混合');
+      T.rvSetProj({ type: '' });
+      return out;
+    })()`);
+    const expOpts76 = { ocrMax:40, excelHidden:true, maxRows:500, maxCols:50, docImages:true };
+    const optsEq = o => !!(o && o.ocrMax === expOpts76.ocrMax && o.excelHidden === expOpts76.excelHidden &&
+      o.maxRows === expOpts76.maxRows && o.maxCols === expOpts76.maxCols && o.docImages === expOpts76.docImages);
+    const keep76 = r76 && r76.keep || {};
+    const card76 = (r76 && r76.card) || '';
+    const panelOk76 = optsEq(r76 && r76.dropOpts) && optsEq(r76 && r76.addOpts) &&
+      keep76.kind === 'pdf' && keep76.pages === 4 && keep76.read === 3 &&
+      keep76.ocrMax === 40 && keep76.ocrCapped === true &&
+      Array.isArray(keep76.ocrFailed) && keep76.ocrFailed.length === 1 && keep76.ocrFailed[0].from === 5 &&
+      Array.isArray(keep76.pageStarts) && keep76.pageStarts.join(',') === '0,20' &&
+      Array.isArray(keep76.warnings) && keep76.warnings.length === 1 && keep76.warnings[0].indexOf('大文件提示') >= 0 &&
+      keep76.key === 'k76' && keep76.imagesLen === 1 && keep76.status === 'ready' &&
+      /大文件提示/.test(card76) && /需要 OCR 的扫描页共 3 页，本次只识别前 2 页（上限 40 页）/.test(card76) &&
+      /扫描页有 1 页未完成：第 5 页/.test(card76) && /这份 PDF 共 4 页，本次只读了前 3 页/.test(card76);
+    report('识别面板和多文件拖入沿用读取选项，保留页码/警告/OCR 状态并在卡片上提示',
+      panelOk76, JSON.stringify({ dropOpts: r76 && r76.dropOpts, addOpts: r76 && r76.addOpts, keep: r76 && r76.keep, card: card76.slice(0, 260) }));
+
+    const appSrc76 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const rvEng76 = require('../desktop/review-engine.js');
+    const JSZip76 = require('../desktop/lib/jszip.min.js');
+    const tpl76 = fs.readFileSync(path.join(ROOT, 'desktop', 'assets', 'green-review-report.docx'));
+    const res76 = await rvEng76.fillBuffer(tpl76, {
+      cover: { name:'', builder:'', partners:'', reviewUnit:'', star:0 },
+      project: { name:'', builder:'', typeKey:'', areaText:'' },
+      summary: { q:0, base:0, bonus:0 }, chapters: {}, scores: {}, clauses: {}, effectImage:''
+    });
+    const xml76 = await (await JSZip76.loadAsync(res76.buf)).file('word/document.xml').async('string');
+    const txt76 = xml76.replace(/<[^>]+>/g, '');
+    const rvBlankOk76 = txt76.includes('□居建□公建□混合功能') && !txt76.includes('☑居建');
+    const homeOk76 = !!(r76 && r76.blankType === true && r76.sel && r76.sel.value === '' &&
+      /请选择/.test(r76.sel.first) && r76.sel.n === 4 && r76.rvBlank === '');
+    const preOk76 = !!(r76 && r76.preBlankReview && r76.preBlankReview.key === '' &&
+      r76.preBlankReview.title === '未选择建筑类型' &&
+      r76.preBlankSelf && r76.preBlankSelf.title === '未选择建筑类型' &&
+      r76.preUnknown && r76.preUnknown.key === '' && r76.preUnknown.title === '建筑类型无法识别' &&
+      r76.typeRes && r76.typeRes.key === 'r' && r76.typeRes.title === '' &&
+      r76.typePub && r76.typePub.key === 'p' && r76.typePub.title === '' &&
+      r76.typeMix && r76.typeMix.key === 'mix' && r76.typeMix.title === '');
+    const srcTypeOk76 = !/if \(!x\.project\.type\) x\.project\.type = '住宅建筑'/.test(appSrc76) &&
+      !/type:\s*'住宅建筑'/.test(appSrc76) &&
+      /var opts = k === 'type' \? \['', '住宅建筑', '公共建筑', '住宅\+公建混合'\]/.test(appSrc76);
+    report('建筑类型不再自动补居建：首页空值显示请选择，审查报告不勾建筑类型，预检提醒并只在明确匹配时映射',
+      !!(rvBlankOk76 && homeOk76 && preOk76 && srcTypeOk76),
+      JSON.stringify({ rvBlankOk76, homeOk76, preOk76, srcTypeOk76, blankType: r76 && r76.blankType, sel: r76 && r76.sel,
+        rvBlank: r76 && r76.rvBlank, preBlankReview: r76 && r76.preBlankReview, preUnknown: r76 && r76.preUnknown,
+        typeRes: r76 && r76.typeRes, typePub: r76 && r76.typePub, typeMix: r76 && r76.typeMix }));
+  } catch (e) { report('识别读取选项与建筑类型空值回归', false, String(e && e.stack || e)); }
+
+  /* 77. 米制 DWG 行聚类按字高缩放；自定义模板文本框/嵌套表格结构守卫 */
+  try {
+    const dwg77 = require('../desktop/dwg.js');
+    const it77 = (s, x, y, h) => ({ s, x, y, h });
+    const h77 = 0.3;
+    const litItems77 = [
+      it77('房间或场所', 0, 10, h77), it77('照度标准值', 5, 10, h77), it77('照明功率密度', 11, 10, h77), it77('UGR', 17, 10, h77), it77('显色指数', 20, 10, h77),
+      it77('规范值', 5, 9.3, h77), it77('设计值', 8, 9.3, h77), it77('规范值', 11, 9.3, h77), it77('设计值', 14, 9.3, h77),
+      it77('房间A', 0, 8.6, h77), it77('300', 5, 8.6, h77), it77('320', 8, 8.6, h77), it77('8', 11, 8.6, h77), it77('7.5', 14, 8.6, h77), it77('19', 17, 8.6, h77), it77('80', 20, 8.6, h77),
+      it77('房间B', 0, 7.9, h77), it77('200', 5, 7.9, h77), it77('210', 8, 7.9, h77), it77('6', 11, 7.9, h77), it77('5.5', 14, 7.9, h77), it77('22', 17, 7.9, h77), it77('85', 20, 7.9, h77)
+    ];
+    const litRows77 = dwg77._toRows(litItems77, dwg77._rowTol(litItems77.map(i => i.h)));
+    const litTabs77 = dwg77._lightingTables(litRows77);
+    const litOk77 = dwg77._rowTol([h77, h77]) < 0.7 && dwg77._rowTol([300]) === 480 &&
+      litRows77.length === 4 && litTabs77.length === 1 && litTabs77[0].length === 2 &&
+      litTabs77[0][0].split('\t').join('|') === '房间A|300|320|8|7.5|19||80' &&
+      litTabs77[0][1].split('\t').join('|') === '房间B|200|210|6|5.5|22||85';
+
+    const eqItems77 = [
+      it77('多联机空调系统设备表', 0, 12, h77),
+      it77('序号', 0, 10, h77), it77('编号', 2, 10, h77), it77('名称', 4, 10, h77), it77('冷量', 6, 10, h77), it77('风量', 8, 10, h77), it77('数量', 10, 10, h77),
+      it77('1', 0, 9.2, h77), it77('VRF-1', 2, 9.2, h77), it77('多联机', 4, 9.2, h77), it77('28', 6, 9.2, h77), it77('10', 8, 9.2, h77), it77('2', 10, 9.2, h77),
+      it77('2', 0, 8.4, h77), it77('VRF-2', 2, 8.4, h77), it77('多联机', 4, 8.4, h77), it77('36', 6, 8.4, h77), it77('12', 8, 8.4, h77), it77('1', 10, 8.4, h77)
+    ];
+    const eqTabs77 = dwg77.equipTables(eqItems77);
+    const eqOk77 = eqTabs77.length === 1 && eqTabs77[0].rows.length === 2 &&
+      eqTabs77[0].rows[0] === '1\tVRF-1\t多联机\t28\t10\t2' &&
+      eqTabs77[0].rows[1] === '2\tVRF-2\t多联机\t36\t12\t1';
+
+    const elItems77 = [
+      it77('电梯选型表', 0, 12, h77),
+      it77('编号', 0, 10, h77), it77('类别', 2, 10, h77), it77('型号', 4, 10, h77), it77('载重', 6, 10, h77), it77('速度', 8, 10, h77), it77('台数', 10, 10, h77),
+      it77('1#', 0, 9.2, h77), it77('乘客电梯', 2, 9.2, h77), it77('TKJ1000', 4, 9.2, h77), it77('1000', 6, 9.2, h77), it77('1.75', 8, 9.2, h77), it77('1', 10, 9.2, h77),
+      it77('2#', 0, 8.4, h77), it77('乘客电梯', 2, 8.4, h77), it77('TKJ1000', 4, 8.4, h77), it77('1000', 6, 8.4, h77), it77('1.75', 8, 8.4, h77), it77('1', 10, 8.4, h77)
+    ];
+    const elTabs77 = dwg77._elevTables(elItems77);
+    const elOk77 = elTabs77.length === 1 && elTabs77[0].rows.length === 1 &&
+      elTabs77[0].rows[0].includes('乘客电梯') && elTabs77[0].rows[0].includes('TKJ1000') &&
+      elTabs77[0].rows[0].split('\t')[2] === '2' && elTabs77[0].rows[0].includes('1#、2#');
+
+    const hh77 = 0.2;
+    const hvItems77 = [
+      it77('房间名称', 0, 10, hh77), it77('夏季', 4, 10, hh77), it77('t(℃)', 4, 10, hh77), it77('冬季', 10, 10, hh77), it77('t(℃)', 10, 10, hh77), it77('新风量', 12, 10, hh77),
+      it77('办公室', 0, 9.1, hh77), it77('26', 4, 9.1, hh77), it77('20', 10, 9.1, hh77), it77('30', 12, 9.1, hh77),
+      it77('会议室', 0, 8.7, hh77), it77('25', 4, 8.7, hh77), it77('21', 10, 8.7, hh77), it77('25', 12, 8.7, hh77)
+    ];
+    const hvRows77 = dwg77._hvacItemTable(hvItems77);
+    const hvOk77 = hvRows77.length === 3 &&
+      hvRows77[0] === '房间类型\t温度夏季空调设计值\t温度冬季采暖设计值\t新风量设计值' &&
+      hvRows77[1] === '办公室\t26\t20\t30' && hvRows77[2] === '会议室\t25\t21\t25';
+    report('DWG 米制图纸行聚类按字高缩放：照明/暖通/设备/电梯表不粘行',
+      !!(litOk77 && eqOk77 && elOk77 && hvOk77),
+      JSON.stringify({ litOk77, eqOk77, elOk77, hvOk77, tol: dwg77._rowTol([h77, h77]), lit: litTabs77, eq: eqTabs77, el: elTabs77, hv: hvRows77 }));
+  } catch (e) { report('DWG 米制图纸行聚类按字高缩放', false, String(e && e.stack || e)); }
+
+  try {
+    const TPL77 = require('../desktop/template-engine.js');
+    const JSZip77 = require('../desktop/lib/jszip.min.js');
+    const mk77 = async (xml, header) => {
+      const z = new JSZip77();
+      z.file('word/document.xml', xml);
+      if (header) z.file('word/header1.xml', header);
+      return z.generateAsync({ type: 'nodebuffer' });
+    };
+    const sems77 = { project: { name: '测试项目' } };
+    const safeXml77 = '<w:document><w:body>' +
+      '<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>2026年03月</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>' +
+      '<w:p><w:r><w:t>项目名称：{{项目名称}}</w:t></w:r></w:p>' +
+      '</w:body></w:document>';
+    const safeBuf77 = await mk77(safeXml77);
+    const rs77 = await TPL77.fillBuffer(safeBuf77, 'self', sems77, {});
+    const outXml77 = await (await JSZip77.loadAsync(rs77.buf)).file('word/document.xml').async('string');
+    const anSafe77 = await TPL77.analyzeBuffer(safeBuf77);
+    const safeOk77 = /2026年03月/.test(outXml77) && /<w:pict>/.test(outXml77) && /测试项目/.test(outXml77) &&
+      rs77.stats.placeholders >= 1 && Array.isArray(anSafe77.unsupported) && anSafe77.unsupported.length === 0;
+
+    const riskXml77 = '<w:document><w:body><w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>{{项目名称}}</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p></w:body></w:document>';
+    let riskErr77 = '';
+    try { await TPL77.fillBuffer(await mk77(riskXml77), 'self', sems77, {}); } catch (e) { riskErr77 = String(e && e.message || e); }
+    const anRisk77 = await TPL77.analyzeBuffer(await mk77(riskXml77));
+
+    const nestedXml77 = '<w:document><w:body><w:tbl><w:tr><w:tc>' +
+      '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>{{项目名称}}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+      '<w:p><w:r><w:t>{{项目名称}}</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>';
+    let nestedErr77 = '';
+    try { await TPL77.fillBuffer(await mk77(nestedXml77), 'self', sems77, {}); } catch (e) { nestedErr77 = String(e && e.message || e); }
+    const anNested77 = await TPL77.analyzeBuffer(await mk77(nestedXml77));
+
+    const cellImgXml77 = '<w:document><w:body><w:tbl><w:tr>' +
+      '<w:tc><w:p><w:r><w:t>项目名称：</w:t></w:r></w:p></w:tc>' +
+      '<w:tc><w:p><w:r><w:pict><v:shape/></w:pict></w:r></w:p></w:tc>' +
+      '</w:tr></w:tbl></w:body></w:document>';
+    let cellErr77 = '';
+    try { await TPL77.fillBuffer(await mk77(cellImgXml77), 'self', sems77, {}); } catch (e) { cellErr77 = String(e && e.message || e); }
+
+    const plainDoc77 = '<w:document><w:body><w:p><w:r><w:t>项目名称：</w:t></w:r></w:p></w:body></w:document>';
+    const hdrRisk77 = '<w:hdr><w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>{{项目名称}}</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p></w:hdr>';
+    let hdrErr77 = '';
+    try { await TPL77.fillBuffer(await mk77(plainDoc77, hdrRisk77), 'self', sems77, {}); } catch (e) { hdrErr77 = String(e && e.message || e); }
+
+    const anRv77 = await TPL77.analyzeBuffer(fs.readFileSync(path.join(ROOT, 'desktop', 'assets', 'green-review-report.docx')));
+    const rvSafe77 = Array.isArray(anRv77.unsupported) && anRv77.unsupported.length === 0;
+    const ok77 = !!(safeOk77 &&
+      /文本框或图形内的待填充内容，暂不能安全填充/.test(riskErr77) &&
+      anRisk77.unsupported && anRisk77.unsupported.includes('文本框或图形内的待填充内容') &&
+      /含嵌套表格，暂不能安全填充/.test(nestedErr77) &&
+      anNested77.unsupported && anNested77.unsupported.includes('嵌套表格') &&
+      /表格单元格含图形、文本框或嵌套表格，暂不能安全填充/.test(cellErr77) &&
+      /文本框或图形内的待填充内容，暂不能安全填充/.test(hdrErr77) && rvSafe77);
+    report('自定义模板结构守卫：普通文本框照常填充，文本框内待填内容/嵌套表格/含图形单元格明确拦截',
+      ok77, JSON.stringify({ safeOk77, riskErr77, anRisk: anRisk77.unsupported, nestedErr77, anNested: anNested77.unsupported, cellErr77, hdrErr77, rvSafe77 }));
+  } catch (e) { report('自定义模板结构守卫', false, String(e && e.stack || e)); }
+
+  /* 78. 同名多栋楼表按已见签名集合去重（A1、A2、A1 重复的第三张跳过）；命令行/双击 .gbr 启动接入主进程，随包附带关联注册脚本 */
+  try {
+    const eng78 = require('../desktop/docx-engine.js');
+    const JSZip78 = require('../desktop/lib/jszip.min.js');
+    const tpl78 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out78 = path.join(PROFILE, 'dup-name-dedupe.docx');
+    const setup78 = await run(`(function(){
+      var s8 = window.__gbSt('7.2.8') || {};
+      s8.ev = {};
+      s8.ins = {};
+      s8.tb728 = ['main', 'g1', 'g2', 'g3']; s8.g728 = 3;
+      s8.ev['t2_name'] = '1#楼';
+      s8.ev['t2_0_2_1'] = '1000'; s8.ev['t2_0_3_1'] = '900';
+      s8.ev['g728_g1_name'] = '2#楼'; s8.ev['g728_g1_0_2_1'] = '1000'; s8.ev['g728_g1_0_3_1'] = '900';
+      s8.ev['g728_g2_name'] = '2#楼'; s8.ev['g728_g2_0_2_1'] = '2000'; s8.ev['g728_g2_0_3_1'] = '1800';
+      s8.ev['g728_g3_name'] = '2#楼'; s8.ev['g728_g3_0_2_1'] = '1000'; s8.ev['g728_g3_0_3_1'] = '900';
+      return window.__gbFills();
+    })()`);
+    if (!setup78 || !Array.isArray(setup78)) throw new Error('生成多栋楼填充指令失败：' + JSON.stringify(setup78).slice(0, 160));
+    await eng78.fillTemplate(tpl78, setup78, out78);
+    const z78 = await JSZip78.loadAsync(fs.readFileSync(out78));
+    const xml78 = await z78.file('word/document.xml').async('string');
+    const p78 = await run(`window.__gbImportReport(${JSON.stringify(xml78)})`);
+    const c78 = p78 && p78.c && p78.c['7.2.8'];
+    const tb78 = (c78 && c78.tb728) || [];
+    const dup78 = (c78 && c78.__dup) || {};
+    const dedupeOk78 = !!c78 && JSON.stringify(tb78) === JSON.stringify(['main', 'g1', 'g2']) &&
+      String(c78.ev && c78.ev['g728_g1_name']) === '2#楼' &&
+      String(c78.ev && c78.ev['g728_g1_0_2_1']) === '1000' &&
+      String(c78.ev && c78.ev['g728_g2_0_2_1']) === '2000' &&
+      dup78.tb728 === 2 && dup78.dupName === 1;
+    report('同名多栋楼表去重按楼栋名记录全部已见签名：A1、A2、A1 中第三张重复表跳过，同名不同数据保留并提示核对',
+      dedupeOk78, JSON.stringify({ tb: tb78, dup: dup78, ev: c78 && c78.ev && {
+        g1: c78.ev['g728_g1_0_2_1'], g2: c78.ev['g728_g2_0_2_1'], g3: c78.ev['g728_g3_0_2_1'] } }));
+  } catch (e) { report('同名多栋楼表去重（全部已见签名集合）', false, String(e && e.stack || e)); }
+
+  try {
+    const OFA78 = require('../desktop/open-file-arg.js');
+    const cwd78 = path.join(ROOT, 'tmp-open');
+    const a78 = OFA78.pickOpenFileArg(['C:\\app\\绿色建筑自评估报告.exe', 'C:\\项目\\测试 报告.gbr'], cwd78);
+    const b78 = OFA78.pickOpenFileArg(['exe.exe', '子目录\\报告.gbr'], cwd78);
+    const c78a = OFA78.pickOpenFileArg(['exe.exe', '--disable-gpu', '--open=C:\\项目\\a.gbr'], cwd78);
+    const d78 = OFA78.pickOpenFileArg(['exe.exe', '--open', 'C:\\项目\\b.gbr'], cwd78);
+    const e78 = OFA78.pickOpenFileArg(['exe.exe', '"C:\\项目\\c.gbr"'], cwd78);
+    const f78 = OFA78.pickOpenFileArg(['exe.exe', '--user-data-dir=C:\\x\\a.json', '--inspect=9229'], cwd78);
+    const g78 = OFA78.pickOpenFileArg(['exe.exe', 'C:\\项目\\说明.txt'], cwd78);
+    const h78 = OFA78.pickOpenFileArg(['exe.exe', '\\\\server\\share\\a.gbr'], cwd78);
+    const i78 = OFA78.pickOpenFileArg(['exe.exe', 'C:\\项目\\数据.json'], cwd78);
+    const same78 = (x, y) => !!x && path.resolve(x).toLowerCase() === path.resolve(y).toLowerCase();
+    const argOk78 = same78(a78, 'C:\\项目\\测试 报告.gbr') &&
+      same78(b78, path.join(cwd78, '子目录\\报告.gbr')) &&
+      same78(c78a, 'C:\\项目\\a.gbr') && same78(d78, 'C:\\项目\\b.gbr') &&
+      same78(e78, 'C:\\项目\\c.gbr') && f78 === '' && g78 === '' && h78 === '' &&
+      same78(i78, 'C:\\项目\\数据.json');
+    const mainSrc78 = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
+    const mainHookOk78 = /const \{ pickOpenFileArg \} = require\('\.\/open-file-arg\.js'\)/.test(mainSrc78) &&
+      /app\.on\('open-file', \(event, filePath\) =>/.test(mainSrc78) &&
+      /app\.on\('second-instance', \(event, argv, workingDirectory\) =>/.test(mainSrc78) &&
+      /const fp = pickOpenFileArg\(argv \|\| \[\], workingDirectory \|\| process\.cwd\(\)\);\s*if \(fp\) openNewWindow\(fp\);/.test(mainSrc78) &&
+      /const startupFile = pickOpenFileArg\(process\.argv, process\.cwd\(\)\) \|\| pendingOpenFile;/.test(mainSrc78) &&
+      /createWindow\(startupFile \? \{ file: startupFile \} : undefined\)/.test(mainSrc78);
+    report('命令行/双击 .gbr 打开接入主进程：解析参数（含相对路径、--open、忽略开关/非报告/网络路径），首次启动传 createWindow({file})，二次启动新窗口打开',
+      !!(argOk78 && mainHookOk78),
+      JSON.stringify({ argOk78, mainHookOk78, a78, b78, c78: c78a, d78, e78, f78, g78, h78, i78 }));
+  } catch (e) { report('命令行/双击 .gbr 打开参数回归', false, String(e && e.stack || e)); }
+
+  try {
+    const buildSrc78 = fs.readFileSync(path.join(ROOT, 'desktop', 'build.js'), 'utf8');
+    const ps78 = path.join(ROOT, 'desktop', 'tools', 'associate-gbr.ps1');
+    const cmd78 = path.join(ROOT, 'desktop', 'tools', 'associate-gbr.cmd');
+    const psTxt78 = fs.existsSync(ps78) ? fs.readFileSync(ps78, 'utf8') : '';
+    const cmdTxt78 = fs.existsSync(cmd78) ? fs.readFileSync(cmd78, 'utf8') : '';
+    const assocOk78 = /\/\^\\\/tools\(\?:\\\/\|\$\)\//.test(buildSrc78) && /toolsSrc/.test(buildSrc78) &&
+      /HKCU:\\Software\\Classes/.test(psTxt78) && /GreenBuildingReport\.gbr/.test(psTxt78) &&
+      /\$progKey\\shell\\open\\command/.test(psTxt78) &&
+      /'" "%1"'/.test(psTxt78) && /\+ \$Exe \+/.test(psTxt78) &&
+      /\[switch\]\$Unregister/.test(psTxt78) && /if \(\$Unregister\)/.test(psTxt78) &&
+      /associate-gbr\.ps1/.test(cmdTxt78);
+    report('绿色版附带 .gbr 关联注册脚本：写 HKCU 扩展名与打开命令、支持 -Unregister 取消，打包时复制到 exe 旁且不打入 asar',
+      assocOk78, JSON.stringify({ ps: fs.existsSync(ps78), cmd: fs.existsSync(cmd78), buildIgnore: /\/\^\\\/tools/.test(buildSrc78) }));
+  } catch (e) { report('.gbr 文件关联注册脚本与打包配置', false, String(e && e.stack || e)); }
+
+  /* 79. 设计图纸材料归类把路径也算上；6.2.7/8.1.4 标题与深圳专篇叙述格式统一 */
+  try {
+    const dm79 = await run(`(function(){
+      var T = window.__gbTest; T.docNew();
+      var Z = T.szZ();
+      Z.dailyWater = '3.5'; Z.carbon = '25.3'; Z.energyIdx = '85';
+      var s527 = window.__gbSt('5.2.7'); s527.mt = {}; s527.att = [
+        ['D:/项目/设计说明/1.pdf', '1.pdf', ''],
+        ['D:/项目/平面图/2.pdf', '2.pdf', ''],
+        ['D:/项目/施工图/3.pdf', '3.pdf', ''],
+        ['D:/项目/其他/材料.pdf', '材料.pdf', '']
+      ];
+      var d = T.szData();
+      var mats = (d.clauses['5.2.7'] && d.clauses['5.2.7'].materials) || [];
+      var c627 = window.GB_DATA.clauses.filter(function(c){return c.id==='6.2.7';})[0] || {};
+      var c814 = window.GB_DATA.clauses.filter(function(c){return c.id==='8.1.4';})[0] || {};
+      return { mats: mats,
+        bm6: (d.basicMeasures['6']||{}).measure || '', bm8: (d.basicMeasures['8']||{}).measure || '',
+        bm11: (d.basicMeasures['11']||{}).measure || '',
+        t627: c627.title || '', t814: c814.title || '',
+        noChem627: !/PM10|PM2\\.5|CO2/.test(JSON.stringify(c627)),
+        noHm2: JSON.stringify(window.GB_DATA).indexOf('10hm2') < 0,
+        ev627: (c627.ev || []).map(function(x){return (x.v||'')+'|'+(x.raw||'');}).join('||'),
+        ev814: (c814.ev || []).filter(function(x){return x.t==='p';}).map(function(x){return x.v||'';}).join('||'),
+        st627: (((c627.st||{}).r||[])[0]||[]).map(function(c){return c.v||'';}).join('|') };
+    })()`);
+    const mats79 = (dm79 && dm79.mats) || [];
+    const grouped79 = mats79.some(x => /^设计图纸（/.test(x) && x.indexOf('1.pdf') >= 0 && x.indexOf('2.pdf') >= 0);
+    const standaloneOk79 = mats79.indexOf('3.pdf') >= 0 && mats79.indexOf('材料.pdf') >= 0 &&
+      mats79.indexOf('1.pdf') < 0 && mats79.indexOf('2.pdf') < 0;
+    const unitsOk79 = /建筑全寿命期碳排放强度为25\.3 kgCO₂\/\(m²·a\)。/.test(dm79.bm6) &&
+      /公共建筑能耗指标为85 kWh\/\(m²·a\)。/.test(dm79.bm8) &&
+      /平均日生活用水量为3\.5 m³\/\(m²·a\)。/.test(dm79.bm11);
+    const titlesOk79 = dm79.t627 === '设置PM₁₀、PM₂.₅、CO₂浓度的空气质量监测系统，且具有存储至少一年的监测数据和实时显示等功能。' &&
+      dm79.t814.indexOf('大于10hm²的场地') >= 0 && dm79.noChem627 === true && dm79.noHm2 === true &&
+      !/PM10|PM2\.5|CO2|10hm2/.test(dm79.ev627 + dm79.ev814 + dm79.st627);
+    const szSrc79 = fs.readFileSync(path.join(ROOT, 'app', 'sz-measures.js'), 'utf8');
+    const szFmt79 = !/kgCO2/.test(szSrc79) && !/PM10、PM2\.5、CO2|PM10、PM₂/.test(szSrc79) && /PM₁₀、PM₂\.₅、CO₂/.test(szSrc79);
+    report('设计图纸材料归类连路径一起识别；6.2.7/8.1.4 标题、题干和深圳专篇叙述单位统一为上下标写法',
+      !!(grouped79 && standaloneOk79 && unitsOk79 && titlesOk79 && szFmt79),
+      JSON.stringify({ grouped79, standaloneOk79, unitsOk79, titlesOk79, szFmt79, mats: mats79,
+        bm6: dm79.bm6, bm8: dm79.bm8, bm11: dm79.bm11, t627: dm79.t627, t814: dm79.t814 }));
+  } catch (e) { report('设计图纸归类与格式一致性', false, String(e && e.stack || e)); }
 
   /* 生产入口（无 ?__test=1）不暴露任何 __gb* 调试/测试钩子 */
   try {

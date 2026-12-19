@@ -1,7 +1,7 @@
 {
   "name": "green-building-report",
   "productName": "绿色建筑自评估报告",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "绿色建筑自评估报告生成系统 GB/T 50378-2019（2024年版）",
   "main": "main.js",
   "author": "nqw",

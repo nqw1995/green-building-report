@@ -113,7 +113,15 @@ function textToT(text) {
 function makeRun(rPr, text) {
   return '<w:r>' + (rPr || '') + textToT(text) + '</w:r>';
 }
+/* 含文本框 / 图形 / OLE 对象的段落或单元格不能按「只保留一个段落 + 一个 run」重建，
+   否则会把图形、文本框和嵌套内容一起丢掉；命中也只能明确报错，不能静默改坏模板。 */
+function hasRichObject(raw) {
+  return /<(?:w:txbxContent|w:drawing|w:pict|w:object|mc:AlternateContent)(?=[\s>])/.test(raw);
+}
+const MSG_RICH_PARA = '当前模板在文本框或图形内包含待填充内容，暂不能安全填充。请把占位符或字段移到普通段落或表格单元格后再导出。';
+const MSG_CELL_RICH = '当前模板的表格单元格含图形、文本框或嵌套表格，暂不能安全填充。请改为普通文字单元格后再导出。';
 function setParaText(pRaw, text) {
+  if (hasRichObject(pRaw)) throw new Error(MSG_RICH_PARA);
   const open = (/^<w:p\b[^>]*>/.exec(pRaw) || ['<w:p>'])[0];
   return open + paraPPr(pRaw) + makeRun(paraFirstRPr(pRaw), text) + '</w:p>';
 }
@@ -137,6 +145,7 @@ function tableGrid(tblRaw) {
   });
 }
 function setCellText(tcRaw, text) {
+  if (hasRichObject(tcRaw) || /<w:tbl(?=[\s>\/])/.test(tcRaw)) throw new Error(MSG_CELL_RICH);
   const open = (/^<w:tc\b[^>]*>/.exec(tcRaw) || ['<w:tc>'])[0];
   const tcPrM = /<w:tcPr>[\s\S]*?<\/w:tcPr>/.exec(tcRaw);
   const tcPr = tcPrM ? tcPrM[0] : '';
@@ -212,6 +221,72 @@ function replaceTokensInXml(xml, values) {
     return r.raw;
   });
   return { xml: out, hits: hits };
+}
+
+/* 模板结构安全扫描：嵌套表格、以及「会被改写的段落里含文本框/图形」。
+   普通文本框（例如内置审查报告封面的日期框）不含待填充内容时不算风险，继续允许导出。 */
+function tableNestedCount(xml) {
+  const re = /<(\/?)w:tbl(?=[\s>\/])[^>]*?(\/?)>/g;
+  let m, depth = 0, nested = 0;
+  while ((m = re.exec(xml))) {
+    const closing = m[1] === '/', selfClose = m[2] === '/';
+    if (closing) { if (depth > 0) depth--; }
+    else if (!selfClose) { if (depth > 0) nested++; depth++; }
+  }
+  return nested;
+}
+function tableInTextBox(xml) {
+  const re = /<w:txbxContent(?=[\s>])[^>]*>[\s\S]*?<\/w:txbxContent>/g;
+  let m;
+  while ((m = re.exec(xml))) if (/<w:tbl(?=[\s>\/])/.test(m[0])) return true;
+  return false;
+}
+function balancedParaBlocks(xml) {
+  const blocks = [];
+  const re = /<(\/?)w:p(?=[\s>\/])[^>]*?(\/?)>/g;
+  let m, depth = 0, start = -1;
+  while ((m = re.exec(xml))) {
+    const closing = m[1] === '/', selfClose = m[2] === '/';
+    if (!closing) {
+      if (selfClose) { if (depth === 0) blocks.push(xml.slice(m.index, re.lastIndex)); }
+      else { if (depth === 0) start = m.index; depth++; }
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) { blocks.push(xml.slice(start, re.lastIndex)); start = -1; }
+    }
+  }
+  return blocks;
+}
+function paraHasFillTarget(pRaw, values) {
+  const full = segText(pRaw);
+  const re = /\{\{\s*([^{}]+?)\s*\}\}/g;
+  let m;
+  while ((m = re.exec(full))) {
+    if (values) { if (resolveToken(m[1], values) != null) return true; }
+    else if (tokenKnown(m[1])) return true;
+  }
+  return !!fillLabelPrefix(full);
+}
+function templateStructureIssues(xml, values) {
+  const issues = [];
+  if (tableNestedCount(xml) > 0 || tableInTextBox(xml)) issues.push('嵌套表格');
+  let rich = false;
+  balancedParaBlocks(xml).forEach(function (p) {
+    if (rich || !hasRichObject(p)) return;
+    if (paraHasFillTarget(p, values)) rich = true;
+  });
+  if (rich) issues.push('文本框或图形内的待填充内容');
+  return issues;
+}
+function templateStructureError(issues) {
+  let msg = '当前模板含' + issues.join('、') + '，暂不能安全填充。';
+  if (issues.indexOf('嵌套表格') >= 0) msg += '请去掉表格内嵌套的表格；';
+  if (issues.indexOf('文本框或图形内的待填充内容') >= 0) msg += '请把文本框或图形里的占位符/字段移到普通段落或表格单元格；';
+  return new Error(msg + '调整后再导出。');
+}
+function validateTemplateStructure(xml, values) {
+  const issues = templateStructureIssues(xml, values);
+  if (issues.length) throw templateStructureError(issues);
 }
 
 /* ---------- 字段定义与取值 ---------- */
@@ -448,8 +523,7 @@ function labelValue(values, key) {
 }
 
 /* ---------- 段落 / 表格字段自动识别 ---------- */
-function fillLabelPara(pRaw, values) {
-  const full = segText(pRaw);
+function fillLabelPrefix(full) {
   if (!full || full.indexOf('{{') >= 0) return null;
   const idx = full.search(/[：:]/);
   if (idx < 2 || idx > 26) return null;
@@ -457,14 +531,20 @@ function fillLabelPara(pRaw, values) {
   if (/[。；;]/.test(label)) return null;
   const key = fieldByLabel(label);
   if (!key) return null;
-  const val = labelValue(values, key);
-  if (!val) return null;
   const tail = clean(full.slice(idx + 1));
   if (tail) {
     if (tail.length > 40 || tail.indexOf('：') >= 0 || tail.indexOf(':') >= 0) return null;
     if (/[。；;]/.test(tail)) return null;
   }
-  return setParaText(pRaw, full.slice(0, idx + 1) + val);
+  return { key: key, idx: idx };
+}
+function fillLabelPara(pRaw, values) {
+  const full = segText(pRaw);
+  const hit = fillLabelPrefix(full);
+  if (!hit) return null;
+  const val = labelValue(values, hit.key);
+  if (!val) return null;
+  return setParaText(pRaw, full.slice(0, hit.idx + 1) + val);
 }
 
 function fillInlineCellLabel(tcRaw, key, values) {
@@ -884,6 +964,7 @@ async function fillBuffer(templateBuf, kind, semantic, extras) {
   if (!docFile) throw new Error('模板缺少 word/document.xml（不是有效的 .docx）');
   let xml = await docFile.async('string');
   const values = makeValues(kind, semantic);
+  validateTemplateStructure(xml, values);
   const stats = {
     placeholders: 0, fields: 0, clauseTables: 0, clauseRows: 0, clauseCells: 0,
     headers: 0, aiFields: 0, aiTables: 0, aiClauseRows: 0, aiUsed: false,
@@ -930,15 +1011,15 @@ async function fillBuffer(templateBuf, kind, semantic, extras) {
     return /^word\/(header|footer)\d*\.xml$/i.test(n) && !zip.files[n].dir;
   });
   for (const hn of hfNames) {
-    try {
-      const old = await zip.file(hn).async('string');
-      const r = replaceTokensInXml(old, values);
-      if (r.hits) {
-        zip.file(hn, r.xml);
-        stats.placeholders += r.hits;
-        stats.headers += r.hits;
-      }
-    } catch (e) { }
+    let old = '';
+    try { old = await zip.file(hn).async('string'); } catch (e) { continue; }
+    validateTemplateStructure(old, values);
+    const r = replaceTokensInXml(old, values);
+    if (r.hits) {
+      zip.file(hn, r.xml);
+      stats.placeholders += r.hits;
+      stats.headers += r.hits;
+    }
   }
   zip.file('word/document.xml', xml);
   /* 自定义模板可能带编辑保护，导出件去掉保护，方便继续在 Word 里改 */
@@ -976,6 +1057,7 @@ async function analyzeBuffer(buf) {
     fields: [],
     clauseTables: 0, clauseRows: 0,
     summary: { placeholders: 0, supportedPlaceholders: 0, fields: 0, clauseTables: 0, clauseRows: 0 },
+    unsupported: templateStructureIssues(xml),
     usable: false
   };
   const phSeen = {}, fieldSeen = {};
@@ -1294,6 +1376,7 @@ module.exports = {
   _internals: {
     makeValues: makeValues, resolveToken: resolveToken, fieldByLabel: fieldByLabel,
     setParaText: setParaText, setCellText: setCellText, tableGrid: tableGrid, topBlocks: topBlocks, escXml: escXml,
-    editClauseTableMapped: editClauseTableMapped
+    editClauseTableMapped: editClauseTableMapped,
+    templateStructureIssues: templateStructureIssues, validateTemplateStructure: validateTemplateStructure
   }
 };

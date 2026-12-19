@@ -391,7 +391,7 @@ function convertDocToDocxOnce(file, cancelCheck) {
       srcCopy = path.join(os.tmpdir(), 'gb_doc_src_' + Date.now() + '_' + Math.random().toString(36).slice(2) + '.doc');
       fs.copyFileSync(file, srcCopy);
     } catch (e) { dropTmpFile(srcCopy); srcCopy = ''; }
-    const dropOut = function () { dropOut(); dropTmpFile(srcCopy); };
+    const dropOut = function () { dropTmpFile(out); dropTmpFile(srcCopy); };
     const { spawn } = require('child_process');
     const runArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Path', srcCopy || file, '-Out', out];
     if (!srcCopy) runArgs.push('-NoUnblock');
@@ -1508,6 +1508,31 @@ function readDwgInWorker(file, cancelCheck, timeoutMs) {
   });
 }
 
+/* OCR 文本拼接：每页都记录起始偏移（空页/失败页也占一个页码），
+   recProvPageAt 用数组下标 +1 当页码时，后面的来源页码才不会前移 */
+function buildOcrPageText(pageTexts) {
+  const parts = [], starts = [];
+  let off = 0;
+  (pageTexts || []).forEach(function (t, i) {
+    t = String(t || '').trim();
+    starts.push(off);
+    if (!t) return;
+    const seg = '第 ' + (i + 1) + ' 页\n' + t;
+    parts.push(seg);
+    off += seg.length + 2;
+  });
+  return { text: parts.join('\n\n'), pageStarts: starts };
+}
+/* 失败页数按实际页数汇总：整批失败记录带 count（=batch.length），单页失败 count=1；
+   兼容旧记录没有 count 时按 to-from+1 估算 */
+function ocrFailedPageCount(list) {
+  return (list || []).reduce(function (n, x) {
+    if (!x) return n;
+    const a = +x.from || 0, b = +x.to || a;
+    return n + (+x.count || Math.max(1, b - a + 1));
+  }, 0);
+}
+
 async function extractText(file, opts) {
   const oo = opts || {};
   const ext = path.extname(file).toLowerCase();
@@ -1559,31 +1584,25 @@ async function extractText(file, opts) {
         try { o = await readPdfOcr(file, batch.length, batch, oo); }
         catch (e) {
           if (oo.cancelCheck && oo.cancelCheck()) throw new Error('已取消');
-          ocrFailed.push({ from: batch[0], to: batch[batch.length - 1], error: String((e && e.message) || e).slice(0, 160) });
+          ocrFailed.push({ from: batch[0], to: batch[batch.length - 1], count: batch.length, error: String((e && e.message) || e).slice(0, 160) });
           continue;
         }
-        (o.failed || []).forEach(function (x) { ocrFailed.push({ from: x.page, to: x.page, error: String(x.error || '').slice(0, 160) }); });
+        (o.failed || []).forEach(function (x) { ocrFailed.push({ from: x.page, to: x.page, count: 1, error: String(x.error || '').slice(0, 160) }); });
         Object.keys(o.map || {}).forEach(function (p) { maps[p] = o.map[p]; });
         if (oo.progress) { try { oo.progress({ phase: 'ocr', done: Math.min(b + 40, ocrList.length), total: ocrList.length, name: path.basename(file) }); } catch (e) { } }
       }
       ocrList.forEach(function (p) { if (maps[p]) pageTexts[p - 1] = maps[p]; });
-      var ocrParts = [], ocrOff = 0;
-      pageTexts.forEach(function (t, i) {
-        t = String(t || '').trim();
-        if (!t) return;
-        var seg = '第 ' + (i + 1) + ' 页\n' + t;
-        pageStarts.push(ocrOff);
-        ocrParts.push(seg);
-        ocrOff += seg.length + 2;
-      });
-      text = ocrParts.join('\n\n');
+      const oa = buildOcrPageText(pageTexts);
+      text = oa.text;
+      pageStarts = oa.pageStarts;
       kind = (need.length >= pageTexts.length ? 'pdf-ocr' : 'pdf-mixed');
       ocrPages = ocrList;
       ocrCapped = need.length > ocrList.length;
       if (ocrFailed.length) {
+        const failN = ocrFailedPageCount(ocrFailed);
         const pgTxt = ocrFailed.slice(0, 12).map(function (x) { return x.from === x.to ? String(x.from) : x.from + '-' + x.to; }).join('、') + (ocrFailed.length > 12 ? ' 等' : '');
         const why = ocrFailed[0].error ? ('（' + String(ocrFailed[0].error).slice(0, 80) + '）') : '';
-        warnings.push('扫描页有 ' + ocrFailed.length + ' 页未完成：第 ' + pgTxt + ' 页' + why + '；这些页按未识别处理，可改用视觉模型读图或人工核对原 PDF');
+        warnings.push('扫描页有 ' + failN + ' 页未完成：第 ' + pgTxt + ' 页' + why + '；这些页按未识别处理，可改用视觉模型读图或人工核对原 PDF');
       }
       if (String(text).replace(/\s+/g, '').length < 10) {
         const fe = ocrFailed.length ? ('；OCR 失败页：' + ocrFailed.map(function (x) { return x.from + '-' + x.to; }).join('、') + (ocrFailed[0].error ? '（' + ocrFailed[0].error + '）' : '')) : '';
@@ -1628,4 +1647,4 @@ async function extractText(file, opts) {
     ocrNeed: ocrNeed, ocrMax: ocrMax, ocrFailed: ocrFailed, images: images, warnings: warnings, name: path.basename(file), ext: ext };
 }
 
-module.exports = { extractText: extractText, bigFileWarning: bigFileWarning, readPdfText: readPdfText, readPdfOcr: readPdfOcr, readPdfPageImages: readPdfPageImages, readDocxText: readDocxText, readDocText: readDocText, readXlsText: readXlsText, readWpsText: readWpsText, runOcr: runOcr, normalizeOcr: normalizeOcr, xmlToText: xmlToText, readXlsxText: readXlsxText, _runPs: runPs, _parsePdf2PngResult: parsePdf2PngResult, _scanRenderedPngs: scanRenderedPngs, _missingPdfPages: missingPdfPages };
+module.exports = { extractText: extractText, bigFileWarning: bigFileWarning, readPdfText: readPdfText, readPdfOcr: readPdfOcr, readPdfPageImages: readPdfPageImages, readDocxText: readDocxText, readDocText: readDocText, readXlsText: readXlsText, readWpsText: readWpsText, runOcr: runOcr, normalizeOcr: normalizeOcr, xmlToText: xmlToText, readXlsxText: readXlsxText, _runPs: runPs, _parsePdf2PngResult: parsePdf2PngResult, _scanRenderedPngs: scanRenderedPngs, _missingPdfPages: missingPdfPages, _buildOcrPageText: buildOcrPageText, _ocrFailedPageCount: ocrFailedPageCount };

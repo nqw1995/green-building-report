@@ -616,7 +616,7 @@
     if (fn.length) add(out, '监测系统具有' + fn.join('、') + '等功能');
     if (rd) add(out, '监测系统污染物浓度读数时间间隔为' + withUnit(rd, 'min'));
     addTxt(out, st, 4);
-    if (!out.length) add(out, '本项目设置PM10、PM2.5、CO2浓度空气质量监测系统，具有连续测量、实时显示、数据存储不少于一年等功能');
+    if (!out.length) add(out, '本项目设置PM₁₀、PM₂.₅、CO₂浓度空气质量监测系统，具有连续测量、实时显示、数据存储不少于一年等功能');
     return out;
   };
   SPECS['6.2.8'] = function (c, st, ev, H) {
@@ -1291,12 +1291,12 @@
   SPECS['9.2.7'] = function (c, st, ev, H) {
     var out = [];
     var defs = [
-      ['建材生产阶段碳排放量', 0, 'kgCO2eq'],
-      ['建材运输阶段碳排放量', 1, 'kgCO2/km'],
-      ['建筑施工阶段碳排放量', 2, 'kgCO2/㎡'],
-      ['建筑运行阶段减排量', 3, 'kgCO2/㎡'],
-      ['单位面积年碳排放量', 4, 'kgCO2/(㎡·a)'],
-      ['建筑标准运行工况下的资源消耗碳排放量', 5, 'kgCO2/㎡']
+      ['建材生产阶段碳排放量', 0, 'kgCO₂e'],
+      ['建材运输阶段碳排放量', 1, 'kgCO₂/km'],
+      ['建筑施工阶段碳排放量', 2, 'kgCO₂/m²'],
+      ['建筑运行阶段减排量', 3, 'kgCO₂/m²'],
+      ['单位面积年碳排放量', 4, 'kgCO₂/(m²·a)'],
+      ['建筑标准运行工况下的资源消耗碳排放量', 5, 'kgCO₂/m²']
     ];
     var ps = [];
     defs.forEach(function (d) {

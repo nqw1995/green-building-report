@@ -963,12 +963,17 @@
         groups.push({ name: name, pct: pct, ev: tmp.ev, sig: JSON.stringify(tmp.ev) });
       });
 
-      /* 同名同数据才算重复导出，跳过；同名但数据不同要保留并提示核对 */
-      var seen = {}, kept = [], dupNames = 0;
+      /* 同名同数据才算重复导出，跳过；同名但数据不同要保留并提示核对。
+         每个楼栋名要记住全部已见签名，否则同名 A1、A2、A1 里的第二张 A1 会被误当成新数据保留。 */
+      var seen = Object.create(null), kept = [], dupNames = 0;
       groups.forEach(function (g) {
         var nm = String(g.name || '').trim();
-        if (nm && seen[nm] === g.sig) { dupNames++; return; }
-        if (nm) { if (seen[nm] != null) dupNames++; seen[nm] = g.sig; }
+        if (nm) {
+          var sigs = seen[nm] || (seen[nm] = Object.create(null));
+          if (sigs[g.sig]) return;
+          if (Object.keys(sigs).length) dupNames++;
+          sigs[g.sig] = true;
+        }
         kept.push(g);
       });
       if (!kept.length) return;
@@ -1359,40 +1364,53 @@
     var ctlCur = 0;
     var cur = 0;
 
+    /* 没有本条文区间时，全文兜底最多扫到下一个已识别条文的起点，
+       不能越过它去拿后面条文的控制项/选项。 */
+    function nextPdfStart(pos) {
+      for (var k = 0; k < pdfIds.length; k++) {
+        var off = pdfStart[pdfIds[k]];
+        if (off >= pos) return off;
+      }
+      return flat2.length;
+    }
+
     CS.forEach(function (c) {
-      var got = { ev: {}, s: [], v: '' };
+      var got = { ev: {}, s: [], v: '', __hit: { ctl: false, groups: {} } };
       var rg = pdfRange[c.id];
       var seg = rg ? flat2.slice(rg[0], rg[1]) : null;
 
-      /* 达标自评：优先在当前条文区间内匹配，找不到区间时回退按文档顺序取。
-         分段命中也要推进 ctlCur 到本条区间末尾，否则后面没有区间的条文会从全文 0 位置开始找，
-         把前面条文第一个「√达标」当成本条结论。 */
+      /* 达标自评：优先在当前条文区间内匹配；找不到区间时只在当前位置到下一个已识别条文起点之间取。 */
       if (c.type === 'control') {
         if (seg != null) {
           reCtl.lastIndex = 0;
           var mc0 = reCtl.exec(seg);
           if (mc0) {
+            got.__hit.ctl = true;
             if (mc0[1] === '√') got.v = 'y';
             else if (mc0[2] === '√') got.v = 'n';
             ctlCur = Math.max(ctlCur, rg[1]);
           }
         } else {
-          reCtl.lastIndex = ctlCur;
-          var mc = reCtl.exec(flat2);
+          var ctlEnd = nextPdfStart(ctlCur);
+          var ctlHay = ctlCur < ctlEnd ? flat2.slice(ctlCur, ctlEnd) : '';
+          reCtl.lastIndex = 0;
+          var mc = reCtl.exec(ctlHay);
           if (mc) {
+            got.__hit.ctl = true;
             if (mc[1] === '√') got.v = 'y';
             else if (mc[2] === '√') got.v = 'n';
-            ctlCur = mc.index + mc[0].length;
+            ctlCur = ctlCur + mc.index + mc[0].length;
           }
         }
       }
 
-      /* 评价要点：优先限定在当前条文切片 seg 内按顺序找，彻底避免未勾选项跨条文错配。
-         seg 内的相对位置要折算成全文位置写回 cur，"√是、□否"这种几乎每条都有的选项，
-         才不会在后面没有区间的条文里从 0 位置重新命中前面条文。 */
-      var hay = seg != null ? seg : flat2;
-      var curBase = seg != null ? rg[0] : 0;
-      var locCur = seg != null ? 0 : cur;
+      /* 评价要点：优先限定在当前条文切片 seg 内按顺序找；没有区间时只在游标到下一个已识别条文起点之间找，
+         并把命中组记录到 __hit.groups，导入时只覆盖真正命中的选项组。 */
+      var hayStart = seg != null ? rg[0] : cur;
+      var hayEnd = seg != null ? rg[1] : nextPdfStart(cur);
+      var hay = hayStart < hayEnd ? flat2.slice(hayStart, hayEnd) : '';
+      var curBase = hayStart;
+      var locCur = 0;
       (c.ev || []).forEach(function (b, bi) {
         if (b.t !== 'opts' || !b.items || !b.items.length) return;
         var its = b.items.map(function (x) { return String(x).replace(/[\s\u3000]/g, ''); });
@@ -1407,6 +1425,7 @@
           re1.lastIndex = locCur;
           var m1 = re1.exec(hay);
           if (!m1) return;
+          got.__hit.groups[bi] = true;
           var win = hay.slice(m1.index, m1.index + its.join('').length * 2 + 40);
           its.forEach(function (x, ii) {
             if (x && new RegExp('√' + escRe(x) + '(?:$|[、，,√□:：])').test(win)) got.ev['o' + bi + '_' + ii] = true;
@@ -1415,6 +1434,7 @@
           cur = curBase + locCur;
           return;
         }
+        got.__hit.groups[bi] = true;
         var piece = m[0];
         its.forEach(function (x, ii) {
           if (x && new RegExp('√' + escRe(x) + '(?:$|[、，,√□:：])').test(piece)) got.ev['o' + bi + '_' + ii] = true;
@@ -1473,19 +1493,32 @@
       if (!BY[id] || !got || typeof got !== 'object') return;
       var cur = cs(id);
       if (!replace) {
-        /* PDF 的部分还原：只更新控制项和段落复选框（o... 键），
-           表格勾选、得分、材料和附件保持原样。 */
-        if (got.v === 'y' || got.v === 'n') { cur.v = got.v; nCtl++; }
-        Object.keys(cur.ev || {}).forEach(function (k) {
-          if (/^o\d+_/.test(k)) delete cur.ev[k];
-        });
-        if (got.ev && Object.keys(got.ev).length) {
-          cur.ev = cur.ev || {};
-          Object.keys(got.ev).forEach(function (k) { cur.ev[k] = got.ev[k]; nEv++; });
+        /* PDF 的部分还原：只覆盖真正命中的控制项和段落选项组；
+           没解析到的条文/选项组以及表格勾选、得分、材料和附件保持原样。 */
+        var hit = got.__hit && typeof got.__hit === 'object' ? got.__hit : null;
+        var hitGroups = hit && hit.groups && typeof hit.groups === 'object' ? hit.groups : {};
+        var didHit = false;
+        if (got.v === 'y' || got.v === 'n') { cur.v = got.v; nCtl++; didHit = true; }
+        var gkeys = Object.keys(hitGroups);
+        if (gkeys.length) {
+          Object.keys(cur.ev || {}).forEach(function (k) {
+            var km = /^o(\d+)_/.exec(k);
+            if (km && hitGroups[km[1]]) delete cur.ev[k];
+          });
+          if (got.ev) Object.keys(got.ev).forEach(function (k) {
+            var km2 = /^o(\d+)_/.exec(k);
+            if (!km2 || !hitGroups[km2[1]]) return;
+            cur.ev = cur.ev || {};
+            cur.ev[k] = got.ev[k];
+            nEv++;
+          });
+          didHit = true;
         }
-        delete cur.recSnap;
-        delete cur.recProv;
-        delete cur.recField;
+        if (didHit) {
+          delete cur.recSnap;
+          delete cur.recProv;
+          delete cur.recField;
+        }
         return;
       }
       /* Word 完整覆盖：旧手选分、旧勾选、旧材料/附件都清掉，再写入报告内容。 */
@@ -1556,20 +1589,24 @@
     Object.keys((r && r.c) || {}).forEach(function (id) {
       var got = r.c[id];
       if (!BY[id] || !got || typeof got !== 'object') return;
+      var hit = got.__hit && typeof got.__hit === 'object' ? got.__hit : null;
+      var hitGroups = hit && hit.groups && typeof hit.groups === 'object' ? hit.groups : {};
+      if (!full && !(got.v === 'y' || got.v === 'n') && !Object.keys(hitGroups).length) return;
       sum.clauses++;
       if (got.v === 'y') sum.ctlY++;
       else if (got.v === 'n') sum.ctlN++;
+      if (!full) {
+        Object.keys(got.ev || {}).forEach(function (k) {
+          var km = /^o(\d+)_/.exec(k);
+          if (km && hitGroups[km[1]]) sum.ev++;
+        });
+        return;
+      }
       var dd = got.__dup || {};
       sum.tb724 += dd.tb724 || 0;
       sum.tb728 += dd.tb728 || 0;
       sum.ins += dd.ins || 0;
       sum.dupName += dd.dupName || 0;
-      var ev = got.ev || {};
-      Object.keys(ev).forEach(function (k) {
-        if (!full && !/^o\d+_/.test(k)) return;
-        sum.ev++;
-      });
-      if (!full) return;
       if (Array.isArray(got.s)) sum.score += got.s.filter(function (x) { return x !== '' && x != null && Number(x) > 0; }).length;
       if (got.mt) sum.mt += Object.keys(got.mt).length;
       if (Array.isArray(got.att)) got.att.forEach(function (row) {

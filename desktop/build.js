@@ -97,6 +97,7 @@ function copyAll(src, dst) {
           /^\/make-shortcut\.js$/.test(p) ||
           /^\/package-lock\.json$/.test(p) ||
           /^\/test(?:\/|$)/.test(p) ||
+          /^\/tools(?:\/|$)/.test(p) ||
           /^\/locale-prune\.js$/.test(p) ||
           /^\/\.npmrc$/.test(p) ||
           /* 仅开发/做素材用的辅助脚本，不打进安装包 */
@@ -115,6 +116,14 @@ function copyAll(src, dst) {
       }
     });
     console.log('PACKAGED:', paths.join('\n'));
+    /* 文件关联注册脚本放在 exe 旁边，绿色版用户双击运行一次即可让 .gbr 支持双击打开 */
+    const toolsSrc = path.join(__dirname, 'tools');
+    if (fs.existsSync(toolsSrc)) {
+      for (const f of fs.readdirSync(toolsSrc)) {
+        const s = path.join(toolsSrc, f);
+        if (fs.statSync(s).isFile()) fs.copyFileSync(s, path.join(paths[0], f));
+      }
+    }
     /* Electron 自带 55 个语言包（约 40MB），程序只用简体中文：打包后裁掉多余语言包 */
     const localeStat = pruneLocales(paths[0]);
     console.log('LOCALES:', 'kept ' + localeStat.kept + ', removed ' + localeStat.removed + ', saved ' + (localeStat.savedBytes / 1048576).toFixed(1) + 'MB');
