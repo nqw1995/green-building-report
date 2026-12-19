@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>绿色建筑自评估报告</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -15,7 +16,7 @@
         <div class="logo">绿</div>
         <div class="brand-txt">
           <h1>绿色建筑自评估报告</h1>
-          <p id="stdName">GB/T 50378-2019（2024年版）· 预评价</p>
+          <p id="stdName">GB/T 50378-2019（2024年版）· 预评价 <span class="ver-badge" id="verBadge" hidden></span></p>
         </div>
       </div>
       <div class="topbar-actions">
@@ -40,6 +41,7 @@
           </div>
         </div>
         <button class="btn ghost" id="btnHelp" title="使用说明、免责声明与自动备份恢复">说明</button>
+        <button class="btn ghost" id="btnTheme" type="button" title="切换到夜间模式" aria-pressed="false">🌙 夜间</button>
         <button class="btn ghost" id="btnUpdate" title="联网检查更新（Ctrl+U）">⟳ 更新</button>
         <input type="file" id="fileImport" accept=".gbr,.json" hidden>
       </div>
@@ -329,6 +331,10 @@
         <section class="help-sec">
           <h4>⑤ 出错时怎么排查</h4>
           <p>程序内部错误写入用户数据目录的 <b>logs\main-error.log</b>（超过 2MB 轮转，保留最近 3 份）。反馈时请附日志和操作步骤；已保存的 .gbr 不会因程序崩溃丢失。</p>
+        </section>
+        <section class="help-sec">
+          <h4>⑥ 版权与使用条款</h4>
+          <p>本软件及源代码、界面、文档的著作权归作者所有，保留所有权利。公开源码仅供学习、评估与协作，<b>并非开源许可</b>；未经书面授权，不得修改源码或安装包后对外分发，不得二次开发、反编译、删除版权标识或冒充官方版本。完整条款见项目根目录 <b>LICENSE</b>。</p>
         </section>
       </div>
       <div class="help-bak">

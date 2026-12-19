@@ -4,8 +4,8 @@
   "version": "1.0.0",
   "description": "绿色建筑自评估报告生成系统 GB/T 50378-2019（2024年版）",
   "main": "main.js",
-  "author": "WorkBuddy",
-  "license": "UNLICENSED",
+  "author": "nqw",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "devDependencies": {
     "@electron/packager": "^18.3.6",

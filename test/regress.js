@@ -3968,7 +3968,8 @@ app.whenReady().then(async () => {
     report('首次使用说明与免责声明：顶部「说明」可打开，包含数据只存本机/导出前核对/不替代正式审查/日志与备份说明；每文件只列最近一份、可打开备份文件夹、恢复为副本不覆盖当前报告',
       !!(help1 && help1.hidden === false &&
         /数据只存在本机/.test(help1.text) && /导出前先点「体检」/.test(help1.text) && /不替代正式审查/.test(help1.text) &&
-        /自动备份与恢复/.test(help1.text) && help1.text.indexOf('main-error.log') >= 0 &&
+        /自动备份与恢复/.test(help1.text) && /版权与使用条款/.test(help1.text) && /并非开源许可/.test(help1.text) &&
+        /不得修改源码或安装包后对外分发/.test(help1.text) && help1.text.indexOf('main-error.log') >= 0 &&
         help1.bakText.indexOf('项目A.gbr') >= 0 && help1.bakText.indexOf('项目B.gbr') >= 0 &&
         /每文件保留最近 3 份/.test(help1.bakTip) &&
         help1.hasBtn && help1.hasDirBtn && help1.hbaks === 2 && help1.oldHidden &&
@@ -6875,6 +6876,136 @@ app.whenReady().then(async () => {
       parse70Ok && psOk70 && psParseOk70 && srcOk70,
       JSON.stringify({ parse70Ok, psOk70, psParseOk70, psSyntax70: psSyntax70.slice(0, 160), srcOk70 }));
   } catch (e) { report('OCR/PDF 单页容错回归', false, String(e && e.stack || e)); }
+
+  /* 71. 夜间模式：顶栏开关切换 + 持久化 + 主要界面深色生效，打印样式不被污染 */
+  try {
+    const html71 = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
+    const css71 = fs.readFileSync(path.join(ROOT, 'app', 'styles.css'), 'utf8');
+    const app71 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const darkStart71 = css71.search(/@media screen\{\r?\nhtml\[data-theme="dark"\]\{/);
+    const cssSrcOk71 = /id="btnTheme"[^>]*aria-pressed="false"/.test(html71) &&
+      /THEME_KEY\s*=\s*'gbrpt_theme'/.test(app71) &&
+      /themeApply\(themeRead\(\),\s*false\)/.test(app71) &&
+      /b\.addEventListener\('click',\s*function \(\) \{ themeToggle\(\); \}\)/.test(app71) &&
+      darkStart71 > 0 && css71.indexOf('@media print', darkStart71) < 0 &&
+      /html\[data-theme="dark"\] body\{/.test(css71) &&
+      /html\[data-theme="dark"\] \.card\{/.test(css71) &&
+      /html\[data-theme="dark"\] \.tbl th,html\[data-theme="dark"\] \.tbl td\{/.test(css71) &&
+      /html\[data-theme="dark"\] \.field input/.test(css71) &&
+      /html\[data-theme="dark"\] \.srch-box/.test(css71) &&
+      /html\[data-theme="dark"\] \.pre-box/.test(css71);
+
+    const init71 = await run(`(function(){
+      var h = document.documentElement, b = document.getElementById('btnTheme');
+      return { t: h.getAttribute('data-theme'), pressed: b && b.getAttribute('aria-pressed'), txt: b && b.textContent };
+    })()`);
+    await run(`document.getElementById('btnTheme').click()`);
+    await new Promise(r => setTimeout(r, 350));
+    const dark71 = await run(`(function(){
+      var b = document.getElementById('btnTheme');
+      var h = document.documentElement, inp = document.querySelector('.field input'), card = document.querySelector('.card');
+      var c = getComputedStyle(h), body = getComputedStyle(document.body);
+      return {
+        t: h.getAttribute('data-theme'), stored: localStorage.getItem('gbrpt_theme'),
+        pressed: b.getAttribute('aria-pressed'), txt: b.textContent,
+        bgVar: c.getPropertyValue('--bg').trim(), inkVar: c.getPropertyValue('--ink').trim(),
+        bodyBg: body.backgroundColor, bodyColor: body.color,
+        cardBg: card ? getComputedStyle(card).backgroundColor : '',
+        inputBg: inp ? getComputedStyle(inp).backgroundColor : '',
+        cssColor: c.colorScheme
+      };
+    })()`);
+    const darkOk71 = dark71 && dark71.t === 'dark' && dark71.stored === 'dark' &&
+      dark71.pressed === 'true' && /日间/.test(dark71.txt || '') &&
+      dark71.bgVar === '#0d1512' && dark71.inkVar === '#e8f1ec' &&
+      /rgb\(13,\s*21,\s*18\)/.test(dark71.bodyBg || '') &&
+      /rgb\(232,\s*241,\s*236\)/.test(dark71.bodyColor || '') &&
+      (!dark71.cardBg || !/255,\s*255,\s*255/.test(dark71.cardBg)) &&
+      /rgb\(22,\s*33,\s*28\)/.test(dark71.inputBg || '') &&
+      /dark/.test(dark71.cssColor || '');
+
+    /* 新开一份页面：主题偏好应从 localStorage 恢复，而不是回到浅色 */
+    const wTheme = new BrowserWindow({
+      show: false,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true }
+    });
+    await wTheme.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1', fresh: '1' } });
+    await new Promise(r => setTimeout(r, 800));
+    const persisted71 = await wTheme.webContents.executeJavaScript(`(function(){
+      var h = document.documentElement, b = document.getElementById('btnTheme');
+      return { t: h.getAttribute('data-theme'), stored: localStorage.getItem('gbrpt_theme'),
+        pressed: b && b.getAttribute('aria-pressed'), txt: b && b.textContent };
+    })()`, true).catch(e => ({ __err: String(e && e.message || e) }));
+    wTheme.destroy();
+
+    const light71 = await run(`(function(){
+      var b = document.getElementById('btnTheme');
+      b.click();
+      var h = document.documentElement;
+      return { t: h.getAttribute('data-theme'), stored: localStorage.getItem('gbrpt_theme'),
+        pressed: b.getAttribute('aria-pressed'), txt: b.textContent,
+        bgVar: getComputedStyle(h).getPropertyValue('--bg').trim() };
+    })()`);
+    const lightOk71 = light71 && light71.t === 'light' && light71.stored === 'light' &&
+      light71.pressed === 'false' && /夜间/.test(light71.txt || '') && light71.bgVar !== '#0d1512' &&
+      init71 && init71.t === 'light' && init71.pressed === 'false' && /夜间/.test(init71.txt || '') &&
+      persisted71 && persisted71.t === 'dark' && persisted71.stored === 'dark' &&
+      persisted71.pressed === 'true' && /日间/.test(persisted71.txt || '');
+
+    report('夜间模式：顶栏开关切换、样式/表单/弹窗深色生效、localStorage 持久化，打印保持原样',
+      cssSrcOk71 && darkOk71 && lightOk71,
+      JSON.stringify({ cssSrcOk71, init71, dark71, persisted71, light71 }));
+  } catch (e) { report('夜间模式回归', false, String(e && e.stack || e)); }
+
+  /* 72. 版权与使用条款：LICENSE/README 明确非开源、禁止修改后分发，package.json 指向 LICENSE */
+  try {
+    const lic72 = fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8');
+    const readme72 = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    const pkg72 = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
+    const ok72 = /Copyright \(c\) 2026 nqw\. All Rights Reserved\./i.test(lic72) &&
+      /公开可见不等于开源/.test(lic72) && /未经著作权人事先书面许可/.test(lic72) &&
+      /修改、改编、翻译、二次开发本作品的源代码或安装包/.test(lic72) &&
+      /对外复制、发布、上传、传播、出售/.test(lic72) && /第三方组件/.test(lic72) &&
+      /非开源/.test(readme72) && /禁止修改本作品的源代码或安装包后对外分发/.test(readme72) &&
+      /LICENSE/.test(readme72) && pkg72.license === 'SEE LICENSE IN LICENSE';
+    report('版权与使用条款：LICENSE/README 明确非开源、禁止修改后分发，package.json 指向 LICENSE',
+      ok72, JSON.stringify({ ok72, license: pkg72.license }));
+  } catch (e) { report('版权与使用条款回归', false, String(e && e.stack || e)); }
+
+  /* 73. 发布署名与官方标识：exe 元数据改为作者版权、顶栏显示官方版本号、发布流程带 sha256/签名 */
+  try {
+    const pkg73 = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
+    const build73 = fs.readFileSync(path.join(ROOT, 'desktop', 'build.js'), 'utf8');
+    const html73 = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
+    const app73 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const css73 = fs.readFileSync(path.join(ROOT, 'app', 'styles.css'), 'utf8');
+    const readme73 = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    const upd73 = fs.readFileSync(path.join(ROOT, 'desktop', 'update.js'), 'utf8');
+    const ok73 = pkg73.author === 'nqw' && pkg73.license === 'SEE LICENSE IN LICENSE' &&
+      /appCopyright:\s*'Copyright © 2026 nqw\. All Rights Reserved\.'/.test(build73) &&
+      /CompanyName:\s*'nqw'/.test(build73) && !/WorkBuddy/.test(build73) && !/WorkBuddy/.test(JSON.stringify(pkg73)) &&
+      /id="verBadge"/.test(html73) && /verBadge/.test(app73) && /官方版 v/.test(app73) &&
+      /ver-badge/.test(css73) && /官方发布与校验/.test(readme73) &&
+      /assetName \+ '\.sha256'/.test(upd73) && /assetName \+ '\.sig'/.test(upd73);
+    ipcMain.handle('update:info', async () => ({
+      ok: true, version: '1.0.0', packaged: true, cfg: { mode: 'github', owner: '', repo: '' }
+    }));
+    const w73 = new BrowserWindow({
+      show: false,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-73' }
+    });
+    await w73.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1900));
+    const badge73 = await w73.webContents.executeJavaScript(`(function(){
+      var b = document.getElementById('verBadge');
+      return { hidden: !!(b && b.hidden), text: (b && b.textContent) || '', title: (b && b.title) || '' };
+    })()`, true).catch(e => ({ err: String(e && e.message || e) }));
+    w73.destroy();
+    const ok73b = ok73 && badge73 && badge73.hidden === false &&
+      badge73.text === '官方版 v1.0.0' && /非官方/.test(badge73.title || '');
+    report('发布署名与官方标识：exe 元数据/package.json 改为作者署名，顶栏显示官方版本号，发布保留 sha256 与数字签名',
+      ok73b, JSON.stringify({ author: pkg73.author, license: pkg73.license, ok73, badge73 }));
+  } catch (e) { report('发布署名与官方标识回归', false, String(e && e.stack || e)); }
 
   /* 生产入口（无 ?__test=1）不暴露任何 __gb* 调试/测试钩子 */
   try {

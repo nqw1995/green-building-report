@@ -75,7 +75,7 @@ function copyAll(src, dst) {
       overwrite: true,
       prune: false,                 /* 不 prune：仅保留 @mlightcad/libredwg-web 供 DWG/DXF 解析 */
       appVersion: pkg.version,
-      appCopyright: 'GB/T 50378-2019（2024年版）',
+      appCopyright: 'Copyright © 2026 nqw. All Rights Reserved.',
       /* packager 在 Windows 上传入的路径是反斜杠（\node_modules\...）。
          原先把规则写成 ^\/node_modules 会全部失配，导致 electron/dist 等
          整个依赖树被打进 app.asar（包体从 43MB 涨到 379MB）。这里统一
@@ -107,7 +107,7 @@ function copyAll(src, dst) {
           /^\/(build|build\.err|diag)\.log$/.test(p);
       },
       win32metadata: {
-        CompanyName: 'WorkBuddy',
+        CompanyName: 'nqw',
         FileDescription: '绿色建筑自评估报告生成系统',
         ProductName: '绿色建筑自评估报告',
         InternalName: 'GreenBuildingReport',

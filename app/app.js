@@ -41,6 +41,34 @@
   var saveTag = document.getElementById('saveTag');
   var toastEl = document.getElementById('toast');
 
+  /* ================= 夜间模式（仅界面主题，不写入 .gbr） ================= */
+  var THEME_KEY = 'gbrpt_theme';
+  function themeRead() {
+    try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch (e) { return 'light'; }
+  }
+  function themeApply(t, persist) {
+    t = t === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+    if (persist) { try { localStorage.setItem(THEME_KEY, t); } catch (e) { } }
+    var b = document.getElementById('btnTheme');
+    if (b) {
+      var dark = t === 'dark';
+      b.textContent = dark ? '☀ 日间' : '🌙 夜间';
+      b.title = dark ? '切换到日间模式' : '切换到夜间模式';
+      b.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    }
+    return t;
+  }
+  function themeToggle() {
+    var cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    return themeApply(cur === 'dark' ? 'light' : 'dark', true);
+  }
+  themeApply(themeRead(), false);
+  (function bindTheme() {
+    var b = document.getElementById('btnTheme');
+    if (b) b.addEventListener('click', function () { themeToggle(); });
+  })();
+
   /* ================= state ================= */
   /* 深圳绿色专篇（设计阶段）项目概况 / 基本规定补充字段，存 S.project.sz */
   var SZ_KEYS = ['addr', 'status', 'invest', 'greenTarget', 'landArea', 'areaTotal', 'areaAbove', 'areaBelow',
@@ -2395,7 +2423,7 @@
       view.innerHTML = '<div class="card" style="max-width:620px;margin:48px auto"><div class="card-hd">' +
         '<h2>数据异常</h2></div><div class="card-bd" style="line-height:1.9">' +
         '<p>这份数据里有无法识别的内容，页面渲染中断了：</p>' +
-        '<p style="color:#c0392b;font-size:12.5px">' + esc(String((e && e.message) || e)) + '</p>' +
+        '<p style="color:var(--danger);font-size:12.5px">' + esc(String((e && e.message) || e)) + '</p>' +
         '<p>可以先尝试「重置本机存档」（不会删除你已经保存的 .gbr 文件），然后重新打开文件。</p>' +
         '<p style="margin-top:16px"><a class="btn sm accent" id="btnResetStore">重置本机存档并重载</a></p>' +
         '</div></div>';
@@ -2497,17 +2525,17 @@
       '<div style="margin-top:10px"><span class="pill ' + (T.finalStar ? 'gold' : (T.ctlPending && !T.ctlN ? 'gold' : 'gray')) + '">' +
       (T.finalStar ? STARNAME[T.finalStar] + '（自评）' : (T.ctlPending && !T.ctlN ? '控制项待确认' : '未达到星级要求')) + '</span></div></div>';
     h += '<div class="divider"></div><div class="kv"><dt>填写进度</dt><dd>' +
-      '<div style="height:6px;background:#edf2ef;border-radius:99px;overflow:hidden">' +
+      '<div style="height:6px;background:var(--line-2);border-radius:99px;overflow:hidden">' +
       '<i class="prog" style="display:block;height:100%;width:' + pct + '%;background:linear-gradient(90deg,#1f7a4d,#2f9e68)"></i></div>' +
-      '<span style="font-size:11.5px;color:#7b8a83">' + f + ' / ' + fillTotal + ' 条（' + pct + '%；不含 2 条一般规定、5 条预评价不计分）</span></dd></div>';
+      '<span style="font-size:11.5px;color:var(--ink-3)">' + f + ' / ' + fillTotal + ' 条（' + pct + '%；不含 2 条一般规定、5 条预评价不计分）</span></dd></div>';
     var ctlHint = '';
-    if (T.ctlN) ctlHint += '<b style="color:#c0392b">存在 ' + T.ctlN + ' 条不达标控制项，不满足绿色建筑评价前提。</b>';
+    if (T.ctlN) ctlHint += '<b style="color:var(--danger)">存在 ' + T.ctlN + ' 条不达标控制项，不满足绿色建筑评价前提。</b>';
     if (T.ctlPending) ctlHint += (ctlHint ? '<br>' : '') +
-      '<b style="color:#a8790e">还有 ' + T.ctlPending + ' 条控制项待确认；全部确认达标前不判定星级，Q0 基础分暂不计入。</b>' +
+      '<b style="color:var(--gold)">还有 ' + T.ctlPending + ' 条控制项待确认；全部确认达标前不判定星级，Q0 基础分暂不计入。</b>' +
       ' <button type="button" class="btn sm accent ctl-bulk" data-ctl-all="*">全部设为达标（' + T.ctlPending + '）</button>';
     if (!ctlHint) ctlHint = '控制项全部达标，满足评价前提。';
     h += '<div class="hint">' + ctlHint +
-      (T.scoreSum > 0 && T.fails.length ? '<br><b style="color:#c0392b">30% 门槛未满足：</b>' + T.fails.join('；') : '') +
+      (T.scoreSum > 0 && T.fails.length ? '<br><b style="color:var(--danger)">30% 门槛未满足：</b>' + T.fails.join('；') : '') +
       '<br>星级判定：Q≥60 一星、≥70 二星、≥85 三星，且每类指标评分项得分不低于该类满分的 30%。</div>';
     h += '</div></div></div>';
 
@@ -2532,20 +2560,20 @@
       '<tr><td>满分</td><td class="num">400</td>' +
       CH.map(function (c) { return '<td class="num">' + c.eff + '</td>'; }).join('') + '</tr>' +
       '<tr><td>自评得分</td><td class="num"><b>' + (T.allCtl ? 400 : 0) + '</b>' +
-      (T.ctlPending && !T.ctlN && !T.allCtl ? ' <span style="font-size:11px;color:#a8790e">待确认</span>' : '') + '</td>' +
+      (T.ctlPending && !T.ctlN && !T.allCtl ? ' <span style="font-size:11px;color:var(--gold)">待确认</span>' : '') + '</td>' +
       CH.map(function (c) {
         var sc = T.t[c.code] || 0;
         var filled = c.code !== '9' && chHasScore(CS.filter(function (x) { return x.ch === c.code; }));
         var low = filled && below30(c.code, sc);
-        return '<td class="num' + (low ? ' cell-low' : '') + '"><b style="color:' + (low ? '#c0392b' : '#1f7a4d') + ';font-size:15px">' + r1(sc) + '</b></td>';
+        return '<td class="num' + (low ? ' cell-low' : '') + '"><b style="color:' + (low ? 'var(--danger)' : 'var(--brand)') + ';font-size:15px">' + r1(sc) + '</b></td>';
       }).join('') + '</tr>' +
-      '<tr><td>评分最低分<br><span class="th-note">各类满分×30%</span></td><td class="num" style="color:#a9b6b0">—</td>' +
+      '<tr><td>评分最低分<br><span class="th-note">各类满分×30%</span></td><td class="num" style="color:var(--ink-3)">—</td>' +
       CH.map(function (c) {
-        if (c.code === '9') return '<td class="num" style="color:#a9b6b0">—</td>';
+        if (c.code === '9') return '<td class="num" style="color:var(--ink-3)">—</td>';
         var sc = T.t[c.code] || 0, floor = c.eff * 0.3;
         var filled = chHasScore(CS.filter(function (x) { return x.ch === c.code; }));
         var low = filled && below30(c.code, sc);
-        return '<td class="num' + (low ? ' cell-low' : '') + '"' + (low ? ' style="color:#c0392b"' : (sc > 0 ? '' : ' style="color:#a9b6b0"')) +
+        return '<td class="num' + (low ? ' cell-low' : '') + '"' + (low ? ' style="color:var(--danger)"' : (sc > 0 ? '' : ' style="color:var(--ink-3)"')) +
           ' title="' + c.name + '评分项满分 ' + c.eff + ' 分，不低于 30% 即 ' + r1(floor) + ' 分">' +
           (sc > 0 ? '≥' : '≥') + r1(floor) + '</td>';
       }).join('') + '</tr>' +
@@ -2602,7 +2630,7 @@
       o += '<tr>';
       row.forEach(function (c) {
         o += '<td' + (c.s > 1 ? ' colspan="' + c.s + '"' : '') +
-          (c.s >= 4 ? ' style="font-size:12.5px;color:#43524a"' : '') + '>' + esc(c.v) + '</td>';
+          (c.s >= 4 ? ' style="font-size:12.5px;color:var(--ink-2)"' : '') + '>' + esc(c.v) + '</td>';
       });
       ['a', 'b'].forEach(function (k, ki) {
         var v = (st[ri] || {})[k] || '';
@@ -2805,9 +2833,9 @@
           '<span class="seg-i' + (cv === 'y' ? ' on-y' : '') + '" data-v="y"><i>' + (cv === 'y' ? '√' : '□') + '</i>达标</span>' +
           '<span class="seg-i' + (cv === 'n' ? ' on-n' : '') + '" data-v="n"><i>' + (cv === 'n' ? '√' : '□') + '</i>不达标</span></span></td>';
       } else if (c.type === 'note') {
-        h += '<td class="num"><span style="color:#a9b6b0">一般规定</span></td>';
+        h += '<td class="num"><span style="color:var(--ink-3)">一般规定</span></td>';
       } else if (c.preNo) {
-        h += '<td class="num"><span style="color:#a9b6b0">0</span></td>';
+        h += '<td class="num"><span style="color:var(--ink-3)">0</span></td>';
       } else {
         var RS = rowSelState(c);
         var noSelf = qWarnFromState(RS);
@@ -2831,8 +2859,8 @@
       '</td><td class="num">' + ch.eff + '</td>' +
       '<td class="num totcell">' + r1(st.earned) + '</td></tr></tbody></table></div></div></div>';
     h += '<div class="hint no-print">说明：可直接在「达标 / 得分」列填分（不能超过满分）；' +
-      '<span style="color:#a8790e">只填了分数未填「得分自评」、或得分表与明细分数不一致的格子标黄</span>；' +
-      '<span style="color:#c0392b">本章合计低于满分 30% 时，合计得分格标红</span>；' +
+      '<span style="color:var(--gold)">只填了分数未填「得分自评」、或得分表与明细分数不一致的格子标黄</span>；' +
+      '<span style="color:var(--danger)">本章合计低于满分 30% 时，合计得分格标红</span>；' +
       '点击<span style="color:var(--brand)">条文编号</span>或<span style="color:var(--brand)">条文内容</span>进入详情逐款填写；' +
       '标注「预评价不计分」的条文按 0 计。</div>';
     view.innerHTML = h;
@@ -7685,12 +7713,12 @@ function aiEnsureDom() {
         if (v !== '' && v != null && num(v) > 0) { filledN++; if (num(v) > pickMax) pickMax = num(v); }
       });
       if (clauseExclusive(c) && filledN > 1) {
-        h += '<div class="ev-note no-print" style="color:#8a6410;background:#fdf6e3;border-color:#efdfb4">' +
+        h += '<div class="ev-note no-print">' +
           '<b>提示</b><span>本条各款只能选其一，当前有 ' + filledN + ' 款填了分（已按合计 ' + clauseRaw(id) +
           ' 分计）。建议只保留最高的 ' + r1(pickMax) + ' 分。</span>' +
           '<a class="btn sm" id="fixExc" data-cl="' + id + '">仅保留最高分</a></div>';
       } else if (clauseRaw(id) > clauseCap(c) && !sumCapType(c)) {
-        h += '<div class="ev-note" style="color:#c0392b;background:#fdecea;border-color:#f5cfc9"><b>提示</b>' +
+        h += '<div class="ev-note err"><b>提示</b>' +
           '<span>各款合计 ' + clauseRaw(id) + ' 分，超过本条满分 ' + clauseCap(c) + ' 分，已按满分计入。</span></div>';
       }
       h += '<div class="hint">点击<b>分值标签</b>填入分值，再点取消；也可在「自评得分」直接输入。' +
@@ -7700,22 +7728,22 @@ function aiEnsureDom() {
             ? '<b>连续分档，自评得分框可填区间内任意整数</b>（见格内提示）。'
             : '<b>每款只能填该款分值</b>（见格内提示）。') +
         (SPECIAL[c.id] && SPECIAL[c.id].mode === 'min'
-          ? '<b style="color:#a8790e">本条须所有涉及的冷热源机组都满足要求才给分；不同机组对应不同档位时，按"就低不就高"取最低档作为本条得分。</b>'
+          ? '<b style="color:var(--gold)">本条须所有涉及的冷热源机组都满足要求才给分；不同机组对应不同档位时，按"就低不就高"取最低档作为本条得分。</b>'
           : SPECIAL[c.id] && SPECIAL[c.id].mode === 'min12'
-            ? '<b style="color:#a8790e">多栋楼综合按最低一栋计分：第 1、2 款各自按全部楼栋取最低，两款都有分时再取较低分，不取平均。一般一栋楼只填对应的一款，只填一款时按该款计分。</b>'
+            ? '<b style="color:var(--gold)">多栋楼综合按最低一栋计分：第 1、2 款各自按全部楼栋取最低，两款都有分时再取较低分，不取平均。一般一栋楼只填对应的一款，只填一款时按该款计分。</b>'
           : SPECIAL[c.id] && SPECIAL[c.id].mode === 'btAvg'
-            ? '<b style="color:#a8790e">住宅表与公建表分别评价；只填一张就按该表计分，两张都填取两张表得分的平均值，不再取最大值。</b>'
+            ? '<b style="color:var(--gold)">住宅表与公建表分别评价；只填一张就按该表计分，两张都填取两张表得分的平均值，不再取最大值。</b>'
           : SPECIAL[c.id] && SPECIAL[c.id].mode === 'avgTables'
-            ? '<b style="color:#a8790e">按结构类型分别评价：混凝土结构、钢结构、混合结构三张表任选相应的一张填写；混合结构按混凝土结构部分与钢结构部分取平均值。</b>'
+            ? '<b style="color:var(--gold)">按结构类型分别评价：混凝土结构、钢结构、混合结构三张表任选相应的一张填写；混合结构按混凝土结构部分与钢结构部分取平均值。</b>'
           : SPECIAL[c.id] && SPECIAL[c.id].mode === 'max'
-            ? '<b style="color:#a8790e">各款对应不同工况，只能选其中一款填写；填了一款，其余款自动清零，本条得分即所选那一款的得分。</b>'
+            ? '<b style="color:var(--gold)">各款对应不同工况，只能选其中一款填写；填了一款，其余款自动清零，本条得分即所选那一款的得分。</b>'
           : SPECIAL[c.id] && SPECIAL[c.id].mode === 'avg12'
-            ? '<b style="color:#a8790e">第 1、2、3 款都可以填写；已填的款取平均值后四舍五入，只填一款时按该款计分。第 3 款只在报告明确有混合工况时自动填入，没有混合工况留空，可手填。</b>'
+            ? '<b style="color:var(--gold)">第 1、2、3 款都可以填写；已填的款取平均值后四舍五入，只填一款时按该款计分。第 3 款只在报告明确有混合工况时自动填入，没有混合工况留空，可手填。</b>'
           : clauseExclusive(c)
-            ? '<b style="color:#a8790e">本条各款为' + (c.id === '5.2.9' ? '不同工况，只能选其一' : '任选其一') + '，填一款会自动清空其他款。</b>'
+            ? '<b style="color:var(--gold)">本条各款为' + (c.id === '5.2.9' ? '不同工况，只能选其一' : '任选其一') + '，填一款会自动清空其他款。</b>'
             : '同一款的多个选项按"择一满足"填写。') + '</div>';
     } else {
-      h += '<div style="font-size:13px;color:#7b8a83">本条无分项评价内容。</div>';
+      h += '<div style="font-size:13px;color:var(--ink-3)">本条无分项评价内容。</div>';
     }
     h += '</div></div>';
 
@@ -7801,7 +7829,7 @@ function aiEnsureDom() {
         segs.forEach(function (pg, k) {
           h += '<tr>' +
             (k === 0 ? '<td' + rs + '>' + esc(m.n) + '</td>' : '') +
-            '<td style="font-size:12.5px;color:#43524a">' + esc(pg) + '</td>' +
+            '<td style="font-size:12.5px;color:var(--ink-2)">' + esc(pg) + '</td>' +
             (k === 0 ? '<td class="num"' + rs + '><span class="cbx' + (on ? ' on' : '') + '" data-k="mt" data-i="' + i + '"' +
               (segs.length > 1 ? ' data-span="' + span + '"' : '') +
               (m.loc != null ? ' data-loc="' + esc(m.loc) + '"' : '') + '></span></td>' : '') +
@@ -7829,7 +7857,7 @@ function aiEnsureDom() {
           '" placeholder="' + ph + '"></td>';
       });
       h += '<td class="no-print" style="text-align:center"><span class="del-row" data-r="' + i +
-        '" style="cursor:pointer;color:#c0392b;font-size:12px">删除</span></td></tr>';
+        '" style="cursor:pointer;color:var(--danger);font-size:12px">删除</span></td></tr>';
     });
     h += '</tbody></table></div></div></div>';
 
@@ -8368,10 +8396,7 @@ function aiEnsureDom() {
         body += ' 已勾选的' + names(e.emptyChecked) + '表尚未填写。';
       }
     }
-    var style = tone === 'warn'
-      ? 'margin:0 0 10px;color:#8a6410;background:#fdf6e3;border:1px solid #efdfb4;'
-      : 'margin:0 0 10px;color:#215d9c;background:#eef6ff;border:1px solid #c9e0f7;';
-    return '<div class="hint no-print t715-hint" style="' + style + 'border-radius:8px;padding:7px 11px">' +
+    return '<div class="hint no-print t715-hint ' + (tone === 'warn' ? 'hint-warn' : 'hint-info') + '">' +
       esc(body) + '</div>';
   }
 
@@ -8382,7 +8407,7 @@ function aiEnsureDom() {
     if (hasBt && !btWant() && (tabs.length > 1 || c.st.btsplit)) {
       var tpNow = String((S.project && S.project.type) || '');
       var isMixTp = /住宅/.test(tpNow) && /公共|公建/.test(tpNow);
-      out.push('<div class="hint no-print" style="margin:0 0 10px;color:#8a6410;background:#fdf6e3;border:1px solid #efdfb4;border-radius:8px;padding:7px 11px">' +
+      out.push('<div class="hint no-print hint-warn">' +
         (isMixTp
           ? '当前建筑类型为「住宅+公建混合」：住宅建筑与公共建筑<b>分别评价后取平均值</b>（见 3.2.3 说明），下方两张表请各自填写。'
           : '尚未选择「建筑类型」，住宅建筑与公共建筑两张表都会显示。在首页「项目基本信息 → 建筑类型」选定后，只按对应那张表计分。') +
@@ -14032,6 +14057,8 @@ function aiEnsureDom() {
     window.__gbTest.selfSemantic = selfSemanticData;
     window.__gbTest.szSemantic = function () { var d = szBuildShenzhenData(); return szSemanticData(d); };
     window.__gbTest.rvSemantic = rvSemanticData;
+    window.__gbTest.theme = themeRead;
+    window.__gbTest.toggleTheme = themeToggle;
   }
 
   if (window.GBApi && window.GBApi.onMenu) {
@@ -14652,6 +14679,12 @@ function aiEnsureDom() {
   if (!btn) return;
   setTimeout(function () {
     window.GBApi.update.info().then(function (info) {
+      var vb = document.getElementById('verBadge');
+      if (vb && info && info.version) {
+        vb.textContent = '官方版 v' + info.version;
+        vb.title = '官方发布版本标识；非官方修改版不代表作者';
+        vb.hidden = false;
+      }
       var c = (info && info.cfg) || {};
       var configured = (c.mode === 'url' && c.manifestUrl) || (c.mode !== 'url' && c.owner && c.repo);
       if (!configured) return;
