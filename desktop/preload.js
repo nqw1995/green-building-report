@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('GBApi', {
   exportShenzhen: (payload) => ipcRenderer.invoke('export-shenzhen', payload),
   exportReview: (payload) => ipcRenderer.invoke('export-review', payload),
   exportChecklist: (payload) => ipcRenderer.invoke('export-checklist', payload),
+  exportMaterials: (payload) => ipcRenderer.invoke('export-materials', payload),
   exportAll: (payload) => ipcRenderer.invoke('export-all', payload),
   templates: {
     list: () => ipcRenderer.invoke('tpl:list'),
@@ -41,6 +42,8 @@ contextBridge.exposeInMainWorld('GBApi', {
   },
   exportListDir: (payload) => ipcRenderer.invoke('export:list-dir', payload),
   exportMkdir: (payload) => ipcRenderer.invoke('export:mkdir', payload),
+  exportOpenFile: (payload) => ipcRenderer.invoke('export:open-file', payload),
+  exportOpenDir: (payload) => ipcRenderer.invoke('export:open-dir', payload),
   openBackup: () => ipcRenderer.invoke('open-backup'),
   openPdf: (filePath, page) => ipcRenderer.invoke('open-pdf', { filePath, page }),
   pickPdf: () => ipcRenderer.invoke('pick-pdf'),

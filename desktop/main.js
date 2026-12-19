@@ -7,11 +7,13 @@ if (!gotLock) {
 }
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const crypto = require('crypto');
 const https = require('https');
 const netGuard = require('./net-guard.js');
 const STABILITY = require('./stability.js');
 const EXPORT_UTIL = require('./export-util.js');
+const EXPORT_LOCK = require('./export-lock.js');
 const TEMPLATE_STORE = require('./template-store.js');
 const TEMPLATE_ENGINE = require('./template-engine.js');
 const { writeFileAtomicSync: writeFileAtomic } = require('./atomic-write.js');
@@ -1193,6 +1195,102 @@ function runDocxWorker(fn, modFile, args) {
   });
 }
 
+/* ===== 导出占用处理与暂存写入 =====
+   生成前先检查目标是否被 Word/WPS 占用；生成统一落到系统临时目录，只生成一次。
+   写最终文件前若又遇占用，可重试或自动改名另存，不用重新生成整份报告。 */
+async function askOccupiedChoice(e, outPath, info, batch) {
+  const btnRename = '自动另存为（2）';
+  const detailHead = (info && info.reason) ? String(info.reason) + '\n\n' : '';
+  const tail = batch
+    ? '取消将跳过这份报告，其余报告继续导出。'
+    : '取消后不会写出这份报告。';
+  const res = await dialog.showMessageBox(winOf(e), {
+    type: 'warning',
+    title: '导出文件被占用',
+    message: '「' + path.basename(outPath) + '」正被其他程序打开或占用，无法写入。',
+    detail: detailHead + '请关闭 Word / WPS 等正在打开该文件的程序后重试，也可以自动另存为不冲突的新文件名（如「报告（2）.docx」）。\n\n' + tail,
+    buttons: ['重试', btnRename, '取消'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true
+  });
+  if (res.response === 0) return 'retry';
+  if (res.response === 1) return 'rename';
+  return 'cancel';
+}
+
+async function preflightExportTarget(e, target, batch) {
+  let out = path.resolve(String(target || ''));
+  if (!target) return { ok: false, error: '导出路径无效' };
+  for (let guard = 0; guard < 50; guard++) {
+    const lock = EXPORT_LOCK.detectDocxLock(out);
+    if (!lock.locked) return { ok: true, target: out };
+    const choice = await askOccupiedChoice(e, out, lock, !!batch);
+    if (choice === 'cancel') return { ok: false, canceled: true };
+    if (choice === 'rename') { out = EXPORT_LOCK.safeUniqueTarget(out); continue; }
+  }
+  return { ok: false, error: '多次重试仍未成功写入文件，请关闭占用程序后再试' };
+}
+
+function makeExportStageDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'gb-export-'));
+}
+
+function cleanupExportStageDir(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { }
+}
+
+/* 单份报告导出：先生成到临时文件，再按占用提示提交到最终路径。writeStage(stagePath) 返回附加元数据。 */
+async function exportStagedSingle(e, target, writeStage) {
+  const pre = await preflightExportTarget(e, target, false);
+  if (!pre.ok) return pre;
+  const stageDir = makeExportStageDir();
+  const stage = path.join(stageDir, 'out.docx');
+  try {
+    const meta = await writeStage(stage) || {};
+    const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(pre.target, function () { return fs.readFileSync(stage); }, {
+      prompt: function (outPath, info) { return askOccupiedChoice(e, outPath, info, false); },
+      write: function (outPath, buf) { writeFileAtomic(outPath, buf); }
+    });
+    if (!picked.ok) return picked;
+    return Object.assign({}, meta, { ok: true, path: picked.path, dir: path.dirname(picked.path) });
+  } finally {
+    cleanupExportStageDir(stageDir);
+  }
+}
+
+/* 已生成好的 Buffer 导出（体检清单/证明材料汇总表）：占用重试或改名时不重新生成文档。 */
+async function exportBufferWithOccupancy(e, target, buf) {
+  const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(target, buf, {
+    prompt: function (outPath, info) { return askOccupiedChoice(e, outPath, info, false); }
+  });
+  if (!picked.ok) return picked;
+  return { ok: true, path: picked.path, dir: path.dirname(picked.path) };
+}
+
+ipcMain.handle('export:open-file', async (_e, { path: fp } = {}) => {
+  try {
+    const abs = assertLocalPath(String(fp || ''), '文档');
+    if (!/\.docx$/i.test(abs)) return { ok: false, error: '只能打开导出的 Word 文档' };
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { ok: false, error: '文档已不存在或已被移动：' + abs };
+    const err = await shell.openPath(abs);
+    return err ? { ok: false, error: String(err) } : { ok: true, path: abs };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+ipcMain.handle('export:open-dir', async (_e, { dir } = {}) => {
+  try {
+    const abs = assertLocalPath(String(dir || ''), '文件夹');
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) return { ok: false, error: '文件夹已不存在或已被移动：' + abs };
+    const err = await shell.openPath(abs);
+    return err ? { ok: false, error: String(err) } : { ok: true, dir: abs };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
 /* 按原模板导出 .docx */
 ipcMain.handle('export-docx', async (e, { fills, fileName, semantic }) => {
   try {
@@ -1205,14 +1303,16 @@ ipcMain.handle('export-docx', async (e, { fills, fileName, semantic }) => {
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
     });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-    if (!active.builtin) {
-      const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'self', semantic || {}, r.filePath, active.aiMap || null]);
-      return { ok: true, path: r.filePath, template: { id: active.id, name: active.name, builtin: false }, stats: stats,
-        filled: (stats.fields || 0) + (stats.placeholders || 0) + (stats.clauseCells || 0), skipped: 0, conflicts: [] };
-    }
-    const res = await runDocxWorker('fillTemplate', './docx-engine.js', [tpl, fills || [], r.filePath]);
-    return { ok: true, path: r.filePath, template: { id: active.id, name: active.name, builtin: true },
-      filled: res.filled, skipped: res.skipped || 0, conflicts: res.conflicts || [] };
+    return await exportStagedSingle(e, r.filePath, async function (stage) {
+      if (!active.builtin) {
+        const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'self', semantic || {}, stage, active.aiMap || null]);
+        return { template: { id: active.id, name: active.name, builtin: false }, stats: stats,
+          filled: (stats.fields || 0) + (stats.placeholders || 0) + (stats.clauseCells || 0), skipped: 0, conflicts: [] };
+      }
+      const res = await runDocxWorker('fillTemplate', './docx-engine.js', [tpl, fills || [], stage]);
+      return { template: { id: active.id, name: active.name, builtin: true },
+        filled: res.filled, skipped: res.skipped || 0, conflicts: res.conflicts || [] };
+    });
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -1230,12 +1330,14 @@ ipcMain.handle('export-shenzhen', async (e, { data, fileName, semantic }) => {
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
     });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-    if (!active.builtin) {
-      const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'shenzhen', semantic || data || {}, r.filePath, active.aiMap || null]);
-      return { ok: true, path: r.filePath, template: { id: active.id, name: active.name, builtin: false }, stats: stats };
-    }
-    const stats = await runDocxWorker('fillTemplate', './shenzhen-engine.js', [tpl, data || {}, r.filePath]);
-    return { ok: true, path: r.filePath, template: { id: active.id, name: active.name, builtin: true }, stats: stats || {} };
+    return await exportStagedSingle(e, r.filePath, async function (stage) {
+      if (!active.builtin) {
+        const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'shenzhen', semantic || data || {}, stage, active.aiMap || null]);
+        return { template: { id: active.id, name: active.name, builtin: false }, stats: stats };
+      }
+      const stats = await runDocxWorker('fillTemplate', './shenzhen-engine.js', [tpl, data || {}, stage]);
+      return { template: { id: active.id, name: active.name, builtin: true }, stats: stats || {} };
+    });
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -1252,12 +1354,14 @@ ipcMain.handle('export-review', async (e, { data, fileName, semantic }) => {
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
     });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-    if (!active.builtin) {
-      const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'review', semantic || data || {}, r.filePath, active.aiMap || null]);
-      return { ok: true, path: r.filePath, template: { id: active.id, name: active.name, builtin: false }, stats: stats };
-    }
-    const stats = await runDocxWorker('fillTemplate', './review-engine.js', [tpl, data || {}, r.filePath]);
-    return { ok: true, path: r.filePath, template: { id: active.id, name: active.name, builtin: true }, stats: stats || {} };
+    return await exportStagedSingle(e, r.filePath, async function (stage) {
+      if (!active.builtin) {
+        const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'review', semantic || data || {}, stage, active.aiMap || null]);
+        return { template: { id: active.id, name: active.name, builtin: false }, stats: stats };
+      }
+      const stats = await runDocxWorker('fillTemplate', './review-engine.js', [tpl, data || {}, stage]);
+      return { template: { id: active.id, name: active.name, builtin: true }, stats: stats || {} };
+    });
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -1274,8 +1378,24 @@ ipcMain.handle('export-checklist', async (e, { fileName, data } = {}) => {
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
     const { buildChecklistDocx } = require('./checklist-export.js');
     const buf = await buildChecklistDocx(data || {});
-    writeFileAtomic(r.filePath, buf);
-    return { ok: true, path: r.filePath };
+    return await exportBufferWithOccupancy(e, r.filePath, buf);
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+/* 证明材料汇总表导出：按条文汇总已勾选的证明材料与实际提交材料（独立于报告模板） */
+ipcMain.handle('export-materials', async (e, { fileName, data } = {}) => {
+  try {
+    const r = await dialog.showSaveDialog(winOf(e), {
+      title: '导出证明材料汇总表',
+      defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '证明材料汇总表.docx')),
+      filters: [{ name: 'Word 文档', extensions: ['docx'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    const { buildMaterialsDocx } = require('./materials-export.js');
+    const buf = await buildMaterialsDocx(data || {});
+    return await exportBufferWithOccupancy(e, r.filePath, buf);
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -1472,41 +1592,87 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
     rememberExportDir(dir);
     const usedLower = new Set(plans.map(p => p.name.toLowerCase()));
     const overwritten = [], renamed = [], out = [];
-    for (const p of plans) {
-      const it = p.item;
-      const def = defs[it.kind];
-      let finalName = p.name;
-      if (conflictMode === 'rename' && existing.some(x => x.kind === p.kind && x.name === p.name)) {
-        finalName = EXPORT_UTIL.uniquePathFor(dir, p.name, usedLower);
-        renamed.push({ from: p.name, to: finalName });
-      } else {
-        usedLower.add(finalName.toLowerCase());
-        if (conflictMode === 'overwrite' && existing.some(x => x.kind === p.kind && x.name === p.name)) overwritten.push(finalName);
-      }
-      const outPath = path.join(dir, finalName);
-      try {
-        const ac = activeMap[it.kind];
-        const tplForThis = ac.builtin ? path.join(ROOT, 'assets', def.tpl) : ac.path;
-        const tplInfo = { id: ac.id, name: ac.name, builtin: !!ac.builtin };
-        if (!ac.builtin) {
-          const stats = await runDocxWorker('fillToFile', './template-engine.js', [tplForThis, it.kind, it.semantic || it.data || {}, outPath, ac.aiMap || null]);
-          out.push({ kind: it.kind, ok: true, path: outPath, template: tplInfo, stats: stats,
-            filled: (stats.fields || 0) + (stats.placeholders || 0) + (stats.clauseCells || 0), skipped: 0 });
-          continue;
+    let stageDir = '';
+    try {
+      for (let pi = 0; pi < plans.length; pi++) {
+        const p = plans[pi];
+        const it = p.item;
+        const def = defs[it.kind];
+        let finalName = p.name, autoRenamed = false, stage = '';
+        if (conflictMode === 'rename' && existing.some(x => x.kind === p.kind && x.name === p.name)) {
+          finalName = EXPORT_UTIL.uniquePathFor(dir, p.name, usedLower);
+          autoRenamed = true;
+        } else if (!usedLower.has(finalName.toLowerCase())) {
+          usedLower.add(finalName.toLowerCase());
         }
-        if (it.kind === 'self') {
-          const res = await runDocxWorker('fillTemplate', './docx-engine.js', [tplForThis, it.fills || [], outPath]);
-          out.push({ kind: it.kind, ok: true, path: outPath, template: tplInfo, filled: res.filled, skipped: res.skipped || 0 });
-        } else {
-          const stats = await runDocxWorker('fillTemplate', def.mod, [tplForThis, it.data || {}, outPath]);
-          out.push({ kind: it.kind, ok: true, path: outPath, template: tplInfo, stats: stats || {} });
+        let outPath = path.join(dir, finalName);
+        try {
+          const pre = await preflightExportTarget(e, outPath, true);
+          if (!pre.ok) {
+            if (pre.canceled) {
+              out.push({ kind: it.kind, ok: false, canceled: true, path: outPath, error: '已取消导出' });
+              continue;
+            }
+            throw new Error(pre.error || '无法写入文件');
+          }
+          if (pre.target !== outPath) {
+            outPath = pre.target;
+            finalName = path.basename(outPath);
+            usedLower.add(finalName.toLowerCase());
+            autoRenamed = true;
+          }
+          if (!stageDir) stageDir = makeExportStageDir();
+          stage = path.join(stageDir, 'r' + pi + '.docx');
+          const ac = activeMap[it.kind];
+          const tplForThis = ac.builtin ? path.join(ROOT, 'assets', def.tpl) : ac.path;
+          const tplInfo = { id: ac.id, name: ac.name, builtin: !!ac.builtin };
+          let meta;
+          if (!ac.builtin) {
+            const stats = await runDocxWorker('fillToFile', './template-engine.js', [tplForThis, it.kind, it.semantic || it.data || {}, stage, ac.aiMap || null]);
+            meta = { template: tplInfo, stats: stats,
+              filled: (stats.fields || 0) + (stats.placeholders || 0) + (stats.clauseCells || 0), skipped: 0 };
+          } else if (it.kind === 'self') {
+            const res = await runDocxWorker('fillTemplate', './docx-engine.js', [tplForThis, it.fills || [], stage]);
+            meta = { template: tplInfo, filled: res.filled, skipped: res.skipped || 0 };
+          } else {
+            const stats = await runDocxWorker('fillTemplate', def.mod, [tplForThis, it.data || {}, stage]);
+            meta = { template: tplInfo, stats: stats || {} };
+          }
+          const existedBefore = fs.existsSync(outPath);
+          const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(outPath, function () { return fs.readFileSync(stage); }, {
+            prompt: function (op, info) { return askOccupiedChoice(e, op, info, true); },
+            write: function (op, buf) { writeFileAtomic(op, buf); }
+          });
+          try { fs.unlinkSync(stage); } catch (e0) { }
+          stage = '';
+          if (!picked.ok) {
+            out.push({ kind: it.kind, ok: false, canceled: true, path: outPath, error: '已取消导出' });
+            continue;
+          }
+          const finalFile = path.basename(picked.path);
+          if (picked.renamed) autoRenamed = true;
+          if (autoRenamed && finalFile !== p.name) {
+            if (!renamed.some(x => x.from === p.name && x.to === finalFile)) renamed.push({ from: p.name, to: finalFile });
+          }
+          if (conflictMode === 'overwrite' && existedBefore && picked.path === outPath) overwritten.push(finalFile);
+          out.push(Object.assign({ kind: it.kind, ok: true, path: picked.path, dir: path.dirname(picked.path) }, meta));
+        } catch (err) {
+          if (stage) { try { fs.unlinkSync(stage); } catch (e0) { } }
+          out.push({ kind: it.kind, ok: false, path: outPath, error: String(err.message || err) });
         }
-      } catch (err) {
-        out.push({ kind: it.kind, ok: false, path: outPath, error: String(err.message || err) });
       }
+    } finally {
+      if (stageDir) cleanupExportStageDir(stageDir);
     }
+    const good = out.filter(f => f.ok);
     const bad = out.find(f => !f.ok);
-    return bad ? { ok: false, dir, files: out, overwritten, renamed, error: bad.error || '部分报告生成失败' } : { ok: true, dir, files: out, overwritten, renamed };
+    if (!good.length) {
+      if (out.length && out.every(f => f.canceled)) return { ok: false, canceled: true, dir, files: out, overwritten, renamed };
+      return { ok: false, dir, files: out, overwritten, renamed, error: (bad && bad.error) || '报告导出失败' };
+    }
+    return bad
+      ? { ok: false, partial: true, dir, files: out, overwritten, renamed, error: bad.error || '部分报告未导出' }
+      : { ok: true, dir, files: out, overwritten, renamed };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }

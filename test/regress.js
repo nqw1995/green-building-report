@@ -83,6 +83,11 @@ app.whenReady().then(async () => {
     if (checklistExportMock) return checklistExportMock(payload);
     return { ok: false, error: '测试未配置体检清单导出桩' };
   });
+  let materialsExportMock = null;
+  ipcMain.handle('export-materials', async (e, payload) => {
+    if (materialsExportMock) return materialsExportMock(payload);
+    return { ok: false, error: '测试未配置证明材料汇总导出桩' };
+  });
   let exportListMock = null;
   ipcMain.handle('export:list-dir', async (e, payload) => {
     if (exportListMock) return exportListMock(payload);
@@ -3008,7 +3013,7 @@ app.whenReady().then(async () => {
         sectIn: sectIn.length, sectOut: sectOut.length, vBad: vBad, badZip: badZip }));
   } catch (e) { report('导出后校验回归', false, String(e && e.message || e)); }
 
-  /* 45. 规则出处审计：sources.json 覆盖 25 条 IMP_RULES、条文说明截图 sha256 与 data.js 条文指纹一致，篡改能被拦截 */
+  /* 45. 规则出处审计：sources.json 覆盖 27 条 IMP_RULES、条文说明截图 sha256 与 data.js 条文指纹一致，篡改能被拦截 */
   try {
     const auditMod = require('./audit-rules.js');
     const srcTxt = fs.readFileSync(path.join(ROOT, 'sources.json'), 'utf8');
@@ -3030,13 +3035,13 @@ app.whenReady().then(async () => {
     const tStd = auditWith(function (o) { o.rules[0].sources[0].std = 'GB 99999-2099'; });
     const tSym = auditWith(function (o) { o.rules[0].symbols = ['noSuchRuleFn']; });
     const tEv = auditWith(function (o) { o.rules[0].evidence[0].path = 'app/tx/c/5.2.1_1.webp'; });
-    const okBase = a.errors.length === 0 && s.ruleCount === 25 && s.coverage === '25/25' &&
-      s.evidence >= 25 && s.hashOk === s.evidence && s.dataOk === 25;
+    const okBase = a.errors.length === 0 && s.ruleCount === 30 && s.coverage === '30/30' &&
+      s.evidence >= 30 && s.hashOk === s.evidence && s.dataOk === 30;
     const okNeg = hasErr(tSha, /指纹不一致/) && hasErr(tData, /dataSha256/) && hasErr(tCover, /未登记出处/) &&
       hasErr(tDate, /不是合法日期/) && hasErr(tDate, /晚于今天/) &&
       tOld.errors.length === 0 && tOld.warnings.some(function (w) { return /超过 365 天/.test(w); }) &&
       hasErr(tStd, /未登记的标准/) && hasErr(tSym, /找不到定义/) && hasErr(tEv, /没有 data\.js 该条登记的条文说明截图/);
-    report('规则出处审计：sources.json 覆盖 IMP_RULES 25/25、条文说明截图 sha256 与 data.js 条文指纹一致，改指纹/漏条文/坏日期/未登记标准/符号失效都能拦截',
+    report('规则出处审计：sources.json 覆盖 IMP_RULES 30/30、条文说明截图 sha256 与 data.js 条文指纹一致，改指纹/漏条文/坏日期/未登记标准/符号失效都能拦截',
       !!(okBase && okNeg),
       JSON.stringify({ base: a.errors, stats: s, sha: tSha.errors.slice(0, 1), data: tData.errors.slice(0, 1), cover: tCover.errors.slice(0, 1),
         date: tDate.errors, oldWarn: tOld.warnings, std: tStd.errors.slice(0, 1), sym: tSym.errors.slice(0, 1), ev: tEv.errors.slice(0, 1) }));
@@ -4975,11 +4980,17 @@ app.whenReady().then(async () => {
     await new Promise(r => setTimeout(r, 150));
     const copied63 = await run(`window.__copied63 || ''`);
     let cap63 = null;
-    checklistExportMock = async (p) => { cap63 = p; return { ok: true, path: 'C:\\tmp\\清单导出测试项目-体检清单.docx' }; };
+    checklistExportMock = async (p) => { cap63 = p; return { ok: true, path: 'C:\\tmp\\清单导出测试项目-体检清单.docx', dir: 'C:\\tmp' }; };
     await run(`document.getElementById('preExport').click(); true`);
     await new Promise(r => setTimeout(r, 220));
-    const toast63 = await run(`document.getElementById('toast').textContent`);
-    const pre66 = await run(`document.getElementById('preX').click(); true`);
+    const done63 = await run(`(function(){
+      var r = document.getElementById('expDone');
+      return { open: !r.hidden, sum: document.getElementById('expDoneSum').textContent,
+        body: document.getElementById('expDoneBody').textContent,
+        hasBtn: !!r.querySelector('[data-exp-open]'),
+        dirBtn: document.getElementById('expDoneDir').textContent };
+    })()`);
+    const pre66 = await run(`(function(){ document.getElementById('expDoneClose').click(); document.getElementById('preX').click(); return true; })()`);
     checklistExportMock = null;
     const listOk63 = ui63 && ui63.open && ui63.copy === '复制清单' && ui63.exp === '导出体检清单' &&
       /绿色建筑自评估报告 · 全报告体检清单/.test(copied63) && /项目名称：清单导出测试项目/.test(copied63) &&
@@ -4988,10 +4999,11 @@ app.whenReady().then(async () => {
       cap63.data && cap63.data.mode === 'check' && cap63.data.projectName === '清单导出测试项目' &&
       Array.isArray(cap63.data.items) && cap63.data.items.length > 0 &&
       cap63.data.items.some(function (x) { return x && x.id === '4.1.1' && x.title === '4.1.1 控制项待确认'; }) &&
-      /体检清单已导出/.test(toast63);
+      done63.open && /已导出 1 份/.test(done63.sum) && /清单导出测试项目-体检清单\.docx/.test(done63.body) &&
+      done63.hasBtn && done63.dirBtn === '打开文件夹';
     report('体检结果可导出：生成含项目/时间/等级/条文/说明/修改记录的 Word 清单，弹层可复制清单并导出 .docx',
       !!(docOk63 && emptyOk63 && listOk63),
-      JSON.stringify({ docOk63, emptyOk63, ui63, copyLen: copied63.length, toast63, payload: cap63 && { fileName: cap63.fileName, mode: cap63.data.mode, n: cap63.data.items.length } }));
+      JSON.stringify({ docOk63, emptyOk63, ui63, copyLen: copied63.length, done63, payload: cap63 && { fileName: cap63.fileName, mode: cap63.data.mode, n: cap63.data.items.length } }));
   } catch (e) { report('体检清单导出回归', false, String(e && e.stack || e)); }
 
   /* 64. 导出数据构建异常统一兜底：自评估/专篇/审查/全部导出都不再点击后无提示 */
@@ -5465,6 +5477,725 @@ app.whenReady().then(async () => {
       ok70, JSON.stringify(fix70));
   } catch (e) { report('rules.js 解析/计分修复回归（二）', false, String(e && e.stack || e)); }
 
+  /* 70b. 识别规则补盲：5.1.4 / 5.1.7 / 7.1.6 / 8.2.2 本地文本识别正例与越界/0 值边界 */
+  try {
+    const fix70b = await run(`(function(){
+      try {
+        var T = window.__gbTest, out = {};
+        function keysWith(st, re) { return Object.keys((st && st.ev) || {}).filter(function(k){ return re.test(k); }); }
+
+        T.docNew();
+        var txt514 = '构件隔声性能分析报告\\n建筑类型：公共建筑\\n外墙 46.40 ≥45 达标\\n隔墙 47.00 ≥45 达标\\n外窗 32.00 ≥30 达标\\n户门 31.00 ≥30 达标\\n楼板 48.00 ≥45 达标\\n楼板 62.00 ≤75 达标';
+        window.__gbApplyClauseImport('5.1.4', txt514, 'r514.txt', { kind:'txt' }, { quiet:true });
+        out.t514 = { name: T.evGet('5.1.4','t2_0_2_1'), air: T.evGet('5.1.4','t2_0_3_1'), lim: T.evGet('5.1.4','t2_0_4_1'),
+          win: T.evGet('5.1.4','t2_2_3_1'), impactName: T.evGet('5.1.4','t2_6_2_1'), impact: T.evGet('5.1.4','t2_6_3_1'),
+          impactLim: T.evGet('5.1.4','t2_6_4_1'), miss: (T.lastImp() || {}).miss || [] };
+        T.docNew();
+        window.__gbApplyClauseImport('5.1.4', '构件隔声性能分析报告\\n外墙 150 ≥45 达标\\n隔墙 47 ≥150 达标\\n外窗 2 ≥30 达标', 'r514b.txt', { kind:'txt' }, { quiet:true });
+        out.t514b = { n: (T.lastImp() || {}).n, keys: keysWith(window.__gbSt('5.1.4'), /^t2_/) };
+        T.docNew();
+        var rEmpty514 = window.__gbApplyClauseImport('5.1.4', '', 'r514e.txt', { kind:'txt' }, { quiet:true });
+        out.t514e = { n: rEmpty514 && rEmpty514.n, keys: keysWith(window.__gbSt('5.1.4'), /^t2_/) };
+
+        T.docNew();
+        var txt517 = '自然通风条件下屋顶和东西外墙的内表面温度计算列表\\n屋顶\\t自然通风房间\\t26.97\\t28.50\\t符合\\n东外墙\\t自然通风房间\\t27.84\\t28.00\\t符合\\n西外墙\\t自然通风房间\\t29.10\\t28.50\\t不符合';
+        window.__gbApplyClauseImport('5.1.7', txt517, 'r517.txt', { kind:'txt' }, { quiet:true });
+        out.t517 = { roof: T.evGet('5.1.7','t13_0_2_1'), roofLim: T.evGet('5.1.7','t13_0_3_1'), roofPass: T.evGet('5.1.7','t13_0_4_1'),
+          east: T.evGet('5.1.7','t13_2_2_1'), eastPass: T.evGet('5.1.7','t13_2_4_1'),
+          west: T.evGet('5.1.7','t13_4_2_1'), westPass: T.evGet('5.1.7','t13_4_4_1'),
+          pad: T.evGet('5.1.7','t13_1_2_1') };
+        T.docNew();
+        window.__gbApplyClauseImport('5.1.7', '自然通风条件下屋顶和东西外墙的内表面温度计算列表\\n屋顶\\t自然通风房间\\t120\\t90\\t符合\\n东外墙\\t自然通风房间\\t-50\\t-90\\t符合', 'r517b.txt', { kind:'txt' }, { quiet:true });
+        out.t517b = { n: (T.lastImp() || {}).n, keys: keysWith(window.__gbSt('5.1.7'), /^t13_/) };
+
+        T.docNew();
+        var txt716 = '电梯、自动扶梯统计表\\n设备类型\\t台数\\t载重\\t速度\\t型号\\t备注\\n乘客电梯\\t3\\t1000kg\\t1.75m/s\\tKONE-1000\\t变频调速、群控、无人自动关灯\\n自动扶梯\\t2\\t\\t\\tF-200\\t变频感应启动、休眠、楼宇智能';
+        window.__gbApplyClauseImport('7.1.6', txt716, 'r716.txt', { kind:'txt' }, { quiet:true });
+        out.t716 = { elevType: T.evGet('7.1.6','t2_0_1_1'), elevQty: T.evGet('7.1.6','t2_0_2_1'),
+          elevVari: T.evGet('7.1.6','t2_0_3_1_0'), elevGroup: T.evGet('7.1.6','t2_0_4_1_0'), elevLight: T.evGet('7.1.6','t2_0_4_1_2'),
+          escType: T.evGet('7.1.6','t2_2_1_1'), escQty: T.evGet('7.1.6','t2_2_2_1'),
+          escSleep: T.evGet('7.1.6','t2_2_4_1_2'), escVfd: T.evGet('7.1.6','t2_2_4_1_3'), escSmart: T.evGet('7.1.6','t2_2_4_1_4'),
+          note: String(T.evGet('7.1.6','n4') || '') };
+        T.docNew();
+        window.__gbApplyClauseImport('7.1.6', '电梯、自动扶梯统计表\\n设备类型\\t台数\\t型号\\n乘客电梯\\t0\\tX-1\\n自动扶梯\\t99\\tF-1', 'r716b.txt', { kind:'txt' }, { quiet:true });
+        out.t716b = { n: (T.lastImp() || {}).n, keys: keysWith(window.__gbSt('7.1.6'), /^(?:t2_|n4$)/) };
+
+        T.docNew();
+        var txt822 = '年径流总量控制率计算书\\n本项目年径流总量控制率取 70%，目标控制雨量 33.1mm，汇水总面积 12000 m2，目标控制外排量 795 m3。\\n表8 项目汇水区域径流系数及控制外排量计算表\\n汇水区域类型\\t面积(m2)\\t目标控制雨量(mm)\\t径流系数\\t可实现控制外排量(m3)\\n第一汇水分区\\t8000\\t33.1\\t0.35\\t420\\n第二汇水分区\\t4000\\t33.1\\t0.45\\t375\\n合计\\t12000\\t\\t\\t795\\n表10 项目雨水调蓄回用设施规模及控制外排量计算表\\n设施类型\\t规模：调蓄容积(m3)或回用量（m3/d）\\t可实现控制外排量(m3)\\n雨水调蓄池\\t500\\t500\\n雨水花园\\t295\\t295\\n合计\\t\\t795';
+        window.__gbApplyClauseImport('8.2.2', txt822, 'r822.txt', { kind:'txt' }, { quiet:true });
+        var st822 = window.__gbSt('8.2.2');
+        out.t822 = { rate: T.evGet('8.2.2','m2_0'), rain: T.evGet('8.2.2','m3_0'), area: T.evGet('8.2.2','m4_0'),
+          outT: T.evGet('8.2.2','m5_0'), sum: T.evGet('8.2.2','m11_0'),
+          zone: T.evGet('8.2.2','t8_0_0_1'), zoneOut: T.evGet('8.2.2','t8_0_4_1'), total8: T.evGet('8.2.2','t8_10_4_1'),
+          fac: T.evGet('8.2.2','t10_0_0_1'), facSize: T.evGet('8.2.2','t10_0_1_1'),
+          score: String((st822.s || [])[0] || '') };
+        T.docNew();
+        window.__gbApplyClauseImport('8.2.2', '年径流总量控制率计算书\\n年径流总量控制率 5%，设计控制雨量 500mm，汇水总面积 5 m2，目标控制外排量 0 m3', 'r822b.txt', { kind:'txt' }, { quiet:true });
+        out.t822b = { n: (T.lastImp() || {}).n, keys: keysWith(window.__gbSt('8.2.2'), /^(?:m[2-5]_0$|m11_0$|t8_|t10_)/), s: window.__gbSt('8.2.2').s || [] };
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const ok70b = !!(fix70b && !fix70b.__err &&
+      fix70b.t514 && fix70b.t514.name === '外墙' && fix70b.t514.air === '46.40' && fix70b.t514.lim === '45' &&
+      fix70b.t514.win === '32.00' && fix70b.t514.impactName === '楼板' && fix70b.t514.impact === '62.00' &&
+      fix70b.t514.impactLim === '75' && fix70b.t514.miss.length === 0 &&
+      fix70b.t514b && fix70b.t514b.n === 0 && fix70b.t514b.keys.length === 0 &&
+      fix70b.t514e && !fix70b.t514e.n && fix70b.t514e.keys.length === 0 &&
+      fix70b.t517 && fix70b.t517.roof === '26.97' && fix70b.t517.roofLim === '28.50' && fix70b.t517.roofPass === '符合' &&
+      fix70b.t517.east === '27.84' && fix70b.t517.eastPass === '符合' &&
+      fix70b.t517.west === '29.10' && fix70b.t517.westPass === '不符合' && fix70b.t517.pad === '/' &&
+      fix70b.t517b && fix70b.t517b.n === 0 && fix70b.t517b.keys.length === 0 &&
+      fix70b.t716 && fix70b.t716.elevType === '乘客电梯 KONE-1000' && fix70b.t716.elevQty === '3' &&
+      fix70b.t716.elevVari === true && fix70b.t716.elevGroup === true && fix70b.t716.elevLight === true &&
+      fix70b.t716.escType === '自动扶梯 F-200' && fix70b.t716.escQty === '2' &&
+      fix70b.t716.escSleep === true && fix70b.t716.escVfd === true && fix70b.t716.escSmart === true &&
+      fix70b.t716.note.indexOf('垂直电梯 3 台') >= 0 && fix70b.t716.note.indexOf('自动扶梯 2 台') >= 0 &&
+      fix70b.t716b && fix70b.t716b.n === 0 && fix70b.t716b.keys.length === 0 &&
+      fix70b.t822 && fix70b.t822.rate === '70' && fix70b.t822.rain === '33.1' && fix70b.t822.area === '12000' &&
+      fix70b.t822.outT === '795' && fix70b.t822.sum === '795' && fix70b.t822.zone === '第一汇水分区' &&
+      fix70b.t822.zoneOut === '420' && fix70b.t822.total8 === '795' && fix70b.t822.fac === '雨水调蓄池' &&
+      fix70b.t822.facSize === '500' && fix70b.t822.score === '10' &&
+      fix70b.t822b && fix70b.t822b.n === 0 && fix70b.t822b.keys.length === 0 &&
+      fix70b.t822b.s.every(function(v){ return !v; }));
+    report('识别规则补盲：5.1.4 / 5.1.7 / 7.1.6 / 8.2.2 本地文本识别正例与越界/0 值边界',
+      ok70b, JSON.stringify(fix70b));
+  } catch (e) { report('识别规则补盲回归', false, String(e && e.stack || e)); }
+
+  /* 70c. 25 条识别规则清空表格批量回归：识别字段、自动加行、得分清掉，无关内容保留 */
+  try {
+    const fix70c = await run(`(function(){
+      try {
+        var T = window.__gbTest, out = { checked:0, fails:[], errors:[] };
+        function seed(id, ev, opt) {
+          opt = opt || {};
+          var st = window.__gbSt(id);
+          st.ev = Object.assign({ keep_me: 'keep' }, ev || {});
+          if (opt.s === true) st.s = ['9']; else if (Array.isArray(opt.s)) st.s = opt.s;
+          if (opt.q) { st.q = 'q'; st.ql = 'q'; }
+          if (opt.ins) { st.ins = st.ins || {}; opt.ins.forEach(function(bi){ st.ins[bi] = [{ id:'x1', after:'b0' }]; }); }
+          return st;
+        }
+        function seedPb(){
+          seed('6.1.2',{o2_0:'1',m3_0:'1',o6_0:'1',m7_0:'1'},{});
+          var st = seed('6.2.1',{t6_0_0_1:'x',t8_0_0_1:'x',m1_0:'1',m2_0:'1',m4_0:'1',n11:'1'},{s:['9'],q:true});
+          st.ins = st.ins || {}; st.ins[6] = [{ id:'x1' }]; st.ins[8] = [{ id:'x2' }];
+        }
+        function checkPb(){
+          var e = [], a = window.__gbSt('6.1.2'), b = window.__gbSt('6.2.1');
+          ['o2_0','m3_0','o6_0','m7_0'].forEach(function(k){ if (k in (a.ev||{})) e.push('612.'+k); });
+          if (a.v !== 'y') e.push('612.v');
+          ['t6_0_0_1','t8_0_0_1','m1_0','m2_0','m4_0','n11'].forEach(function(k){ if (k in (b.ev||{})) e.push('621.'+k); });
+          if ((b.ev||{}).keep_me !== 'keep') e.push('621.keep');
+          if ((b.s||[]).some(function(v){ return v!==''&&v!=null; })) e.push('621.s');
+          if (String(b.q||'')!=='' || String(b.ql||'')!=='') e.push('621.q');
+          if (b.ins && ((b.ins[6]||[]).length || (b.ins[8]||[]).length)) e.push('621.ins');
+          return e.join(',');
+        }
+        function seedAbPair(){ seed('5.1.1',{t2_0_0_1:'x'},{}); seed('5.2.1',{t2_0_0_1:'x',t3_0_0_1:'x'},{}); }
+        function checkAbPair(){
+          var e = [];
+          ['5.1.1','5.2.1'].forEach(function(id){
+            var st = window.__gbSt(id), ev = st.ev || {};
+            ['t2_0_0_1','t3_0_0_1'].forEach(function(k){ if (k in ev) e.push(id+'.'+k); });
+            if (ev.keep_me !== 'keep') e.push(id+'.keep');
+          });
+          return e.join(',');
+        }
+        function seedSnd(){
+          seed('5.1.4',{t2_0_1_1:'x'},{});
+          seed('5.2.6',{}, {s:['4','4'], q:true});
+          seed('5.2.7',{t3_4_4_1:'x'}, {s:['2'], q:true});
+        }
+        function checkSnd(){
+          var e = [];
+          ['5.1.4','5.2.7'].forEach(function(id){
+            var st = window.__gbSt(id), ev = st.ev || {};
+            if (id === '5.1.4' && ('t2_0_1_1' in ev)) e.push('514.t2');
+            if (id === '5.2.7' && ('t3_4_4_1' in ev)) e.push('527.t3');
+            if (ev.keep_me !== 'keep') e.push(id+'.keep');
+            if ((st.s||[]).some(function(v){ return v!==''&&v!=null; })) e.push(id+'.s');
+            if (String(st.q||'')!=='' || String(st.ql||'')!=='') e.push(id+'.q');
+          });
+          var st526 = window.__gbSt('5.2.6');
+          if ((st526.s||[]).some(function(v){ return v!==''&&v!=null; })) e.push('526.s');
+          if (String(st526.q||'')!=='' || String(st526.ql||'')!=='') e.push('526.q');
+          return e.join(',');
+        }
+        function seedLux(){
+          seed('5.1.5',{t1_0_0_1:'x'},{q:true});
+          var st = seed('7.2.7',{t6_0_0_1:'x',t8_0_0_1:'aux'},{q:true});
+          st.s = ['9','','3']; st.ins = st.ins || {}; st.ins[6] = [{ id:'x1' },{ id:'x2' }]; st.luxIns = ['x1'];
+        }
+        function checkLux(){
+          var e = [], a = window.__gbSt('5.1.5'), b = window.__gbSt('7.2.7');
+          if ('t1_0_0_1' in (a.ev||{})) e.push('515.t1');
+          if ('t6_0_0_1' in (b.ev||{})) e.push('727.t6');
+          if (!(b.ev && b.ev.t8_0_0_1 === 'aux')) e.push('727.t8');
+          if (String(a.q||'')!=='' || String(a.ql||'')!=='') e.push('515.q');
+          if (String(b.q||'')!=='' || String(b.ql||'')!=='') e.push('727.q');
+          if ((b.s||[])[0]) e.push('727.s0');
+          if ((b.s||[])[2] !== '3') e.push('727.s2');
+          if (!(b.ins && (b.ins[6]||[]).length === 1 && b.ins[6][0].id === 'x2')) e.push('727.ins6');
+          if ((b.luxIns||[]).length) e.push('727.luxIns');
+          return e.join(',');
+        }
+        var cases = [
+          { id:'5.2.10', ev:{ t3_0_0_1:'x', t8_0_0_1:'x', mc0_0:'√', mc6_0:'√' }, ins:[3,8], s:true, q:true },
+          { id:'5.2.11', ev:{ t4_0_0_1:'x', t6_0_0_1:'x', m1_0:'1', m2_0:'2', m2_1:'3' }, ins:[4,6], s:true, q:true },
+          { id:'6.1.2', ev:{ o2_0:'1', m3_0:'1', o6_0:'1', m7_0:'1' }, pre:seedPb, check:checkPb },
+          { id:'6.2.1', ev:{ t6_0_0_1:'x', t8_0_0_1:'x', m1_0:'1', m2_0:'1', m4_0:'1', n11:'1' }, s:true, q:true, pre:seedPb, check:checkPb },
+          { id:'6.1.3', ev:{ t8_0_0_1:'x', o2_0:'1', o2_1:'1', o4_0:'1', mc5_0:'1', m5_0:'1', o7_0:'1', n10:'1' }, ins:[8] },
+          { id:'6.1.4', ev:{ mc1_0:'1', mc1_1:'1', m1_0:'1', o3_0:'1', o3_1:'1', m4_0:'1', m5_0:'1', m5_1:'1', n7:'1' } },
+          { id:'6.2.3', ev:{ m2_0:'1', mc0_0:'√', mc9_0:'√', m10_0:'1', mc10_0:'1', m10_1:'1', mc10_1:'1', mc11_0:'1', s3826_0:'1', t13_0_0_1:'x', t15_0_0_1:'x' }, ins:[13,15], s:true, q:true },
+          { id:'6.2.4', ev:{ o1_0:'1', o1_1:'1', o3_0:'1', o3_1:'1', t4_0_0_1:'x' }, s:true, q:true },
+          { id:'7.2.4', ev:{ t1_0_0_1:'x' }, ins:[1], s:true, q:true,
+            pre:function(){ var st = window.__gbSt('7.2.4'); st.ev.t3_0_0_1 = 't3keep'; st.impc = { old:1 }; st.ai724Score = 'x'; st.aiThermalType = 'x'; st.ai724Score1 = 'x'; },
+            check:function(st){ var e = []; if (st.ev.t3_0_0_1 !== 't3keep') e.push('t3'); ['impc','ai724Score','aiThermalType','ai724Score1'].forEach(function(k){ if (k in st) e.push(k); }); return e.join(','); } },
+          { id:'7.2.6', ev:{ t4_0_0_1:'x', t6_0_0_1:'x', t8_0_0_1:'x', t11_0_0_1:'x', t13_0_0_1:'x', o2_0:'1', m9_0:'1' }, ins:[4,6,8,11,13], s:true, q:true,
+            pre:function(){ var st = window.__gbSt('7.2.6'); st.s = ['9','8']; st.auto726 = { x:1 }; st.imp726 = { x:1 }; },
+            check:function(st){ var e = []; ['auto726','imp726'].forEach(function(k){ if (k in st) e.push(k); }); return e.join(','); } },
+          { id:'7.2.8', ev:{ t2_0_0_1:'x', g728_old:'1', m1_0:'1', m0_0:'1' }, s:true, q:true,
+            pre:function(){ var st = window.__gbSt('7.2.8'); st.s = ['9','','','3']; st.imp728 = { x:1 }; st.ai728File = 'x'; st.ai728Score = 1; },
+            check:function(st){ var e = []; if (st.imp728 && Object.keys(st.imp728).length) e.push('imp728'); ['ai728File','ai728Score'].forEach(function(k){ if (k in st) e.push(k); }); return e.join(','); } },
+          { id:'7.1.1', ev:{ m1_0:'1', m2_0:'1', m3_0:'1', t4_0_0_1:'x' },
+            pre:function(){ var st = window.__gbSt('7.1.1'); st.impc = { old:1 }; st.aiThermalType = 'x'; },
+            check:function(st){ var e = []; if (st.v !== 'y') e.push('v'); ['impc','aiThermalType'].forEach(function(k){ if (k in st) e.push(k); }); return e.join(','); } },
+          { id:'7.1.2', ev:{ o2_0:'1', o4_0:'1', o8_0:'1', o10_0:'1', m12_0:'1', m13_0:'1', t15_0_0_1:'x', t17_0_0_1:'x', m22_0:'1', m22_1:'1', n6:'1', n20:'1' }, ins:[15,17,6,20] },
+          { id:'7.1.6', ev:{ t2_0_1_1:'x', t2_a1_1_1:'x', n4:'x' }, ins:[2] },
+          { id:'5.1.1', ev:{ t2_0_0_1:'x' }, pre:seedAbPair, check:checkAbPair },
+          { id:'5.2.1', ev:{ t2_0_0_1:'x', t3_0_0_1:'x' }, pre:seedAbPair, check:checkAbPair },
+          { id:'5.1.4', ev:{ t2_0_1_1:'x' }, pre:seedSnd, check:checkSnd },
+          { id:'5.2.7', ev:{ t3_4_4_1:'x' }, pre:seedSnd, check:checkSnd },
+          { id:'5.1.5', ev:{ t1_0_0_1:'x' }, q:true, pre:seedLux, check:checkLux },
+          { id:'7.2.7', ev:{ t6_0_0_1:'x' }, pre:seedLux, check:checkLux },
+          { id:'5.1.6', ev:{ t3_0_0_1:'x' },
+            pre:function(){ var st = window.__gbSt('5.1.6'); st.ins = { 3:[{ id:'x1' },{ id:'x2' }] }; st.luxIns = ['x1']; },
+            check:function(st){ var e = []; if (!(st.ins && (st.ins[3]||[]).length === 1 && st.ins[3][0].id === 'x2')) e.push('ins3'); if ((st.luxIns||[]).length) e.push('luxIns'); return e.join(','); } },
+          { id:'5.1.7', ev:{ t13_0_2_1:'x', t13_1_2_1:'/' } },
+          { id:'5.2.8', ev:{ t1_0_0_1:'x' }, ins:[1], s:true, q:true },
+          { id:'5.2.9', ev:{ t3_0_0_1:'x', t5_0_0_1:'x' }, ins:[3,5], s:true, q:true },
+          { id:'5.2.6', ev:{}, s:['4','4'], q:true },
+          { id:'7.2.10', ev:{ t10_0_0_1:'坐便器', t10_0_1_1:'10', t10_0_4_1:'1级', o3_0:'√', o5_0:'√', o8_0:'√', o13_0:'√', n15:'x' }, ins:[10], s:true, q:true },
+          { id:'8.2.2', ev:{ t8_0_0_1:'x', t10_0_0_1:'x', m2_0:'70', m11_0:'795' }, ins:[8,10], s:true, q:true },
+          { id:'8.1.4', ev:{ o1_0:'1', o1_1:'1', m5_0:'1', m6_0:'1', m7_0:'1', t9_0_2_1:'x' }, ins:[9],
+            pre:function(){ var st = window.__gbSt('8.1.4'); st.v = 'y'; st.ev.n3 = '说明保留'; },
+            check:function(st){ var e = []; if (st.v !== 'y') e.push('v'); if ((st.ev||{}).n3 !== '说明保留') e.push('n3'); return e.join(','); } },
+          { id:'8.2.5', ev:{ m1_0:'1', m2_0:'1', m3_0:'1', m10_0:'1', m11_0:'1', m12_0:'1', t5_0_2_1:'x', t14_2_2_1:'x' }, ins:[5,14], q:true,
+            pre:function(){ var st = window.__gbSt('8.2.5'); st.s = ['5','3','4','0']; st.ev.n8 = '屋面说明'; st.ev.n16 = '顶板说明'; },
+            check:function(st){ var e = []; if (st.s[0] !== '' || st.s[3] !== '') e.push('s04'); if (st.s[1] !== '3' || st.s[2] !== '4') e.push('s123'); if ((st.ev||{}).n8 !== '屋面说明' || (st.ev||{}).n16 !== '顶板说明') e.push('n'); return e.join(','); } },
+          { id:'9.2.1', ev:{ t2_0_2_1:'x', t2_1_2_1:'x', t2_2_2_1:'x', t2_3_2_1:'x', t2_4_2_1:'/', t2_4_3_1:'25', m0_0:'深圳', m0_1:'夏热冬暖', m0_2:'GB 55015-2021' }, s:true, q:true,
+            pre:function(){ var st = window.__gbSt('9.2.1'); st.s = ['0']; st.ev.n4 = '说明保留'; st.ai921Score = '0'; },
+            check:function(st){ var e = []; if ((st.ev||{}).n4 !== '说明保留') e.push('n4'); if ('ai921Score' in st) e.push('ai921Score'); return e.join(','); } }
+        ];
+        cases.forEach(function(c){
+          out.checked++;
+          T.docNew();
+          seed(c.id, c.ev, { s:c.s, q:c.q, ins:c.ins });
+          if (c.pre) c.pre();
+          try { window.__gbClearIA(c.id); } catch (e) { out.errors.push(c.id + ': ' + String(e && e.stack || e)); return; }
+          var st = window.__gbSt(c.id), ev = st.ev || {}, bad = [];
+          Object.keys(c.ev || {}).forEach(function(k){ if (k in ev) bad.push(k); });
+          if (c.ins) c.ins.forEach(function(bi){ if (st.ins && (st.ins[bi]||[]).length) bad.push('ins' + bi); });
+          if (c.s && (st.s||[]).some(function(v){ return v!=='' && v!=null; })) bad.push('s');
+          if (c.q && (String(st.q||'')!=='' || String(st.ql||'')!=='')) bad.push('q');
+          if (ev.keep_me !== 'keep') bad.push('keep');
+          if (c.check) { var m = c.check(st); if (m) bad.push(m); }
+          if (bad.length) out.fails.push(c.id + ': ' + bad.join(','));
+        });
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const ok70c = !!(fix70c && !fix70c.__err && fix70c.checked === 30 && fix70c.fails.length === 0 && fix70c.errors.length === 0);
+    report('识别规则补盲：30 条条文清空表格批量回归（清识别字段/自动加行/得分，保留无关内容）',
+      ok70c, JSON.stringify(fix70c));
+  } catch (e) { report('30 条规则清空表格批量回归', false, String(e && e.stack || e)); }
+
+  /* 70c2. 新增识别条文：5.2.6 独立识别入口 + 7.2.10 卫生器具表（本地表格/加行/三档判分、AI 标签直填+收尾） */
+  try {
+    const r70c2 = await run(`(function(){
+      try {
+        var T = window.__gbTest, out = { fails: [] };
+        function ev(id){ var st = window.__gbSt(id); return (st && st.ev) || {}; }
+        function fail(m){ out.fails.push(m); }
+
+        /* 5.2.6：单独导室内背景噪声报告，两款得分写入 */
+        T.docNew();
+        var r526 = window.__gbApplyClauseImport('5.2.6', '室内背景噪声计算分析报告\\n第1款 建筑物外部噪声源传播至主要功能房间的室内噪声级低于限值3dB以上，得4分\\n第2款 建筑物内部建筑设备噪声传播至主要功能房间的室内噪声级低于限值3dB以上，得4分', 'noise.docx', {}, { quiet: true });
+        var s526 = (window.__gbSt('5.2.6') && window.__gbSt('5.2.6').s) || [];
+        if (!(r526 && r526.n === 2)) fail('526.n=' + (r526 && r526.n));
+        if (String(s526[0]) !== '4' || String(s526[1]) !== '4') fail('526.s=' + JSON.stringify(s526));
+
+        /* 7.2.10 本地：7 行器具自动加 2 行；1级数量 20/29 超过 50% 得 12 分 */
+        T.docNew();
+        var txt7210 = '卫生器具统计表\\n用水器具名称\\t用水器具数量\\t节水器具参数及特点\\t节水器具数量\\t水效等级\\n' +
+          '坐便器\\t8\\t4.5L\\t8\\t2级\\n蹲便器\\t2\\t4L\\t2\\t1级\\n小便器\\t3\\t3L\\t3\\t1级\\n水嘴\\t8\\t0.1\\t8\\t1级\\n' +
+          '淋浴器\\t5\\t0.1\\t5\\t1级\\n浴缸\\t1\\t10L\\t1\\t2级\\n洗涤盆\\t2\\t0.1\\t2\\t1级';
+        var r7210 = window.__gbApplyClauseImport('7.2.10', txt7210, 'wc.docx', {}, { quiet: true, replace: true });
+        var st10 = window.__gbSt('7.2.10'), e10 = ev('7.2.10');
+        if (!(r7210 && r7210.n === 7)) fail('7210.n=' + (r7210 && r7210.n));
+        if (!st10 || !(st10.ins && st10.ins[10] && st10.ins[10].length === 2)) fail('7210.ins=' + JSON.stringify(st10 && st10.ins));
+        if (String((st10.s || [])[0]) !== '12') fail('7210.s12=' + JSON.stringify(st10 && st10.s));
+        if (e10['t10_0_0_1'] !== '坐便器' || e10['t10_0_4_1'] !== '2级' || e10['t10_a1_0_1'] !== '浴缸' || e10['t10_a2_4_1'] !== '1级') fail('7210.cells=' + JSON.stringify(e10));
+        if (!e10.o5_0 || !e10.o5_1 || !e10.o5_2 || !e10.o5_3 || !e10.o5_4 || !e10.o8_0) fail('7210.opts');
+
+        /* 7.2.10 本地：全部 2 级得 8 分；有 3 级得 0 分 */
+        T.docNew();
+        window.__gbApplyClauseImport('7.2.10', '卫生器具统计表\\n用水器具名称\\t用水器具数量\\t节水器具参数及特点\\t节水器具数量\\t水效等级\\n坐便器\\t10\\t4.5L\\t10\\t2级\\n水嘴\\t5\\t0.1\\t5\\t2级', 'wc8.docx', {}, { quiet: true, replace: true });
+        if (String(window.__gbSt('7.2.10').s[0]) !== '8') fail('7210.s8=' + JSON.stringify(window.__gbSt('7.2.10').s));
+        T.docNew();
+        window.__gbApplyClauseImport('7.2.10', '卫生器具统计表\\n用水器具名称\\t用水器具数量\\t节水器具参数及特点\\t节水器具数量\\t水效等级\\n坐便器\\t10\\t4.5L\\t10\\t2级\\n水嘴\\t2\\t0.1\\t2\\t3级', 'wc0.docx', {}, { quiet: true, replace: true });
+        if (String(window.__gbSt('7.2.10').s[0]) !== '0') fail('7210.s0=' + JSON.stringify(window.__gbSt('7.2.10').s));
+
+        /* 7.2.10 AI：报告标签直填 + 表格直填，收尾归一等级、补节水数量、勾类型/采用节水器具、判 15 分 */
+        T.docNew();
+        var probe = T.aiApplyProbe([{ clause: '7.2.10',
+          fields: { '土建工程与装修工程一体化设计项目：': '是', '主要器具类型有：': ['龙头', '大便器'], '采用节水器具：': '是' },
+          tables: [{ rows: [
+            { '用水器具名称': '坐便器', '用水器具数量': 10, '节水器具参数及特点': '4.5L', '水效等级': '一级' },
+            { '用水器具名称': '水嘴', '用水器具数量': 6, '节水器具参数及特点': '0.1L/s', '水效等级': '1级' }
+          ] }] }]);
+        var a10 = ev('7.2.10'), as10 = window.__gbSt('7.2.10');
+        if (!probe || probe.err) fail('ai.err=' + (probe && probe.err));
+        if (!probe || !probe.res || !(probe.res.n >= 4)) fail('ai.n=' + JSON.stringify(probe && probe.res && probe.res.n));
+        if (a10['t10_0_0_1'] !== '坐便器' || a10['t10_0_3_1'] !== '10' || a10['t10_0_4_1'] !== '1级' || a10['t10_1_0_1'] !== '水嘴' || a10['t10_1_3_1'] !== '6') fail('ai.cells=' + JSON.stringify(a10));
+        if (!a10.o3_0 || !a10.o5_0 || !a10.o5_1 || !a10.o8_0) fail('ai.opts=' + JSON.stringify(a10));
+        if (String(as10 && as10.s && as10.s[0]) !== '15') fail('ai.s=' + JSON.stringify(as10 && as10.s));
+        var pr = window.__gbAIPrompt('卫生器具 水效等级 坐便器', 'wc.docx', 'gpt-4o', null, null, null);
+        if (pr.indexOf('7.2.10：') < 0 || pr.indexOf('水效等级只写“1级”“2级”或“3级”') < 0) fail('prompt.7210');
+        if (pr.indexOf('5.2.6 采取措施优化主要功能房间的室内声环境') < 0) fail('prompt.526');
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const ok70c2 = !!(r70c2 && !r70c2.__err && r70c2.fails.length === 0);
+    report('识别新条文：5.2.6 独立噪声报告识别 + 7.2.10 卫生器具表本地/加行/8·12·15·0 分三档与 AI 标签直填', ok70c2, JSON.stringify(r70c2));
+  } catch (e) { report('5.2.6 / 7.2.10 识别回归', false, String(e && e.stack || e)); }
+
+  /* 70c3. 新增识别条文：8.1.4 / 8.2.5 海绵城市设计文件识别（本地文字与表格、AI 标签/表格直填、第 1/4 款判分） */
+  try {
+    const r70c3 = await run(`(function(){
+      try {
+        var T = window.__gbTest, out = { fails: [] };
+        function ev(id){ var st = window.__gbSt(id); return (st && st.ev) || {}; }
+        function fail(m){ out.fails.push(m); }
+        function eq(a, b, label){ if (String(a) !== String(b)) fail(label + '=' + JSON.stringify(a) + ' want ' + JSON.stringify(b)); }
+        var hmTxt = '一、项目概况\\n开发建设用地面积为25299.02㎡。\\n' +
+          '四、海绵城市技术措施\\n面源污染削减措施\\n' +
+          '序号\\t技术措施\\t汇水面积（m2）\\t污染物去除率（%）\\n' +
+          '下沉绿地\\t2399.70\\t75\\n雨水花园\\t4002.67\\t85\\t60.14\\n' +
+          '雨水花园及下沉绿地汇水面积6402.37m2。\\n' +
+          '引导性指标要求：绿地下沉比例不低于60%，透水铺装比例不低于90%。\\n' +
+          '本项目设置雨水花园面积为652.10m2、下沉式绿地面积为720.86m2、植草沟面积为11.79m2。\\n' +
+          '场地绿地面积为4673.86m2，有调蓄雨水功能的绿地和水体面积之和占绿地面积的比例为29.63%。\\n' +
+          '本项目设置透水铺装面积为4478.31m2，其中透水混凝土面积115.38m2，透水地砖面积2214.84m2。\\n' +
+          '硬质铺装地面面积为9125.41m2，硬质铺装地面中透水铺装面积的比例为49.08%。';
+
+        /* 8.1.4 本地：设施面积、汇总行、用地状态；污染物表与引导值不能误抓；n3 / st.v 保留 */
+        T.docNew();
+        var st814 = window.__gbSt('8.1.4');
+        if (st814) { st814.v = 'y'; if (!st814.ev) st814.ev = {}; st814.ev.n3 = '说明保留'; }
+        var r814 = window.__gbApplyClauseImport('8.1.4', hmTxt, '海绵城市设计说明.dwg', {}, { quiet: true, replace: true });
+        var e814 = ev('8.1.4'), o814 = window.__gbSt('8.1.4') || {};
+        if (!r814 || !(r814.n >= 10)) fail('814.n=' + (r814 && r814.n));
+        eq(e814.o1_1, '√', '814.o1_1');
+        eq(e814.m5_0, '1384.75', '814.m5_0');
+        eq(e814.m6_0, '4673.86', '814.m6_0');
+        eq(e814.m7_0, '29.63', '814.m7_0');
+        eq(e814.t9_0_2_1, '652.1', '814.t9_0');
+        eq(e814.t9_1_2_1, '720.86', '814.t9_1');
+        eq(e814.t9_2_2_1, '11.79', '814.t9_2');
+        eq(e814.t9_10_2_1, '1384.75', '814.t9_10');
+        eq(e814.t9_11_2_1, '4673.86', '814.t9_11');
+        eq(e814.t9_12_2_1, '29.63', '814.t9_12');
+        if (e814.m5_0 === '6402.37' || e814.t9_0_2_1 === '4002.67') fail('814.trap=' + JSON.stringify(e814));
+        eq(e814.n3, '说明保留', '814.n3');
+        eq(o814.v, 'y', '814.v');
+
+        /* 8.2.5 本地：两张表 + 汇总 + 第 1/4 款判 0；第 2/3 款人工分与说明保留 */
+        T.docNew();
+        var st825 = window.__gbSt('8.2.5');
+        if (st825) { st825.s = ['', '3', '4', '']; if (!st825.ev) st825.ev = {}; st825.ev.n8 = '屋面说明'; st825.ev.n16 = '顶板说明'; }
+        var r825 = window.__gbApplyClauseImport('8.2.5', hmTxt, '海绵城市设计说明.dwg', {}, { quiet: true, replace: true });
+        var e825 = ev('8.2.5'), o825 = window.__gbSt('8.2.5') || {};
+        if (!r825 || !(r825.n >= 16)) fail('825.n=' + (r825 && r825.n));
+        eq(e825.m1_0, '1384.75', '825.m1');
+        eq(e825.m2_0, '4673.86', '825.m2');
+        eq(e825.m3_0, '29.63', '825.m3');
+        eq(e825.m10_0, '4478.31', '825.m10');
+        eq(e825.m11_0, '9125.41', '825.m11');
+        eq(e825.m12_0, '49.08', '825.m12');
+        eq(e825.t5_0_2_1, '652.1', '825.t5_0');
+        eq(e825.t5_1_2_1, '720.86', '825.t5_1');
+        eq(e825.t5_2_2_1, '11.79', '825.t5_2');
+        eq(e825.t14_2_2_1, '115.38', '825.t14_2');
+        eq(e825.t14_3_2_1, '2214.84', '825.t14_3');
+        eq(e825.t5_10_2_1, '1384.75', '825.t5_10');
+        eq(e825.t5_11_2_1, '4673.86', '825.t5_11');
+        eq(e825.t5_12_2_1, '29.63', '825.t5_12');
+        eq(e825.t14_7_2_1, '9125.41', '825.t14_7');
+        eq(e825.t14_8_2_1, '49.08', '825.t14_8');
+        eq((o825.s || [])[0], '0', '825.s1');
+        eq((o825.s || [])[1], '3', '825.s2');
+        eq((o825.s || [])[2], '4', '825.s3');
+        eq((o825.s || [])[3], '0', '825.s4');
+        eq(e825.n8, '屋面说明', '825.n8');
+        eq(e825.n16, '顶板说明', '825.n16');
+
+        /* 8.2.5 本地：达标样例 60% / 60% 得第 1 款 5 分、第 4 款 3 分；规划目标值 70% 不覆盖实测值 */
+        T.docNew();
+        var passTxt = '有调蓄雨水功能的绿地和水体的面积之和为1800m2，场地绿地面积为3000m2，有调蓄雨水功能的绿地和水体面积之和占绿地面积的比例为60%。透水铺装面积为900m2，硬质铺装地面面积为1500m2，硬质铺装地面中透水铺装面积的比例为60%。规划要求透水铺装比例不低于70%，绿地下沉比例不低于60%。';
+        window.__gbApplyClauseImport('8.2.5', passTxt, '海绵城市达标段.docx', {}, { quiet: true, replace: true });
+        var eP = ev('8.2.5'), oP = window.__gbSt('8.2.5') || {};
+        eq(eP.m1_0, '1800', '825p.m1');
+        eq(eP.m2_0, '3000', '825p.m2');
+        eq(eP.m3_0, '60', '825p.m3');
+        eq(eP.m10_0, '900', '825p.m10');
+        eq(eP.m11_0, '1500', '825p.m11');
+        eq(eP.m12_0, '60', '825p.m12');
+        eq((oP.s || [])[0], '5', '825p.s1');
+        eq((oP.s || [])[3], '3', '825p.s4');
+
+        /* 8.2.5 本地：纯 Word 表格汇总行（无 m2 单位）也能读；合计 200 / 绿地 400 / 50% 得 3 分，透水 120 / 硬质 200 / 60% 得 3 分 */
+        T.docNew();
+        var tblTxt = '绿色雨水基础设施统计表\\n序号\\t绿色雨水基础设施类型\\t面积（m2）\\n1\\t雨水花园\\t120\\n2\\t下沉式绿地\\t80\\n合计\\t200\\n场地绿地面积\\t400\\n比例\\t50\\n' +
+          '透水铺装面积统计\\n序号\\t透水铺装类型\\t面积（m2）\\n1\\t透水砖\\t90\\n2\\t透水混凝土\\t30\\n硬质铺装总面积\\t200\\n硬质铺装地面中透水铺装面积的比例（%）\\t60';
+        window.__gbApplyClauseImport('8.2.5', tblTxt, '海绵城市表格.docx', {}, { quiet: true, replace: true });
+        var eT = ev('8.2.5'), oT = window.__gbSt('8.2.5') || {};
+        eq(eT.t5_0_2_1, '120', '825t.t5_0');
+        eq(eT.t5_1_2_1, '80', '825t.t5_1');
+        eq(eT.t5_10_2_1, '200', '825t.t5_10');
+        eq(eT.t5_11_2_1, '400', '825t.t5_11');
+        eq(eT.t5_12_2_1, '50', '825t.t5_12');
+        eq(eT.t14_2_2_1, '30', '825t.t14_2');
+        eq(eT.t14_3_2_1, '90', '825t.t14_3');
+        eq(eT.t14_7_2_1, '200', '825t.t14_7');
+        eq(eT.t14_8_2_1, '60', '825t.t14_8');
+        eq(eT.m10_0, '120', '825t.m10');
+        eq(eT.m11_0, '200', '825t.m11');
+        eq(eT.m12_0, '60', '825t.m12');
+        eq((oT.s || [])[0], '3', '825t.s1');
+        eq((oT.s || [])[3], '3', '825t.s4');
+
+        /* 8.2.5 AI：报告标签 + 两张表直填，按第二列类型名对行，汇总与判分自动补齐，第 2/3 款人工分保留 */
+        T.docNew();
+        var stAI = window.__gbSt('8.2.5');
+        if (stAI) { stAI.s = ['', '3', '4', '']; }
+        var probe = T.aiApplyProbe([{ clause: '8.2.5',
+          fields: {
+            '有调蓄雨水功能的绿地和水体的面积之和：': 1800,
+            '场地绿地面积：': 3000,
+            '有调蓄雨水功能的绿地和水体的面积之和占绿地面积的比例：': 60,
+            '透水铺装面积之和：': 900,
+            '硬质铺装地面面积：': 1500,
+            '硬质铺装地面中透水铺装面积的比例：': 60
+          },
+          tables: [
+            { rows: [
+              { '绿色雨水基础设施类型': '雨水花园', '面积（m2）': 1000 },
+              { '绿色雨水基础设施类型': '下沉绿地', '面积（m2）': 500 },
+              { '绿色雨水基础设施类型': '植草沟', '面积（m2）': 300 }
+            ] },
+            { rows: [
+              { '透水铺装类型': '透水砖', '面积（m2）': 600 },
+              { '透水铺装类型': '透水混凝土', '面积（m2）': 300 }
+            ] }
+          ] }]);
+        var eA = ev('8.2.5'), oA = window.__gbSt('8.2.5') || {};
+        if (!probe || probe.err) fail('ai.err=' + (probe && probe.err));
+        if (!probe || !probe.res || !(probe.res.n >= 11)) fail('ai.n=' + JSON.stringify(probe && probe.res && probe.res.n));
+        eq(eA.m1_0, '1800', 'ai.m1');
+        eq(eA.m2_0, '3000', 'ai.m2');
+        eq(eA.m3_0, '60', 'ai.m3');
+        eq(eA.m10_0, '900', 'ai.m10');
+        eq(eA.m11_0, '1500', 'ai.m11');
+        eq(eA.m12_0, '60', 'ai.m12');
+        eq(eA.t5_0_2_1, '1000', 'ai.t5_0');
+        eq(eA.t5_1_2_1, '500', 'ai.t5_1');
+        eq(eA.t5_2_2_1, '300', 'ai.t5_2');
+        eq(eA.t14_2_2_1, '300', 'ai.t14_2');
+        eq(eA.t14_3_2_1, '600', 'ai.t14_3');
+        eq(eA.t5_10_2_1, '1800', 'ai.t5_10');
+        eq(eA.t5_11_2_1, '3000', 'ai.t5_11');
+        eq(eA.t5_12_2_1, '60', 'ai.t5_12');
+        eq(eA.t14_7_2_1, '1500', 'ai.t14_7');
+        eq(eA.t14_8_2_1, '60', 'ai.t14_8');
+        eq((oA.s || [])[0], '5', 'ai.s1');
+        eq((oA.s || [])[1], '3', 'ai.s2');
+        eq((oA.s || [])[2], '4', 'ai.s3');
+        eq((oA.s || [])[3], '3', 'ai.s4');
+        var pr = window.__gbAIPrompt('海绵城市 透水铺装 绿色雨水基础设施 场地绿地面积', '海绵城市设计说明.dwg', 'gpt-4o', null, null, null);
+        if (pr.indexOf('8.1.4 / 8.2.5 海绵城市：') < 0 || pr.indexOf('第 2、3 款不要猜分') < 0) fail('prompt.hm');
+        if (pr.indexOf('绿色雨水基础设施类型') < 0 || pr.indexOf('透水铺装类型') < 0) fail('prompt.hm.headers');
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const ok70c3 = !!(r70c3 && !r70c3.__err && r70c3.fails.length === 0);
+    report('识别新条文：8.1.4 / 8.2.5 海绵城市（本地文字/纯表格汇总行/陷阱过滤、第 1/4 款判分、AI 标签与两表直填）', ok70c3, JSON.stringify(r70c3));
+  } catch (e) { report('8.1.4 / 8.2.5 识别回归', false, String(e && e.stack || e)); }
+
+  /* 70c4. 新增识别条文：9.2.1 供暖空调能耗（复用 7.2.8 计算书，只取供暖空调分项，按参评面积折算年 kWh，按 2024 版 20/30/40/50/60% 判分） */
+  try {
+    const r70c4 = await run(`(function(){
+      try {
+        var T = window.__gbTest, out = { fails: [] };
+        function ev(id){ var st = window.__gbSt(id); return (st && st.ev) || {}; }
+        function fail(m){ out.fails.push(m); }
+        function eq(a, b, label){ if (String(a) !== String(b)) fail(label + '=' + JSON.stringify(a) + ' want ' + JSON.stringify(b)); }
+        var besi = '工程地点： 深圳市南山区高新科技园南区\\n' +
+          '总建筑面积 173242.36 ㎡，本次参评范围为二期产业研发中心及地下室，二期产品研发中心建筑面积 86132.82 ㎡。\\n' +
+          '设计建筑\\t参照建筑\\t节能率\\n(kWh/㎡)\\t(kWh/㎡)\\t（%）\\n' +
+          '供暖需求(kWh/㎡) 0.00 0.00 0.00 0.00 0.00 0.00\\n供暖 0.00 －\\n供暖合计 0.00 0.00\\n' +
+          '供冷需求(kWh/㎡) 11.72 36.45 6.48 31.30 -1.32 84.63\\n供冷 1.32 －\\n供冷电耗 20.46%\\n供冷合计 18.46 23.22\\n' +
+          '风机盘管 3.91 5.25\\n风机合计 7.64 8.72\\n采暖空调电耗 25.84 31.93 19.07%\\n' +
+          '照明 10.64 12.13\\n建筑综合 35.16 44.06 20.20%\\n9.2.1 降低 40% 得 10 分';
+
+        /* 9.2.1 本地：BESI 明细“设计建筑 / 参照建筑”倒列，按 86132.82㎡ 折年 kWh；照明/需求/盘管/旧版 40% 结论均不取 */
+        T.docNew();
+        var r921 = window.__gbApplyClauseImport('9.2.1', besi, '7.2.8节能率计算书.pdf', {}, { quiet: true, replace: true });
+        var e = ev('9.2.1'), st = window.__gbSt('9.2.1') || {};
+        if (!r921 || !(r921.n >= 7)) fail('921.n=' + (r921 && r921.n));
+        eq(e.m0_0, '深圳', '921.city');
+        eq(e.m0_1, '夏热冬暖', '921.zone');
+        eq(e.t2_0_2_1, '0', '921.r0ref');
+        eq(e.t2_0_3_1, '0', '921.r0act');
+        eq(e.t2_1_2_1, '2000004.08', '921.r1ref');
+        eq(e.t2_1_3_1, '1590011.86', '921.r1act');
+        eq(e.t2_2_2_1, '751078.19', '921.r2ref');
+        eq(e.t2_2_3_1, '658054.74', '921.r2act');
+        eq(e.t2_3_2_1, '2750220.94', '921.r3ref');
+        eq(e.t2_3_3_1, '2225672.07', '921.r3act');
+        eq(e.t2_4_2_1, '/', '921.r4ref');
+        eq(e.t2_4_3_1, '19.07', '921.rate');
+        eq((st.s || [])[0], '0', '921.s0');
+        if (e.t2_3_3_1 === '35.16' || e.t2_3_2_1 === '44.06' || e.t2_3_3_1 === '44.06') fail('921.lighting=' + JSON.stringify(e));
+
+        /* 9.2.1 本地：直接 9.2.1 表（参照/实际列）与元信息；25% 得 10 分，旧版 7.2.8 档位不干扰 */
+        T.docNew();
+        var direct = '建筑所处城市：深圳；建筑热工气候分区：夏热冬暖；执行的建筑节能标准：GB 55015-2021。\\n' +
+          '用能类别\\t单位\\t参照建筑（限值）\\t实际建筑\\n供暖\\tkWh\\t0\\t0\\n供冷\\tkWh\\t2000000\\t1500000\\n风机\\tkWh\\t800000\\t600000\\n' +
+          '总能耗\\tkWh\\t2800000\\t2100000\\n能耗降低幅度\\t%\\t/\\t25.0';
+        window.__gbApplyClauseImport('9.2.1', direct, '9.2.1已填表.docx', {}, { quiet: true, replace: true });
+        var e2 = ev('9.2.1'), st2 = window.__gbSt('9.2.1') || {};
+        eq(e2.m0_2, 'GB 55015-2021', '921d.std');
+        eq(e2.t2_1_2_1, '2000000', '921d.r1ref');
+        eq(e2.t2_1_3_1, '1500000', '921d.r1act');
+        eq(e2.t2_3_2_1, '2800000', '921d.r3ref');
+        eq(e2.t2_4_3_1, '25', '921d.rate');
+        eq((st2.s || [])[0], '10', '921d.s0');
+
+        /* 9.2.1 判分档独立核对：20/30/40/50/60% → 10/15/20/25/30，19.9% → 0 */
+        var cases = [[19.9, 0], [20, 10], [30, 15], [40, 20], [50, 25], [60, 30]];
+        cases.forEach(function(c){
+          T.docNew();
+          var txt = '用能类别\\t单位\\t参照建筑（限值）\\t实际建筑\\n总能耗\\tkWh\\t100\\t' + (100 - c[0]) + '\\n能耗降低幅度\\t%\\t/\\t' + c[0];
+          window.__gbApplyClauseImport('9.2.1', txt, '阈值.docx', {}, { quiet: true, replace: true });
+          var s = (window.__gbSt('9.2.1') || {}).s || [];
+          eq(s[0], String(c[1]), '921.阈值' + c[0]);
+        });
+
+        /* 9.2.1 无参评面积：7.2.8 表仅有每平米值与 20% 降幅，不硬折 kWh，只填降幅并落 10 分；照明/单位面积总能耗不填 */
+        T.docNew();
+        var noArea = '工程地点：北京市海淀区\\n建筑分项能耗\\t单位\\t能耗约束值\\t实际能耗\\n' +
+          '供暖空调系统能耗\\tkWh/(m2˙a)\\t30\\t24\\n照明系统能耗\\tkWh/(m2˙a)\\t12\\t11\\n单位面积全年总能耗\\tkWh/(m2˙a)\\t42\\t35\\n能耗降低幅度\\t%\\t/\\t20.0';
+        var rNo = window.__gbApplyClauseImport('9.2.1', noArea, '7.2.8表.docx', {}, { quiet: true, replace: true });
+        var e3 = ev('9.2.1'), st3 = window.__gbSt('9.2.1') || {};
+        if (!rNo || !(rNo.n >= 1)) fail('921no.n=' + (rNo && rNo.n));
+        if (e3.t2_3_2_1 || e3.t2_3_3_1 || e3.t2_1_2_1) fail('921no.absolute=' + JSON.stringify(e3));
+        eq(e3.t2_4_3_1, '20', '921no.rate');
+        eq((st3.s || [])[0], '10', '921no.s0');
+        if (!rNo || !(rNo.miss || []).some(function(x){ return /参评建筑/.test(x); })) fail('921no.miss=' + JSON.stringify(rNo && rNo.miss));
+
+        /* 9.2.1 AI 直填：模型给源值 + 源单位 kWh/(㎡·a) + 参评面积，自动折算写入两列并判分 */
+        T.docNew();
+        var probeA = T.aiApplyProbe([{ clause: '9.2.1',
+          fields: { '建筑所处城市：': '深圳', '建筑热工气候分区：': '夏热冬暖' },
+          tables: [{ '源单位': 'kWh/(㎡·a)', '参评面积': 86132.82, rows: [
+            { '用能类别': '供暖', '参照建筑（限值）': 0, '实际建筑': 0 },
+            { '用能类别': '供冷', '参照建筑（限值）': 23.22, '实际建筑': 18.46 },
+            { '用能类别': '风机', '参照建筑（限值）': 8.72, '实际建筑': 7.64 },
+            { '用能类别': '总能耗', '参照建筑（限值）': 31.93, '实际建筑': 25.84 },
+            { '用能类别': '能耗降低幅度', '实际建筑': 19.07 }
+          ] }] }]);
+        var eA = ev('9.2.1'), stA = window.__gbSt('9.2.1') || {};
+        if (!probeA || probeA.err) fail('921ai.err=' + (probeA && probeA.err));
+        if (!probeA || !probeA.res || !(probeA.res.n >= 4)) fail('921ai.n=' + JSON.stringify(probeA && probeA.res && probeA.res.n));
+        eq(eA.t2_1_2_1, '2000004.08', '921ai.r1ref');
+        eq(eA.t2_1_3_1, '1590011.86', '921ai.r1act');
+        eq(eA.t2_2_2_1, '751078.19', '921ai.r2ref');
+        eq(eA.t2_2_3_1, '658054.74', '921ai.r2act');
+        eq(eA.t2_3_2_1, '2750220.94', '921ai.r3ref');
+        eq(eA.t2_3_3_1, '2225672.07', '921ai.r3act');
+        eq(eA.t2_4_2_1, '/', '921ai.r4ref');
+        eq(eA.t2_4_3_1, '19.07', '921ai.rate');
+        eq(eA.m0_0, '深圳', '921ai.city');
+        eq(eA.m0_1, '夏热冬暖', '921ai.zone');
+        eq((stA.s || [])[0], '0', '921ai.s0');
+
+        /* 9.2.1 AI 无面积：只给每平米值与 25% 降幅时，不写 kWh，只落降幅并判 10 分，提示缺参评面积 */
+        T.docNew();
+        var probeB = T.aiApplyProbe([{ clause: '9.2.1', tables: [{ '源单位': 'kWh/(㎡·a)', rows: [
+          { '用能类别': '总能耗', '参照建筑（限值）': 30, '实际建筑': 22.5 },
+          { '用能类别': '能耗降低幅度', '实际建筑': 25 }
+        ] }] }]);
+        var eB = ev('9.2.1'), stB = window.__gbSt('9.2.1') || {};
+        if (!probeB || probeB.err) fail('921aib.err=' + (probeB && probeB.err));
+        if (eB.t2_3_2_1 || eB.t2_3_3_1) fail('921aib.absolute=' + JSON.stringify(eB));
+        eq(eB.t2_4_3_1, '25', '921aib.rate');
+        eq((stB.s || [])[0], '10', '921aib.s0');
+        if (!probeB || !(probeB.res.miss || []).some(function(x){ return /参评面积/.test(x); })) fail('921aib.miss=' + JSON.stringify(probeB && probeB.res && probeB.res.miss));
+
+        /* 提示词：9.2.1 进 C 组、专项口径存在，Excel/计算书命中 7.2.8 和 9.2.1 两条表单 */
+        var pr = window.__gbAIPrompt('节能率计算书 建筑能耗 供暖空调系统能耗 采暖空调电耗', '7.2.8节能率计算书.pdf', 'gpt-4o', null, null, null);
+        if (pr.indexOf('C 报告标签直填（15 条）') < 0) fail('prompt.c15');
+        if (pr.indexOf('9.2.1 供暖空调能耗：') < 0 || pr.indexOf('"源单位"') < 0 || pr.indexOf('参评面积') < 0) fail('prompt.921');
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const ok70c4 = !!(r70c4 && !r70c4.__err && r70c4.fails.length === 0);
+    report('识别新条文：9.2.1 供暖空调能耗（BESI 倒列/7.2.8 表、参评面积折年 kWh、无面积只填降幅、2024 版五档判分、AI 表直填）', ok70c4, JSON.stringify(r70c4));
+  } catch (e) { report('9.2.1 识别回归', false, String(e && e.stack || e)); }
+
+  /* 70d. 证明材料汇总表：module 生成 docx 校验 + 菜单导出 payload + 无数据不弹保存框 */
+  try {
+    const me70 = require('../desktop/materials-export.js');
+    const JSZip70d = require('../desktop/lib/jszip.min.js');
+    const mData70 = {
+      projectName: '材料<汇总>&项目', generatedAt: '2026-12-19 10:00',
+      matCount: 1, attCount: 1,
+      rows: [{ id: '4.1.6', title: '防水<防潮>', materials: '• 建筑设计总说明\n技术要求：A&B', attachments: '• 路径：02/施工图；图号：JS-01' }]
+    };
+    const mxml70 = me70.buildMaterialsXml(mData70);
+    const mbuf70 = await me70.buildMaterialsDocx(mData70);
+    const mzip70 = await JSZip70d.loadAsync(mbuf70);
+    const mnames70 = Object.keys(mzip70.files);
+    const mdoc70 = await mzip70.file('word/document.xml').async('string');
+    const mmodOk = mnames70.indexOf('[Content_Types].xml') >= 0 && mnames70.indexOf('word/document.xml') >= 0 &&
+      /证明材料汇总表/.test(mdoc70) && /材料&lt;汇总&gt;&amp;项目/.test(mdoc70) &&
+      /材料<汇总>/.test(mxml70) === false && /4\.1\.6/.test(mdoc70) && /防水&lt;防潮&gt;/.test(mdoc70) &&
+      /建筑设计总说明/.test(mdoc70) && /A&amp;B/.test(mdoc70) && /JS-01/.test(mdoc70) &&
+      /共 1 条条文/.test(mdoc70) && /已勾选证明材料 1 项/.test(mdoc70) && /附件记录 1 条/.test(mdoc70) &&
+      /w:orient="landscape"/.test(mdoc70) && /<w:tbl>/.test(mdoc70);
+    const mxmlEmpty70 = me70.buildMaterialsXml({ projectName: '空项目', rows: [], matCount: 0, attCount: 0 });
+    const memptyOk70 = /尚未勾选证明材料/.test(mxmlEmpty70) && !/<w:tbl>/.test(mxmlEmpty70);
+
+    let mcap70 = null, mcapN70 = 0;
+    materialsExportMock = async payload => { mcap70 = payload; mcapN70++; return { ok: true, path: 'C:\\tmp\\' + payload.fileName, dir: 'C:\\tmp' }; };
+    const uiM70 = await run(`(async function(){
+      try {
+        var T = window.__gbTest; T.docNew(); T.rvSetProj({ name: '材料<汇总>&测试项目' });
+        var st = window.__gbSt('4.1.6');
+        st.mt = { 0: true, 1: false };
+        st.att = [['02 建筑设计/施工图', '建筑设计总说明', 'JS-A-01'], ['   ', '', '']];
+        var summary = T.materialsData();
+        document.querySelector('[data-export="materials"]').click();
+        await new Promise(function(r){ setTimeout(r, 220); });
+        var dm = document.getElementById('expDone');
+        var out = { summary: summary, doneOpen: !dm.hidden, doneSum: document.getElementById('expDoneSum').textContent,
+          doneBody: document.getElementById('expDoneBody').textContent, doneDir: document.getElementById('expDoneDir').textContent };
+        document.getElementById('expDoneClose').click();
+        T.docNew(); T.rvSetProj({ name: '空项目' });
+        T.exportMaterials();
+        await new Promise(function(r){ setTimeout(r, 80); });
+        out.toast2 = document.getElementById('toast').textContent;
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const mok70d = !!(mmodOk && memptyOk70 && uiM70 && !uiM70.__err &&
+      uiM70.summary && uiM70.summary.matCount === 1 && uiM70.summary.attCount === 1 &&
+      uiM70.summary.rows.length === 1 && uiM70.summary.rows[0].id === '4.1.6' &&
+      /建筑设计总说明/.test(uiM70.summary.rows[0].materials) && /技术要求/.test(uiM70.summary.rows[0].materials) &&
+      /路径：02 建筑设计\/施工图；文件名：建筑设计总说明；图号：JS-A-01/.test(uiM70.summary.rows[0].attachments) &&
+      mcapN70 === 1 && mcap70 && mcap70.fileName === '材料汇总&测试项目-证明材料汇总表.docx' &&
+      mcap70.data && mcap70.data.projectName === '材料<汇总>&测试项目' && mcap70.data.rows.length === 1 &&
+      mcap70.data.rows[0].attachments.indexOf('   ') < 0 &&
+      uiM70.doneOpen && /已导出 1 份/.test(uiM70.doneSum || '') &&
+      /材料汇总&测试项目-证明材料汇总表\.docx/.test(uiM70.doneBody || '') && uiM70.doneDir === '打开文件夹' &&
+      /没有已勾选的证明材料或附件记录/.test(uiM70.toast2 || ''));
+    report('证明材料汇总表：Word 生成转义/横向/统计 + 菜单按条文汇总已勾选材料和附件行 + 无数据不弹保存框',
+      mok70d, JSON.stringify({ mmodOk, memptyOk70, uiM70, mcap70, mcapN70 }));
+  } catch (e) { report('证明材料汇总表导出', false, String(e && e.stack || e)); }
+  finally { materialsExportMock = null; }
+
+  /* 70e. 清空表格/删除楼栋表：确认取消不生效；确认后 Toast 撤销恢复状态（含联动条文） */
+  try {
+    const ui70e = await run(`(async function(){
+      var T = window.__gbTest, out = {}, origConfirm = window.confirm;
+      try {
+        T.docNew();
+        location.hash = '#/c/7/7.1.6';
+        await new Promise(function(r){ setTimeout(r, 260); });
+        var btn = document.getElementById('evClear');
+        out.btn = !!btn;
+        if (!btn) return out;
+        var ans = false, msgs = [];
+        window.confirm = function(m){ msgs.push(String(m || '')); return ans; };
+        btn.click();
+        out.cancelSame = JSON.stringify(window.__gbSt('7.1.6').ev) === '{}';
+        out.cancelAct = !!document.querySelector('.toast-act');
+        var st0 = window.__gbSt('7.1.6');
+        st0.ev = { t2_0_1_1: '乘客电梯', t2_0_2_1: '3', n4: '垂直电梯 3 台' };
+        ans = true; btn.click();
+        out.cleared = JSON.stringify(window.__gbSt('7.1.6').ev);
+        var act = document.querySelector('.toast-act');
+        out.actText = act ? act.textContent : '';
+        if (act) act.click();
+        out.undo = JSON.stringify(window.__gbSt('7.1.6').ev);
+        out.toastUndo = document.getElementById('toast').textContent;
+        out.confirmMsgs = msgs;
+
+        T.docNew();
+        var s612 = window.__gbSt('6.1.2'), s621 = window.__gbSt('6.2.1');
+        s612.ev = { o2_0: '1', m3_0: '2' }; s621.ev = { t6_0_0_1: 'x' };
+        location.hash = '#/c/6/6.1.2';
+        await new Promise(function(r){ setTimeout(r, 260); });
+        window.confirm = function(){ return true; };
+        document.getElementById('evClear').click();
+        out.linkCleared = (JSON.stringify(window.__gbSt('6.1.2').ev) === '{}' && JSON.stringify(window.__gbSt('6.2.1').ev) === '{}');
+        var act2 = document.querySelector('.toast-act'); if (act2) act2.click();
+        out.linkUndo = { a: JSON.stringify(window.__gbSt('6.1.2').ev), b: JSON.stringify(window.__gbSt('6.2.1').ev) };
+
+        T.docNew();
+        var s728 = window.__gbSt('7.2.8');
+        s728.tb728 = ['main', 'g1'];
+        s728.ev = { g728_g1_name: '2栋', g728_g1_pct: '12' };
+        location.hash = '#/c/7/7.2.8';
+        await new Promise(function(r){ setTimeout(r, 260); });
+        var del = document.querySelector('.tb728-del');
+        out.del728 = !!del;
+        window.confirm = function(){ return ans; };
+        ans = false; if (del) del.click();
+        out.del728Cancel = JSON.stringify(window.__gbSt('7.2.8').tb728);
+        ans = true; if (del) del.click();
+        out.del728Gone = JSON.stringify(window.__gbSt('7.2.8').tb728) + '|' + ('g728_g1_name' in (window.__gbSt('7.2.8').ev || {}));
+        var act3 = document.querySelector('.toast-act'); if (act3) act3.click();
+        out.del728Undo = JSON.stringify(window.__gbSt('7.2.8').tb728) + '|' + ((window.__gbSt('7.2.8').ev || {}).g728_g1_name || '');
+
+        T.docNew();
+        var s724 = window.__gbSt('7.2.4');
+        s724.tb724 = ['main', 'g1'];
+        s724.ev = { g724_g1_name: '2栋', g724_g1_0_2_1: '0.45' };
+        location.hash = '#/c/7/7.2.4';
+        await new Promise(function(r){ setTimeout(r, 260); });
+        var del4 = document.querySelector('.tb724-del');
+        out.del724 = !!del4;
+        ans = true; if (del4) del4.click();
+        out.del724Gone = JSON.stringify(window.__gbSt('7.2.4').tb724) + '|' + ('g724_g1_name' in (window.__gbSt('7.2.4').ev || {}));
+        var act4 = document.querySelector('.toast-act'); if (act4) act4.click();
+        out.del724Undo = JSON.stringify(window.__gbSt('7.2.4').tb724) + '|' + ((window.__gbSt('7.2.4').ev || {}).g724_g1_name || '');
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+      finally { window.confirm = origConfirm; }
+    })()`);
+    const u = ui70e || {};
+    const ok70e = !!(ui70e && !ui70e.__err && u.btn && u.cancelSame && !u.cancelAct &&
+      u.cleared === '{}' && u.actText === '撤销' && u.undo === JSON.stringify({ t2_0_1_1: '乘客电梯', t2_0_2_1: '3', n4: '垂直电梯 3 台' }) &&
+      /已撤销/.test(u.toastUndo || '') && u.confirmMsgs && /确定清空/.test(u.confirmMsgs[0] || '') && /撤销/.test(u.confirmMsgs[0] || '') &&
+      u.linkCleared && u.linkUndo && u.linkUndo.a === JSON.stringify({ o2_0: '1', m3_0: '2' }) && u.linkUndo.b === JSON.stringify({ t6_0_0_1: 'x' }) &&
+      u.del728 && u.del728Cancel === '["main","g1"]' && u.del728Gone === '["main"]|false' && u.del728Undo === '["main","g1"]|2栋' &&
+      u.del724 && u.del724Gone === '["main"]|false' && u.del724Undo === '["main","g1"]|2栋');
+    report('清空表格/删楼栋表：确认取消不动数据 + 确认后 8 秒 Toast 撤销恢复表格/楼栋表/联动条文',
+      ok70e, JSON.stringify(ui70e));
+  } catch (e) { report('清空表格确认与单步撤销', false, String(e && e.stack || e)); }
+
   /* 71. 深圳专篇技术措施：7.2.14 公建装修部位、9.2.9 承保范围、除零与缺省值、withUnit 全角/中文单位 */
   try {
     const fix71 = await run(`(function(){
@@ -5834,14 +6565,14 @@ app.whenReady().then(async () => {
       /EXPORT_UTIL\.safeDocxName\(fileName, '体检清单\.docx'\)/.test(mainP2) &&
       !/path\.join\(app\.getPath\('documents'\),\s*fileName \|\|/.test(mainP2);
 
-    /* (6) 提示词四种填法：A7 + B1 + C11 + D6 = 25；AI_SPEC 不再和 AI_FORM_IDS 重叠；7.2.7 不重复；文档分组同步 */
+    /* (6) 提示词四种填法：A7 + B1 + C15 + D7 = 30；AI_SPEC 不再和 AI_FORM_IDS 重叠；7.2.7 不重复；文档分组同步 */
     const aiP2 = await run(`(function(){
       var p = window.__gbAIPrompt('示例文字', '示例.docx', 'gpt-4o', null, null, null);
       var specLines = p.split('\\n').filter(function(l){ return l.indexOf('：需识别 ') >= 0; }).map(function(l){ return l.split(' ')[0]; });
-      return { specLines: specLines, hasC: p.indexOf('C 报告标签直填（11 条）') >= 0, hasD: p.indexOf('D 原文摘录（6 条）') >= 0,
+      return { specLines: specLines, hasC: p.indexOf('C 报告标签直填（15 条）') >= 0, hasD: p.indexOf('D 原文摘录（7 条）') >= 0,
         dup11: p.indexOf('11) 7.2.7') >= 0, dupCount: (p.match(/7\\.2\\.7 采用节能型电气设备[^\\n]*：需识别/g) || []).length, len: p.length };
     })()`);
-    const wantD = ['5.2.1', '5.2.7', '5.2.11', '7.1.6', '7.2.7', '8.2.2'];
+    const wantD = ['5.2.1', '5.2.6', '5.2.7', '5.2.11', '7.1.6', '7.2.7', '8.2.2'];
     const gotD = (aiP2 && aiP2.specLines) || [];
     const promptOk = !!aiP2 && aiP2.hasC && aiP2.hasD && !aiP2.dup11 && aiP2.dupCount === 1 &&
       gotD.length === wantD.length && wantD.every(id => gotD.indexOf(id) >= 0);
@@ -5851,11 +6582,11 @@ app.whenReady().then(async () => {
     const mSpecP2 = appSrcP2.match(/var AI_SPEC = \{([\s\S]*?)\};/);
     const specIdsP2 = mSpecP2 ? (mSpecP2[1].match(/'(\d+\.\d+\.\d+)'\s*:/g) || []).map(s => s.replace(/[':\s]/g, '')) : [];
     const overlapP2 = formIdsP2.filter(id => specIdsP2.indexOf(id) >= 0);
-    const staticAiOk = formIdsP2.length === 11 && specIdsP2.length === 6 && overlapP2.length === 0;
+    const staticAiOk = formIdsP2.length === 15 && specIdsP2.length === 7 && overlapP2.length === 0;
     const mdP2 = fs.readFileSync(path.join(ROOT, '智能识别条文规格.md'), 'utf8');
     const cntMd = (lab) => (mdP2.match(new RegExp('\\| ' + lab + ' \\|', 'g')) || []).length;
     const docOk = cntMd('A 固定字段 → 直接落表') === 7 && cntMd('B 表头直填 → 直接落表') === 1 &&
-      cntMd('C 报告标签直填 → 直接落表') === 11 && cntMd('D 原文摘录 → 本地规则') === 6 &&
+      cntMd('C 报告标签直填 → 直接落表') === 15 && cntMd('D 原文摘录 → 本地规则') === 7 &&
       mdP2.indexOf('其余 18 条') < 0 && mdP2.indexOf('第 8 段') < 0;
 
     /* (7) audit-rules.js 支持 data.js 的 txc 数组：两张图都在 evidence 里不误报，缺第二张能报出完整路径 */
@@ -5898,7 +6629,7 @@ app.whenReady().then(async () => {
       !!(zOk && msOk && keyOk), JSON.stringify({ zCls, zPre, zAi, zImp, zTop, msP2, keyP2 }));
     report('P2 收尾：体检清单多行说明拆 <w:br/>，导出文件名净化保留设备名/尾部点空格/路径段且四处单文件导出统一走 safeDocxName',
       !!(brOk && nameOk && mainPathOk), JSON.stringify({ brOk, nameOk, mainPathOk, nameCases }));
-    report('P2 收尾：提示词四种填法 A7+B1+C11+D6 共 25 条，AI_SPEC 去死条目与 7.2.7 重复，文档分组同步；audit-rules 兼容 txc 数组',
+    report('P2 收尾：提示词四种填法 A7+B1+C15+D7 共 30 条，AI_SPEC 去死条目与 7.2.7 重复，文档分组同步；audit-rules 兼容 txc 数组',
       !!(promptOk && staticAiOk && docOk && txcOk), JSON.stringify({ aiP2, formIds: formIdsP2.length, specIds: specIdsP2.length, overlapP2, docOk, txcOk, txcDetail }));
   } catch (e) { report('P2 收尾回归', false, String(e && e.stack || e)); }
 
@@ -6029,6 +6760,121 @@ app.whenReady().then(async () => {
       workerOk68 && localeOk68 && workerRunOk68 && webpOk68,
       JSON.stringify({ workerOk68, localeOk68, workerRunOk68, webpN68, jpgN68, cropOk68, filled: wres68 && wres68.result && wres68.result.filled }));
   } catch (e) { report('性能/体积优化回归', false, String(e && e.stack || e)); }
+
+  /* 69. 导出占用友好交互：~$ 锁检测、重试/自动另存为（2）/取消、暂存一次生成、完成后打开文件夹/文档 */
+  try {
+    const lock69 = require('../desktop/export-lock.js');
+    const aw69 = require('../desktop/atomic-write.js');
+    const d69 = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-export69-'));
+    const target69 = path.join(d69, '测试报告.docx');
+    fs.writeFileSync(target69, 'old');
+    const cands69 = lock69.wordLockCandidates(target69);
+    const candOk69 = cands69.indexOf(path.join(d69, '~$测试报告.docx')) >= 0 &&
+      cands69.indexOf(path.join(d69, '~$报告.docx')) >= 0;
+    const cleanDetect69 = lock69.detectDocxLock(target69);
+    const lockFile69 = path.join(d69, '~$报告.docx');
+    fs.writeFileSync(lockFile69, 'word-lock');
+    const lockedDetect69 = lock69.detectDocxLock(target69);
+
+    let factory69 = 0, prompt69 = 0, promptInfo69 = null;
+    const resRename69 = await lock69.writeWithOccupancyPrompt(target69, function () {
+      factory69++; return Buffer.from('new-content');
+    }, {
+      prompt: async function (outPath, info) { prompt69++; promptInfo69 = info; return 'rename'; },
+      write: function (p, buf) { aw69.writeFileAtomicSync(p, buf); }
+    });
+    const target2_69 = path.join(d69, '测试报告（2）.docx');
+    const renameOk69 = resRename69.ok && resRename69.path === target2_69 && resRename69.renamed &&
+      factory69 === 1 && prompt69 === 1 && /锁文件/.test((promptInfo69 && promptInfo69.reason) || '') &&
+      fs.readFileSync(target69, 'utf8') === 'old' && fs.readFileSync(target2_69, 'utf8') === 'new-content';
+
+    try { fs.unlinkSync(lockFile69); } catch (e0) { }
+    let attempts69 = 0, factoryRetry69 = 0, promptRetry69 = 0;
+    const resRetry69 = await lock69.writeWithOccupancyPrompt(target69, function () {
+      factoryRetry69++; return Buffer.from('retry-ok');
+    }, {
+      prompt: async function () { promptRetry69++; return 'retry'; },
+      write: function (p, buf) {
+        attempts69++;
+        if (attempts69 === 1) { const er = new Error('locked'); er.code = 'EBUSY'; throw er; }
+        aw69.writeFileAtomicSync(p, buf);
+      }
+    });
+    const retryOk69 = resRetry69.ok && resRetry69.path === target69 && attempts69 === 2 &&
+      factoryRetry69 === 1 && promptRetry69 === 1 && fs.readFileSync(target69, 'utf8') === 'retry-ok';
+
+    fs.writeFileSync(lockFile69, 'word-lock-again');
+    let factoryCancel69 = 0, promptCancel69 = 0;
+    const resCancel69 = await lock69.writeWithOccupancyPrompt(target69, function () {
+      factoryCancel69++; return Buffer.from('should-not-write');
+    }, { prompt: async function () { promptCancel69++; return 'cancel'; } });
+    const cancelOk69 = resCancel69.ok === false && resCancel69.canceled === true &&
+      promptCancel69 === 1 && factoryCancel69 === 1 && fs.readFileSync(target69, 'utf8') === 'retry-ok';
+
+    const main69 = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
+    const pre69 = fs.readFileSync(path.join(ROOT, 'desktop', 'preload.js'), 'utf8');
+    const app69 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const html69 = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
+    const wireOk69 = /const EXPORT_LOCK = require\('\.\/export-lock\.js'\)/.test(main69) &&
+      /async function askOccupiedChoice/.test(main69) && /'重试', btnRename, '取消'/.test(main69) &&
+      /自动另存为（2）/.test(main69) && /async function exportStagedSingle/.test(main69) &&
+      /writeWithOccupancyPrompt/.test(main69) &&
+      /ipcMain\.handle\('export:open-file'/.test(main69) && /ipcMain\.handle\('export:open-dir'/.test(main69) &&
+      /shell\.openPath\(abs\)/.test(main69) && /exportOpenFile:/.test(pre69) && /exportOpenDir:/.test(pre69) &&
+      /id="expDone"/.test(html69) && /function showExportDone/.test(app69) &&
+      /data-exp-open/.test(app69) && /function openExportedDir/.test(app69) &&
+      !/runDocxWorker[^\n]*r\.filePath/.test(main69) && /runDocxWorker[^\n]*stage/.test(main69);
+    try { fs.rmSync(d69, { recursive: true, force: true }); } catch (e0) { }
+    report('导出占用友好交互：~$ 锁检测、重试/自动另存（2）/取消不重算、成功后弹窗可打开文件夹或文档',
+      candOk69 && cleanDetect69.locked === false && lockedDetect69.locked === true &&
+      renameOk69 && retryOk69 && cancelOk69 && wireOk69,
+      JSON.stringify({ candOk69, cleanDetect69, lockedDetect69, renameOk69, retryOk69, cancelOk69, wireOk69 }));
+  } catch (e) { report('导出占用友好交互回归', false, String(e && e.stack || e)); }
+
+  /* 70. PDF/OCR 批量单页容错：单页渲染超时隔离、总超时回收已渲染页、失败页明确标出 */
+  try {
+    const ex70 = require('../desktop/extract.js');
+    const d70 = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-pdf70-'));
+    const p1_70 = path.join(d70, 'page-001.png');
+    const p3_70 = path.join(d70, 'page-003.png');
+    fs.writeFileSync(p1_70, Buffer.from([137, 80, 78, 71]));
+    fs.writeFileSync(p3_70, Buffer.alloc(0));
+    const parsed70 = ex70._parsePdf2PngResult('__PAGES__5\n__READ__1\n__PFAIL__2 render timed out after 20s\n' + p1_70, d70, [1, 2, 3], true);
+    const parsed70b = ex70._parsePdf2PngResult('__PAGES__5\n__READ__1\n__PFAIL__2 bad page\n' + p1_70, d70, [1, 2, 3], false);
+    const scan70 = ex70._scanRenderedPngs(d70);
+    const miss70 = ex70._missingPdfPages([1, 2, 3], [p1_70]);
+    const parse70Ok = parsed70.timedOut === true && parsed70.pages === 5 && parsed70.files.length === 1 &&
+      /page-001\.png$/.test(parsed70.files[0]) && parsed70.failed.length === 2 &&
+      parsed70.failed.some(x => x.page === 2 && /timed out/.test(x.error)) &&
+      parsed70.failed.some(x => x.page === 3 && /渲染超时/.test(x.error)) &&
+      parsed70b.timedOut === false && parsed70b.failed.length === 1 && parsed70b.failed[0].page === 2 &&
+      scan70.length === 1 && /page-001\.png$/.test(scan70[0]) && miss70.join(',') === '2,3';
+
+    const psPath70 = path.join(ROOT, 'desktop', 'pdf2png.ps1');
+    const psSrc70 = fs.readFileSync(psPath70, 'utf8');
+    const psOk70 = /\$PageTimeoutSec\s*=\s*20/.test(psSrc70) && /\$pageTimeoutMs\s*=/.test(psSrc70) &&
+      /if \(-not \$netTask\.Wait\(\[int\]\$TimeoutMs\)\)/.test(psSrc70) &&
+      /PDF page render timed out after/.test(psSrc70) && /__PFAIL__/.test(psSrc70);
+    const { execFileSync } = require('child_process');
+    const psExe70 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    let psSyntax70 = '', psParseOk70 = false;
+    try {
+      const qp70 = psPath70.replace(/'/g, "''");
+      const cmd70 = "$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('" + qp70 +
+        "',[ref]$t,[ref]$e); if($e.Count -gt 0){ $e | ForEach-Object { $_.Message }; exit 1 } else { 'ok' }";
+      psSyntax70 = String(execFileSync(psExe70, ['-NoProfile', '-Command', cmd70], { encoding: 'utf8', timeout: 15000 })).trim();
+      psParseOk70 = psSyntax70 === 'ok';
+    } catch (eP70) { psSyntax70 = String((eP70 && (eP70.stdout || eP70.message)) || eP70); }
+    const extSrc70 = fs.readFileSync(path.join(ROOT, 'desktop', 'extract.js'), 'utf8');
+    const appSrc70 = fs.readFileSync(path.join(ROOT, 'app', 'app.js'), 'utf8');
+    const srcOk70 = /function parsePdf2PngResult/.test(extSrc70) && /scanRenderedPngs\(outDir\)/.test(extSrc70) &&
+      /PDF 渲染超时，未生成图片/.test(extSrc70) && /可改用视觉模型读图或人工核对原 PDF/.test(extSrc70) &&
+      /可改用视觉模型读图或人工核对原 PDF/.test(appSrc70);
+    try { fs.rmSync(d70, { recursive: true, force: true }); } catch (e0) { }
+    report('OCR/PDF 单页容错：渲染单页限时 20 秒不拖死整批，总超时回收已成功页并标出失败页，PS 脚本语法通过',
+      parse70Ok && psOk70 && psParseOk70 && srcOk70,
+      JSON.stringify({ parse70Ok, psOk70, psParseOk70, psSyntax70: psSyntax70.slice(0, 160), srcOk70 }));
+  } catch (e) { report('OCR/PDF 单页容错回归', false, String(e && e.stack || e)); }
 
   /* 生产入口（无 ?__test=1）不暴露任何 __gb* 调试/测试钩子 */
   try {

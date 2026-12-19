@@ -29,12 +29,13 @@
         <button class="btn ghost" id="btnCheck" title="全报告体检：检查漏填、控制项、得分一致性和识别数据（不修改报告）">体检</button>
         <button class="btn ghost" id="btnTemplate" title="配置识别模型与上传并切换三类报告的 Word 模板">识别与模板</button>
         <div class="export-wrap">
-          <button class="btn primary" id="btnReport" title="选择导出：自评估 / 绿建专篇 / 审查报告" aria-haspopup="menu" aria-expanded="false">导出报告 ▾</button>
+          <button class="btn primary" id="btnReport" title="选择导出：自评估 / 绿建专篇 / 审查报告 / 证明材料汇总表" aria-haspopup="menu" aria-expanded="false">导出报告 ▾</button>
           <div class="export-menu" id="exportMenu" role="menu" hidden>
             <button type="button" class="export-item" role="menuitem" data-export="self"><span>自评估</span><small>自评估报告（GB/T 50378 模板）</small></button>
             <button type="button" class="export-item" role="menuitem" data-export="shenzhen"><span>绿建专篇</span><small>深圳市绿色专篇（设计阶段）</small></button>
             <button type="button" class="export-item" role="menuitem" data-export="review"><span>审查报告</span><small>国家绿色建筑施工图审查报告</small></button>
             <button type="button" class="export-item export-all" role="menuitem" data-export="all"><span>全部一起导出（3 份）</span><small>选择一次文件夹，生成三份报告</small></button>
+            <button type="button" class="export-item" role="menuitem" data-export="materials"><span>证明材料汇总表</span><small>按条文汇总已勾选的证明材料和附件（Word）</small></button>
             <div class="export-tpl-note" id="exportTplNote" hidden></div>
           </div>
         </div>
@@ -255,6 +256,23 @@
       <span class="pre-tip" id="expTip"></span>
       <button class="btn ghost" id="expCancel" type="button">取消</button>
       <button class="btn primary" id="expOk" type="button">导出到当前文件夹</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导出完成：列出本次生成的文件，可打开文件夹或直接打开某份文档 -->
+<div class="pre exp" id="expDone" hidden>
+  <div class="pre-box exp-done-box">
+    <div class="pre-hd">
+      <b>导出完成</b>
+      <span class="pre-sum" id="expDoneSum"></span>
+      <button class="btn sm ghost" id="expDoneX" type="button">关闭</button>
+    </div>
+    <div class="pre-body exp-done-body" id="expDoneBody"></div>
+    <div class="pre-ft">
+      <span class="pre-tip" id="expDoneTip"></span>
+      <button class="btn ghost" id="expDoneClose" type="button">关闭</button>
+      <button class="btn primary" id="expDoneDir" type="button">打开文件夹</button>
     </div>
   </div>
 </div>

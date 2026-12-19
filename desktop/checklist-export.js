@@ -108,7 +108,7 @@ function buildDocumentXml(data) {
     '<w:body>' + body + '</w:body></w:document>';
 }
 
-async function buildChecklistDocx(data) {
+async function packDocx(documentXml) {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -120,8 +120,12 @@ async function buildChecklistDocx(data) {
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
     '</Relationships>');
-  zip.file('word/document.xml', buildDocumentXml(data));
+  zip.file('word/document.xml', documentXml);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
 
-module.exports = { buildChecklistDocx, buildDocumentXml };
+async function buildChecklistDocx(data) {
+  return packDocx(buildDocumentXml(data));
+}
+
+module.exports = { buildChecklistDocx, buildDocumentXml, xmlEsc, runXml, para, cell, borderXml, packDocx };

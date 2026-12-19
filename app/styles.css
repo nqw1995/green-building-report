@@ -324,10 +324,14 @@ textarea.big:focus{border-color:var(--brand-2);background:#fff;box-shadow:0 0 0 
 /* toast */
 .toast{
   position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);opacity:0;pointer-events:none;
+  display:flex;align-items:center;gap:10px;
   background:#16241d;color:#fff;padding:9px 18px;border-radius:99px;font-size:13px;
   transition:.25s;z-index:200;box-shadow:0 10px 30px rgba(0,0,0,.2);
 }
 .toast.show{opacity:1;transform:translate(-50%,0)}
+.toast-act{pointer-events:auto;cursor:pointer;border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.12);
+  color:#fff;border-radius:99px;padding:2px 11px;font:inherit;font-size:12px;line-height:18px}
+.toast-act:hover{background:rgba(255,255,255,.24)}
 
 .empty{padding:40px;text-align:center;color:var(--ink-3);font-size:13px}
 .hint{font-size:12px;color:var(--ink-3);margin-top:8px;line-height:1.7}
@@ -1767,6 +1771,20 @@ body{
 .exp-conflict input{accent-color:var(--brand);margin:0}
 .exp-dir{padding:7px 18px 0;font-size:12px;color:#65776e;word-break:break-all}
 @media (max-width:680px){.exp-main{grid-template-columns:1fr;max-height:50vh}.exp-right{border-left:0;border-top:1px solid #eef1f3}}
+
+/* 导出完成：文件列表 + 打开文件夹/直接打开文档 */
+.exp-done-box{width:min(640px,100%)}
+.exp-done-body{gap:10px}
+.exp-done-dir{font-size:12px;color:#65776e;line-height:1.6;word-break:break-all}
+.exp-done-list{display:flex;flex-direction:column;gap:7px}
+.exp-done-item{display:flex;align-items:center;gap:10px;border:1px solid #e6eee9;border-radius:10px;padding:9px 11px;background:#fbfdfc}
+.exp-done-ico{flex:none;font-size:10.5px;font-weight:700;color:#176341;background:#e6f5ec;border-radius:5px;padding:2px 6px;line-height:1.5}
+.exp-done-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.exp-done-info b{font-size:13px;color:#20332a;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.exp-done-info span{font-size:11.5px;color:#7b8a83;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.exp-done-item .btn{flex:none}
+.exp-done-note{font-size:12px;color:#7b8a83;line-height:1.65}
+.exp-done-warn{font-size:12px;color:#8a5a12;background:#fff6e7;border:1px solid #f0dfc2;border-radius:8px;padding:8px 10px;line-height:1.65}
 
 /* 使用说明 / 免责声明 / 自动备份恢复 */
 .help-box{width:min(820px,100%)}

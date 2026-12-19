@@ -68,7 +68,7 @@ window.GBRules = function (env) {
   }
 
   /* 已配置识别规则的条文（逐步扩展） */
-  var IMP_RULES = { '5.2.10': 1, '5.2.11': 1, '6.1.2': 1, '6.1.3': 1, '6.1.4': 1, '6.2.1': 1, '6.2.3': 1, '6.2.4': 1, '7.2.4': 1, '7.2.6': 1, '7.2.8': 1, '7.1.1': 1, '7.1.2': 1, '7.1.6': 1, '5.1.1': 1, '5.2.1': 1, '5.1.4': 1, '5.2.7': 1, '5.1.5': 1, '7.2.7': 1, '5.1.6': 1, '5.1.7': 1, '5.2.8': 1, '5.2.9': 1, '8.2.2': 1 };
+  var IMP_RULES = { '5.2.10': 1, '5.2.11': 1, '5.2.6': 1, '6.1.2': 1, '6.1.3': 1, '6.1.4': 1, '6.2.1': 1, '6.2.3': 1, '6.2.4': 1, '7.2.4': 1, '7.2.6': 1, '7.2.8': 1, '7.2.10': 1, '7.1.1': 1, '7.1.2': 1, '7.1.6': 1, '5.1.1': 1, '5.2.1': 1, '5.1.4': 1, '5.2.7': 1, '5.1.5': 1, '7.2.7': 1, '5.1.6': 1, '5.1.7': 1, '5.2.8': 1, '5.2.9': 1, '8.2.2': 1, '8.1.4': 1, '8.2.5': 1, '9.2.1': 1 };
   /* 识别按钮和「清空表格」按钮共用这一张表：以后新增识别条文只登记这里，
      清空按钮会自动跟着出现，不用再逐个补条件。 */
   function impClearIs(id) { return !!IMP_RULES[id]; }
@@ -2357,6 +2357,39 @@ window.GBRules = function (env) {
   /* 清空表格内容：5.1.1 与 5.2.1 是同一份数据的两张表，一起清空才不会再错位；
      5.1.4 / 5.2.6 / 5.2.7 是同一套声环境材料，也一起清 */
   function clearIATable(id, scope) {
+    if (id === '8.1.4') {
+      var c814 = cs('8.1.4'), n814 = 0;
+      if (c814) {
+        Object.keys(c814.ev || {}).forEach(function (k) {
+          if (/^(?:o1_[01]|m[567]_0|t9_)/.test(k)) { delete c814.ev[k]; n814++; }
+        });
+        if (c814.ins && (c814.ins[9] || []).length) { n814 += c814.ins[9].length; delete c814.ins[9]; }
+      }
+      save(); renderClause(id); refreshTopNav();
+      toast(n814 ? '已清空 8.1.4 的用地规模、调蓄绿地面积与绿色雨水基础设施表（可重新导入同一份文件）' : '本来就没有识别内容');
+      return;
+    }
+    if (id === '8.2.5') {
+      var c825 = cs('8.2.5'), n825 = 0;
+      if (c825) {
+        Object.keys(c825.ev || {}).forEach(function (k) {
+          if (/^(?:m(?:1|2|3|10|11|12)_0|t5_|t14_)/.test(k)) { delete c825.ev[k]; n825++; }
+        });
+        if (c825.ins) {
+          if ((c825.ins[5] || []).length) { n825 += c825.ins[5].length; delete c825.ins[5]; }
+          if ((c825.ins[14] || []).length) { n825 += c825.ins[14].length; delete c825.ins[14]; }
+        }
+        if (c825.s) {
+          [0, 3].forEach(function (i) {
+            if (c825.s[i] != null && String(c825.s[i]).trim() !== '') { c825.s[i] = ''; n825++; }
+          });
+        }
+        c825.q = ''; c825.ql = '';
+      }
+      save(); renderClause(id); refreshTopNav();
+      toast(n825 ? '已清空 8.2.5 的海绵指标、两张统计表与第 1 / 4 款得分（屋面 / 道路两款手填得分保留）' : '本来就没有识别内容');
+      return;
+    }
     if (id === '8.2.2') {
       var c822 = cs('8.2.2'), n822 = 0;
       if (c822) {
@@ -2391,6 +2424,27 @@ window.GBRules = function (env) {
       }
       save(); renderClause(id); refreshTopNav();
       toast(n726 ? '已清空 7.2.6 的风机 / 水泵表格与两款规定得分（可重新导入同一份文件）' : '表格本来就是空的');
+      return;
+    }
+    if (id === '7.2.10') {
+      var c7210 = cs('7.2.10'), n7210 = 0;
+      if (c7210) {
+        Object.keys(c7210.ev || {}).forEach(function (k) {
+          if (/^(?:t10_|o3_|o5_|o8_|o13_|n15$)/.test(k)) { delete c7210.ev[k]; n7210++; }
+        });
+        if (c7210.ins && (c7210.ins[10] || []).length) {
+          n7210 += c7210.ins[10].length;
+          delete c7210.ins[10];
+        }
+        if (c7210.s) {
+          n7210 += c7210.s.filter(function (v) { return v !== '' && v != null; }).length;
+          c7210.s = [];
+        }
+        if (c7210.q != null && String(c7210.q).trim() !== '') n7210++;
+        c7210.q = ''; c7210.ql = '';
+      }
+      save(); renderClause(id); refreshTopNav();
+      toast(n7210 ? '已清空 7.2.10 的卫生器具用水效率表与得分（可重新导入同一份文件）' : '表格本来就是空的');
       return;
     }
     if (id === '7.2.4') {
@@ -2552,6 +2606,26 @@ window.GBRules = function (env) {
       }
       save(); renderClause(id); refreshTopNav();
       toast(n728 ? '已清空 7.2.8 的建筑能耗表内容（已增加的表格保留）' : '表格本来就是空的');
+      return;
+    }
+    if (id === '9.2.1') {
+      var c921 = cs('9.2.1'), n921 = 0;
+      if (c921) {
+        Object.keys(c921.ev || {}).forEach(function (k) {
+          if (/^t2_/.test(k)) { delete c921.ev[k]; n921++; }
+        });
+        ['m0_0', 'm0_1', 'm0_2'].forEach(function (k) {
+          if (c921.ev && c921.ev[k] != null) { delete c921.ev[k]; n921++; }
+        });
+        if (c921.ins && (c921.ins[2] || []).length) { n921 += c921.ins[2].length; delete c921.ins[2]; }
+        /* 简要说明 n4 是人工文字，清表格时保留；只清识别写入的表、表头和得分 */
+        if (c921.s && c921.s[0] != null && String(c921.s[0]).trim() !== '') { c921.s[0] = ''; n921++; }
+        delete c921.ai921Score;
+        if (c921.q != null && String(c921.q).trim() !== '') { c921.q = ''; n921++; }
+        c921.ql = '';
+      }
+      save(); renderClause(id); refreshTopNav();
+      toast(n921 ? '已清空 9.2.1 的供暖空调能耗表与得分（简要说明保留）' : '表格本来就是空的');
       return;
     }
     /* 7.2.7 下半段（电力变压器 + 水泵 / 风机等设备表）单独清：
@@ -3158,8 +3232,8 @@ window.GBRules = function (env) {
   }
 
   /* 一次识别把三条一起填：隔声报告填 5.1.4 / 5.2.7，噪声报告填 5.2.6 */
-  function rulesSnd(txt, keep) {
-    var isNoise0 = /背景噪声|噪声计算分析|室内声环境分析/.test(txt);
+  function rulesSnd(txt, keep, forceNoise) {
+    var isNoise0 = !!forceNoise || /背景噪声|噪声计算分析|室内声环境分析/.test(txt);
     var cp = sndComps(txt), ns = isNoise0 ? sndNoise(txt) : { s1: null, s2: null }, side = sndSideOf(txt);
     var a = sndFill514(cp, keep), b = sndFill526(ns, keep), d = sndFill527(cp, side, keep);
     var done = a.done.concat(b.done, d.done), miss = [];
@@ -6838,6 +6912,737 @@ window.GBRules = function (env) {
     return 0;      /* 三列都满了 */
   }
 
+  /* ============ 7.2.10 卫生器具用水效率：卫生器具统计表 + 水效等级 ============ */
+  function m7210Grade(v) {
+    var t = String(v == null ? '' : v).replace(/\s+/g, '')
+      .replace(/一/g, '1').replace(/二/g, '2').replace(/三/g, '3')
+      .replace(/１/g, '1').replace(/２/g, '2').replace(/３/g, '3');
+    var m = t.match(/(?:水效等级|用水效率等级|水效级别|用水效率级别)?[：:为达到不低于≥≤>]*([123])级/);
+    if (!m) m = t.match(/^([123])(?:级)?$/);
+    return m ? +m[1] : null;
+  }
+  function m7210Num(v) {
+    var s = String(v == null ? '' : v).replace(/[,，\s]/g, '').replace(/[（(）)]/g, '');
+    if (!s || /级|水效|效率|等级/.test(s)) return null;
+    s = s.replace(/(?:套|个|只|组|件|具|台|处)$/, '');
+    var m = s.match(/^(\d+(?:\.\d+)?)/);
+    if (!m) return null;
+    var x = parseFloat(m[1]);
+    return isFinite(x) && x > 0 ? x : null;
+  }
+  function m7210Fmt(n) {
+    if (n == null) return '';
+    var x = Math.round(n * 100) / 100;
+    return String(x);
+  }
+  /* 模板第 5 块选项顺序：0 龙头 / 1 大便器 / 2 小便器 / 3 淋浴器 / 4 其他 */
+  function m7210Type(name) {
+    var s = String(name || '');
+    if (/水嘴|水龙头|龙头/.test(s)) return 0;
+    if (/小便器|小便斗/.test(s)) return 2;
+    if (/坐便器|蹲便器|大便器/.test(s)) return 1;
+    if (/淋浴花洒|淋浴器|花洒/.test(s)) return 3;
+    return 4;
+  }
+  /* 评分：全部达到 2 级 8 分；50% 以上数量达到 1 级且其他达到 2 级 12 分；全部 1 级 15 分。
+     存在 3 级或节水数量少于总数量时按未全部达到 2 级判 0；数据不齐不猜。 */
+  function m7210Score(rows) {
+    var total = 0, g1 = 0, bad = 0, lack = 0;
+    (rows || []).forEach(function (r) {
+      if (!r || !r.name) return;
+      var tq = r.total != null ? r.total : r.sav;
+      if (tq == null || !(tq > 0)) { lack++; return; }
+      total += tq;
+      var g = r.grade;
+      if (g !== 1 && g !== 2) {
+        if (g === 3) { bad += tq; return; }
+        lack++; return;
+      }
+      var cnt = r.sav != null ? r.sav : tq;
+      if (!(cnt > 0)) { lack++; return; }
+      if (cnt > tq) cnt = tq;
+      if (g === 1) g1 += cnt;
+      if (r.sav != null && cnt < tq - 1e-6) bad += (tq - cnt);
+    });
+    if (!total || lack) return { score: null, reason: '部分器具缺少数量或水效等级，未自动判分' };
+    if (bad > 0) return { score: 0, reason: '存在未达到 2 级水效的器具（或节水器具数量少于用水器具数量），不满足得分条件' };
+    if (g1 >= total - 1e-6) return { score: 15, reason: '全部卫生器具水效等级达到 1 级，得 15 分' };
+    if (g1 >= total * 0.5 - 1e-6) return { score: 12, reason: '50% 以上数量达到 1 级且其他达到 2 级，得 12 分' };
+    return { score: 8, reason: '全部卫生器具水效等级达到 2 级，得 8 分' };
+  }
+  /* ================= 8.1.4 / 8.2.5 海绵城市设计文件识别 ================= */
+  var HM_FAC = [
+    { n: '雨水花园', r: 0, re: /雨水花园/ },
+    { n: '下凹式绿地', r: 1, re: /下凹式?绿地|下沉式?绿地/ },
+    { n: '植被浅沟', r: 2, re: /植被浅沟|植草沟/ },
+    { n: '雨水截留设施', r: 3, re: /雨水截留设施|截留设施/ },
+    { n: '渗透设施', r: 4, re: /渗透设施/ },
+    { n: '雨水塘', r: 5, re: /雨水塘/ },
+    { n: '雨水湿地', r: 6, re: /雨水湿地/ },
+    { n: '景观水体', r: 7, re: /景观水体/ },
+    { n: '多功能调蓄设施', r: 8, re: /多功能调蓄设施/ },
+    { n: '其他', r: 9, re: /其他|其它/ }
+  ];
+  var HM_PAVE = [
+    { n: '植草砖', r: 0, re: /植草砖/ },
+    { n: '透水沥青', r: 1, re: /透水沥青/ },
+    { n: '透水混凝土', r: 2, re: /透水混凝土/ },
+    { n: '透水地砖', r: 3, re: /透水地砖|透水砖/ },
+    { n: '其他', r: 4, re: /其他|其它/ }
+  ];
+  function hmNum(v) {
+    if (v == null) return null;
+    var s = String(v).replace(/[,，\s]/g, '').replace(/[^\d.\-]/g, '');
+    var n = parseFloat(s);
+    return isFinite(n) ? n : null;
+  }
+  function hmRound(n, d) {
+    if (n == null || !isFinite(n)) return null;
+    var p = Math.pow(10, d == null ? 2 : d);
+    return Math.round(n * p) / p;
+  }
+  function hmFmt(n) {
+    return n == null || !isFinite(n) ? '' : String(hmRound(n, 2));
+  }
+  function hmNormArea(raw) {
+    return String(raw == null ? '' : raw).replace(/\r/g, '')
+      .replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 65248); })
+      .replace(/[％﹪]/g, '%')
+      .replace(/㎡|m²|m\s*2|平方米/gi, 'm2')
+      .replace(/hm2|公顷/gi, 'hm2')
+      .replace(/[\u00a0\u3000]/g, ' ');
+  }
+  /* 只排除“引导性指标 / 规划要求”这类目标值，不能把实测比例一起过滤 */
+  function hmTargetCtx(t, idx) {
+    var seg = t.slice(Math.max(0, idx - 90), idx);
+    var cut = Math.max(seg.lastIndexOf('。'), seg.lastIndexOf('；'), seg.lastIndexOf(';'), seg.lastIndexOf('\n'));
+    if (cut >= 0) seg = seg.slice(cut + 1);
+    if (/(?:引导性指标|指标要求|规划要求|规划条件|控制目标|控制指标|目标值|限值)/.test(seg)) return true;
+    return /(?:要求|不小于|不低于|不应小于|≥|大于等于)\s*(?:为|是|应|达到)?\s*$/.test(seg);
+  }
+  function hmScanOne(t, pats, opt) {
+    opt = opt || {};
+    for (var i = 0; i < pats.length; i++) {
+      var re = new RegExp(pats[i].source, 'g'), m;
+      while ((m = re.exec(t))) {
+        var pre = t.slice(Math.max(0, m.index - 40), m.index);
+        if (opt.skipTarget && hmTargetCtx(t, m.index)) continue;
+        if (opt.skipNeg && /[非不]$/.test(pre.slice(-1))) continue;
+        if (opt.skipRe && opt.skipRe.test(pre)) continue;
+        var v = hmNum(m[1]);
+        if (v == null) continue;
+        return { v: v, m: m, i: m.index, s: t.slice(Math.max(0, m.index - 18), Math.min(t.length, m.index + m[0].length + 18)) };
+      }
+    }
+    return null;
+  }
+  function hmMapFacName(s) {
+    s = String(s == null ? '' : s).replace(/\s+/g, '').replace(/^\d+[.、)）]?/, '').replace(/[:：]/g, '').replace(/面积$/, '');
+    if (!s || s.length > 14) return -1;
+    if (/^(?:其他|其它)$/.test(s)) return 9;
+    if (/^雨水花园/.test(s)) return 0;
+    if (/^(?:下凹式绿地|下凹绿地|下沉式绿地|下沉绿地)/.test(s)) return 1;
+    if (/^(?:植被浅沟|植草沟)/.test(s)) return 2;
+    if (/^(?:雨水截留设施|截留设施)/.test(s)) return 3;
+    if (/^渗透设施/.test(s)) return 4;
+    if (/^雨水塘/.test(s)) return 5;
+    if (/^雨水湿地/.test(s)) return 6;
+    if (/^景观水体/.test(s)) return 7;
+    if (/^多功能调蓄设施/.test(s)) return 8;
+    return -1;
+  }
+  function hmMapPaveName(s) {
+    s = String(s == null ? '' : s).replace(/\s+/g, '').replace(/^\d+[.、)）]?/, '').replace(/[:：]/g, '').replace(/面积$/, '');
+    if (!s || s.length > 14) return -1;
+    if (/^(?:其他|其它)$/.test(s)) return 4;
+    if (/^植草砖(?:铺装)?$/.test(s)) return 0;
+    if (/^透水沥青(?:铺装|路面)?$/.test(s)) return 1;
+    if (/^透水混凝土(?:铺装)?$/.test(s)) return 2;
+    if (/^(?:透水地砖|透水砖)(?:铺装)?$/.test(s)) return 3;
+    return -1;
+  }
+  function hmCellNum(cell) {
+    var s = String(cell == null ? '' : cell).trim();
+    var m = s.match(/^([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:m2|%|m|㎡|平方米|hm2)?$/i);
+    return m ? hmNum(m[1]) : null;
+  }
+  function hmCellNameNum(cell) {
+    var s = String(cell == null ? '' : cell).trim().replace(/^\d+[.、)）]?\s*/, '');
+    var m = s.match(/^(.+?)\s*(?:面积[:：]?\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:m2|%|m|㎡|平方米|hm2)?$/i);
+    if (!m) return null;
+    return { name: m[1].replace(/\s+/g, ''), v: hmNum(m[2]) };
+  }
+  /* 解析海绵城市设计说明：返回 10 类绿色雨水基础设施 / 透水铺装 / 比例 / 用地面积 */
+  function hmParseSponge(raw) {
+    var T = hmNormArea(raw), flat1 = T.replace(/\s+/g, '');
+    var fac = HM_FAC.map(function (a) { return { n: a.n, r: a.r, parts: [], total: null, fromTable: false }; });
+    var pave = HM_PAVE.map(function (a) { return { n: a.n, r: a.r, parts: [], total: null, fromTable: false }; });
+    var chunks = T.replace(/[ \t]+/g, '').split(/[。；;\n]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    var comboTotal = null;
+    /* 1) 句子里的“雨水花园面积为 652.10m2”逐区求和；带“、/和/及/与 + 面积之和”的是组合合计，不归到单个类型 */
+    chunks.forEach(function (ch) {
+      var re = /面积(?:之和|合计|总计|总面积)?(?:为|共|约|达|达到|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)m2/g, m;
+      while ((m = re.exec(ch))) {
+        var num = hmNum(m[1]);
+        if (num == null || num <= 0) continue;
+        var before = ch.slice(0, m.index);
+        if (/(?:占|汇水|服务|集水|去除率|污染物|径流)$/.test(before)) continue;
+        var best = -1, bi = -1, bl = 0;
+        HM_FAC.forEach(function (a) {
+          if (a.r === 9) return;
+          var rr = new RegExp(a.re.source, 'g'), mm;
+          while ((mm = rr.exec(before))) if (mm.index >= bi) { bi = mm.index; best = a.r; bl = mm[0].length; }
+        });
+        if (best < 0) continue;
+        var typeName = before.slice(bi, bi + bl);
+        if (/^[、和及与]/.test(typeName)) continue;
+        var prev = bi > 0 ? before.charAt(bi - 1) : '';
+        var between = before.slice(bi + bl);
+        if (/[、和及与]/.test(prev)) {
+          var segPrev = before.slice(0, bi - 1);
+          var afterArea = /(?:[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:m2|㎡|平方米|hm2|公顷))\s*$/i.test(segPrev) || /[0-9%]\s*$/.test(segPrev);
+          if (!afterArea) {
+            if (/总?面积(?:之和|合计|总计|总面积)?/.test(m[0]) && /之和|总面积|合计|总计/.test(m[0])) comboTotal = num;
+            continue;
+          }
+        }       /* “雨水花园及下沉绿地面积为…”是组合合计；前一项已写面积后的“、下沉式绿地面积…”是并列明细 */
+        if (/总|合计|总计|之和/.test(m[0]) || /总|合计|总计|之和/.test(between)) fac[best].total = num;
+        else fac[best].parts.push(num);
+      }
+    });
+    /* 2) 带正确表头的明细表；过滤掉“污染物去除率 / 汇水面积 / 调蓄容积”这类技术措施表 */
+    var lines = T.split('\n');
+    var rcLeft = 0, pcLeft = 0;
+    var tableTotal = null, tableGreen = null, tableRatio = null, tableHard = null, tablePRatio = null;
+    var BADTAB = /污染物|去除率|汇水面积|汇水区|调蓄容积|面源污染|径流污染/;
+    lines.forEach(function (ln) {
+      var cells = ln.split(/\t+|\s{2,}/).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+      if (!cells.length) return;
+      var cp = cells.join('').replace(/\s+/g, '');
+      if (/绿色雨水基础设施|绿色雨水设施/.test(cp) || (/设施类型/.test(cp) && /面积/.test(cp))) {
+        rcLeft = BADTAB.test(cp) ? 0 : 20;
+        pcLeft = 0;
+      }
+      if (/透水铺装类型|透水铺装面积统计/.test(cp)) {
+        pcLeft = BADTAB.test(cp) ? 0 : 20;
+        rcLeft = 0;
+      }
+      for (var i = 0; i < cells.length; i++) {
+        var cell = cells[i];
+        var cellName = String(cell || '').replace(/\s+/g, '').replace(/^\d+[.、)）]?\s*/, '');
+        if (rcLeft > 0) {
+          var ct = hmCellNameNum(cell), nm = -1, val = i + 1 < cells.length ? hmCellNum(cells[i + 1]) : null;
+          if (ct) { nm = hmMapFacName(ct.name); val = ct.v; }
+          else nm = hmMapFacName(cell);
+          if (nm >= 0 && (nm !== 9 || rcLeft > 0) && val != null) {
+            fac[nm].total = val; fac[nm].fromTable = true;
+          } else if (nm < 0 && val != null) {
+            if (/比例|占比/.test(cellName)) tableRatio = val;
+            else if (/^(?:合计|总计)$/.test(cellName)) tableTotal = val;
+            else if (/^场地绿地面积/.test(cellName)) tableGreen = val;
+          }
+        }
+        if (pcLeft > 0) {
+          var cpv = hmMapPaveName(cell), pval = i + 1 < cells.length ? hmCellNum(cells[i + 1]) : null;
+          if (cpv >= 0 && pval != null && (cpv !== 4 || pcLeft > 0)) {
+            pave[cpv].total = pval; pave[cpv].fromTable = true;
+          } else if (cpv < 0 && pval != null) {
+            if (/比例|占比/.test(cellName)) tablePRatio = pval;
+            else if (/硬质铺装(?:地面)?(?:总)?面积|硬质铺装地面/.test(cellName)) tableHard = pval;
+          }
+        }
+      }
+      if (rcLeft > 0) rcLeft--;
+      if (pcLeft > 0) pcLeft--;
+    });
+    /* 透水铺装明细：DWG 的表格行经常和上一段正文在同一行，按“类型 + 数字”的独立单元格认，不依赖紧邻表头 */
+    lines.forEach(function (ln) {
+      if (/元|单价|价格|规格|厚度|cm|mm/i.test(ln)) return;
+      var cells = ln.split(/\t+|\s{2,}/).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+      for (var i = 0; i < cells.length; i++) {
+        var cell = cells[i], ct = hmCellNameNum(cell), nm = -1, val = null;
+        if (ct) { nm = hmMapPaveName(ct.name); val = ct.v; }
+        else { nm = hmMapPaveName(cell); val = i + 1 < cells.length ? hmCellNum(cells[i + 1]) : null; }
+        if (nm < 0 || val == null) continue;
+        if (nm === 4 && pcLeft <= 0) continue;       /* “其他”必须来自表头正确的透水铺装表 */
+        if (pave[nm].total == null) { pave[nm].total = val; pave[nm].fromTable = true; }
+      }
+    });
+    /* 3) 句子里明确写出的“透水砖 2214.84㎡”明细 */
+    chunks.forEach(function (ch) {
+      var re = /(植草砖|透水沥青|透水混凝土|透水地砖|透水砖)(?:面积)?(?:为|共|约|合计|[:：])?\s*([0-9][0-9,]*(?:\.[0-9]+)?)m2/g, m;
+      while ((m = re.exec(ch))) {
+        var nm = hmMapPaveName(m[1]), v = hmNum(m[2]);
+        if (nm >= 0 && v != null && pave[nm].total == null) pave[nm].parts.push(v);
+      }
+    });
+    function valOf(st) {
+      if (st.total != null) return st.total;
+      if (!st.parts.length) return null;
+      return hmRound(st.parts.reduce(function (a, b) { return a + b; }, 0), 2);
+    }
+    var areas = {}, detailSum = 0, anyFac = false;
+    fac.forEach(function (st) { var v = valOf(st); areas[st.r] = v; if (v != null) { detailSum += v; anyFac = true; } });
+    detailSum = anyFac ? hmRound(detailSum, 2) : null;
+    /* 4) 标量：总面积 / 场地绿地面积 / 调蓄比例 / 透水铺装 / 硬质铺装 / 用地面积 */
+    var totS = hmScanOne(flat1, [
+      /有调蓄雨水功能的绿地和水体(?:的)?面积之和(?:为|共|约|合计|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)m2/,
+      /(?:绿地下沉面积|下沉绿地总面积|调蓄型绿地面积)(?:为|共|约|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)m2/
+    ], { skipNeg: true });
+    var total = totS ? totS.v : (comboTotal != null ? comboTotal : (tableTotal != null ? tableTotal : detailSum));
+    var gS = hmScanOne(flat1, [
+      /(?:场地绿地面积|地面绿化总面积|地面绿化面积|场地绿化面积|绿化总面积|绿地总面积)(?:为|共|约|合计|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)(万)?m2/,
+      /(?:地面及地下室顶板绿化|地下室顶板绿化|绿化屋顶外的绿化)[^，。；;]{0,30}?面积(?:为|共|约|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)(万)?m2/
+    ], { skipNeg: true });
+    var green = gS ? gS.v : (tableGreen != null ? tableGreen : null);
+    if (gS && gS.m && gS.m[2] === '万') green = hmRound(green * 10000, 2);
+    var rS = hmScanOne(flat1, [
+      /(?:有调蓄雨水功能的绿地和水体(?:面积之和)?(?:占绿地(?:总)?面积)?(?:的)?比例|下沉绿地比例|绿地下沉比例|调蓄绿地比例|年径流总量控制率与调蓄绿地比例)(?:为|约|达到|达|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)%/
+    ], { skipTarget: true });
+    var ratio = rS ? rS.v : (tableRatio != null ? tableRatio : null);
+    var ratioCalc = (total != null && green != null && green > 0) ? hmRound(total / green * 100, 2) : null;
+    if (ratio == null) ratio = ratioCalc;
+    if (green == null && total != null && ratio != null && ratio > 0) green = hmRound(total / (ratio / 100), 2);
+    /* 透水铺装 */
+    var pAreas = {}, pDetailSum = 0, anyP = false;
+    pave.forEach(function (st) { var v = valOf(st); pAreas[st.r] = v; if (v != null) { pDetailSum += v; anyP = true; } });
+    pDetailSum = anyP ? hmRound(pDetailSum, 2) : null;
+    var ptS = hmScanOne(flat1, [
+      /(?:透水铺装(?:面积)?之和|透水铺装面积|透水地面面积)(?:为|共|约|合计|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)m2/
+    ], { skipNeg: true });
+    var pTotal = ptS ? ptS.v : pDetailSum;
+    var hS = hmScanOne(flat1, [
+      /(?:广场、?人行道铺装面积|硬质铺装地面(?:总)?面积|硬质铺装(?:总)?面积|铺装总面积)(?:为|共|约|合计|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)m2/
+    ], { skipNeg: true });
+    var hard = hS ? hS.v : (tableHard != null ? tableHard : null);
+    if (hard == null) {
+      var hS2 = hmScanOne(flat1, [/(?:硬质铺装地面|硬质铺装|铺装地面)(?:面积)?(?:为|共|约|合计|[:：])([0-9][0-9,]*(?:\.[0-9]+)?)m2/], { skipNeg: true });
+      if (hS2) hard = hS2.v;
+    }
+    var prS = hmScanOne(flat1, [
+      /(?:硬质铺装地面中透水铺装(?:面积)?(?:的)?比例|透水铺装比例)(?:为|约|达到|达|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)%/
+    ], { skipTarget: true });
+    var pRatio = prS ? prS.v : (tablePRatio != null ? tablePRatio : null);
+    var pRatioCalc = (pTotal != null && hard != null && hard > 0) ? hmRound(pTotal / hard * 100, 2) : null;
+    if (pRatio == null) pRatio = pRatioCalc;
+    if (hard == null && pTotal != null && pRatio != null && pRatio > 0) hard = hmRound(pTotal / (pRatio / 100), 2);
+    /* 用地面积：只用于判断是否 > 10hm²（1hm²=10000m²） */
+    var land = null;
+    var lS = hmScanOne(flat1, [
+      /(?:开发建设用地面积|建设用地面积|规划用地面积|项目总用地面积|总用地面积|项目用地面积|用地面积|项目总用地|总用地)(?:为|共|计|约|是|[:：])?([0-9][0-9,]*(?:\.[0-9]+)?)(万)?(hm2|m2)/
+    ], { skipNeg: true });
+    if (lS && lS.m) {
+      var ln0 = hmNum(lS.m[1]);
+      if (ln0 != null) {
+        if (lS.m[2] === '万') ln0 *= 10000;
+        if (lS.m[3] === 'hm2') ln0 *= 10000;
+        land = hmRound(ln0, 2);
+      }
+    }
+    return {
+      areas: areas, total: total, detailSum: detailSum, green: green, ratio: ratio, ratioCalc: ratioCalc,
+      pAreas: pAreas, pTotal: pTotal, pDetailSum: pDetailSum, hard: hard, pRatio: pRatio, pRatioCalc: pRatioCalc,
+      land: land, quotes: { total: totS && totS.s, green: gS && gS.s, ratio: rS && rS.s, pTotal: ptS && ptS.s, hard: hS && hS.s, pRatio: prS && prS.s, land: lS && lS.s }
+    };
+  }
+  function hmScore825(r1, r4) {
+    var o = { s1: null, s4: null };
+    var a = parseFloat(r1);
+    if (isFinite(a) && a >= 0) o.s1 = (a >= 60 ? 5 : (a >= 40 ? 3 : 0));
+    var b = parseFloat(r4);
+    if (isFinite(b) && b >= 0) o.s4 = (b >= 50 ? 3 : 0);
+    return o;
+  }
+  function hmWriteTable(set, bi, prefix, rowVals, names, done, recEvi, src) {
+    var hit = 0;
+    Object.keys(rowVals).forEach(function (r) {
+      var v = rowVals[r];
+      if (v == null) return;
+      var k = 't' + bi + '_' + r + '_2_1';
+      set[k] = hmFmt(v);
+      done.push((names[r] || ('第' + r + '行')) + ' ' + hmFmt(v) + '㎡');
+      hit++;
+      if (typeof recEvi === 'function') recEvi(k, { s: src ? 'doc' : 'calc', by: src || '海绵城市设计文件识别' });
+    });
+    return hit;
+  }
+  function rules814(text, set, keep) {
+    var r = hmParseSponge(text), done = [], miss = [], hit = 0;
+    function put(k, label, v, q) {
+      if (v == null || v === '') return;
+      set[k] = hmFmt(v);
+      done.push(label + ' ' + hmFmt(v));
+      hit++;
+      if (typeof recEvi === 'function') recEvi(k, { s: 'doc', q: q || '', by: '海绵城市条文识别：' + label });
+    }
+    if (r.land != null) {
+      var big = r.land > 100000;
+      if (big) { set.o1_0 = '√'; set.o1_1 = null; } else { set.o1_1 = '√'; set.o1_0 = null; }
+      done.push('场地用地面积 ' + hmFmt(r.land) + '㎡' + (big ? '＞10hm²，勾是' : '≤10hm²，勾否'));
+      hit++;
+      if (typeof recEvi === 'function') recEvi(big ? 'o1_0' : 'o1_1', { s: 'doc', by: '用地面积 ' + hmFmt(r.land) + '㎡ ' + (big ? '＞' : '≤') + ' 10hm²' });
+    }
+    hit += hmWriteTable(set, 9, 't9', r.areas, HM_FAC.reduce(function (o, x) { o[x.r] = x.n; return o; }, {}), done, recEvi, '绿色雨水基础设施统计表');
+    if (r.total != null) put('m5_0', '有调蓄雨水功能的绿地和水体面积之和', r.total, r.quotes && r.quotes.total);
+    if (r.green != null) put('m6_0', '场地绿地面积', r.green, r.quotes && r.quotes.green);
+    if (r.ratio != null) put('m7_0', '有调蓄雨水功能的绿地和水体面积之和占绿地面积比例', r.ratio, r.quotes && r.quotes.ratio);
+    if (r.total != null) { set.t9_10_2_1 = hmFmt(r.total); done.push('绿色雨水基础设施表合计 ' + hmFmt(r.total) + '㎡'); hit++; recEvi('t9_10_2_1', { s: 'calc', by: '各设施面积求和' }); }
+    if (r.green != null) { set.t9_11_2_1 = hmFmt(r.green); done.push('绿色雨水基础设施表场地绿地面积 ' + hmFmt(r.green) + '㎡'); hit++; recEvi('t9_11_2_1', { s: 'doc', by: '场地绿地面积' }); }
+    if (r.ratio != null) { set.t9_12_2_1 = hmFmt(r.ratio); done.push('绿色雨水基础设施表占比 ' + hmFmt(r.ratio) + '%'); hit++; recEvi('t9_12_2_1', { s: 'doc', by: '调蓄面积之和 ÷ 场地绿地面积' }); }
+    if (!done.length) miss.push('未找到明确的雨水设施面积、场地绿地面积或占比');
+    return { done: done, miss: miss, hit: hit, r: r };
+  }
+  function rules825(text, set, keep) {
+    var r = hmParseSponge(text), done = [], miss = [], hit = 0;
+    function put(k, label, v, q) {
+      if (v == null || v === '') return;
+      set[k] = hmFmt(v);
+      done.push(label + ' ' + hmFmt(v));
+      hit++;
+      if (typeof recEvi === 'function') recEvi(k, { s: 'doc', q: q || '', by: '海绵城市条文识别：' + label });
+    }
+    hit += hmWriteTable(set, 5, 't5', r.areas, HM_FAC.reduce(function (o, x) { o[x.r] = x.n; return o; }, {}), done, recEvi, '绿色雨水基础设施统计表');
+    hit += hmWriteTable(set, 14, 't14', r.pAreas, HM_PAVE.reduce(function (o, x) { o[x.r] = x.n; return o; }, {}), done, recEvi, '透水铺装统计表');
+    if (r.total != null) put('m1_0', '有调蓄雨水功能的绿地和水体面积之和', r.total, r.quotes && r.quotes.total);
+    if (r.green != null) put('m2_0', '场地绿地面积', r.green, r.quotes && r.quotes.green);
+    if (r.ratio != null) put('m3_0', '有调蓄雨水功能的绿地和水体面积之和占绿地面积比例', r.ratio, r.quotes && r.quotes.ratio);
+    if (r.pTotal != null) put('m10_0', '透水铺装面积之和', r.pTotal, r.quotes && r.quotes.pTotal);
+    if (r.hard != null) put('m11_0', '硬质铺装地面面积', r.hard, r.quotes && r.quotes.hard);
+    if (r.pRatio != null) put('m12_0', '硬质铺装地面中透水铺装面积的比例', r.pRatio, r.quotes && r.quotes.pRatio);
+    if (r.total != null) { set.t5_10_2_1 = hmFmt(r.total); done.push('绿色雨水基础设施表合计 ' + hmFmt(r.total) + '㎡'); hit++; recEvi('t5_10_2_1', { s: 'calc', by: '各设施面积求和' }); }
+    if (r.green != null) { set.t5_11_2_1 = hmFmt(r.green); done.push('绿色雨水基础设施表场地绿地面积 ' + hmFmt(r.green) + '㎡'); hit++; recEvi('t5_11_2_1', { s: 'doc', by: '场地绿地面积' }); }
+    if (r.ratio != null) { set.t5_12_2_1 = hmFmt(r.ratio); done.push('绿色雨水基础设施表占比 ' + hmFmt(r.ratio) + '%'); hit++; recEvi('t5_12_2_1', { s: 'doc', by: '调蓄面积之和 ÷ 场地绿地面积' }); }
+    if (r.hard != null) { set.t14_7_2_1 = hmFmt(r.hard); done.push('透水铺装表硬质铺装总面积 ' + hmFmt(r.hard) + '㎡'); hit++; recEvi('t14_7_2_1', { s: 'doc', by: '硬质铺装地面面积' }); }
+    if (r.pRatio != null) { set.t14_8_2_1 = hmFmt(r.pRatio); done.push('透水铺装表比例 ' + hmFmt(r.pRatio) + '%'); hit++; recEvi('t14_8_2_1', { s: 'doc', by: '透水铺装面积之和 ÷ 硬质铺装地面面积' }); }
+    var sc = hmScore825(r.ratio, r.pRatio);
+    if (!done.length) miss.push('未找到明确的雨水设施面积、透水铺装面积或比例');
+    miss.push('屋面 80% / 道路 80% 两款无分开的明确数据，需人工判断，不自动给分');
+    return { done: done, miss: miss, hit: hit, scores: sc, r: r, warn: '' };
+  }
+  function rules7210(text, set, keep) {
+    var c = BY['7.2.10'], st = cs('7.2.10');
+    var done = [], miss = [], skipped = [], rows = [];
+    var raw = String(text == null ? '' : text).replace(/\r/g, '').replace(/[\u00a0\u3000]/g, ' ');
+    var flat = normDocText(text || '').replace(/[\s\u00a0\u3000]+/g, '').replace(/[_＿]+/g, '');
+    var lines = raw.split(/\n+/);
+    var usedLine = {};
+    function trimCell(x) { return String(x == null ? '' : x).replace(/\s+/g, ' ').trim(); }
+    function isSpecFix(s) {
+      return /(?:水龙头|水嘴|龙头|浴缸|坐便器|蹲便器|大便器|小便器|小便斗|冲洗阀|淋浴花洒|淋浴器|花洒|洗脸盆|洗手盆|洗涤盆|拖布池|拖把池|净身器|净身盆|地漏|饮水器|开水器)/.test(String(s || ''));
+    }
+    function junkName(n) {
+      var s = String(n || '').replace(/\s+/g, '');
+      return !s || /^(?:序号|用水器具名称|卫生器具名称|器具名称|名称|合计|总计|小计|备注|说明|其他)$/.test(s) ||
+        /^(?:表|注|说明|序号|工程名称|项目名称)/.test(s);
+    }
+    /* 表头识别：先按单元格语义定位，多列粘连成一格时按模板列序兜底 */
+    function headerMap(line) {
+      var compact = line.replace(/\s+/g, '');
+      if (!/(?:水效等级|用水效率等级|水效级别|用水效率级别)/.test(compact)) return null;
+      if (!/(?:器具|名称|水嘴|龙头|便器|淋浴|数量)/.test(compact)) return null;
+      if (compact.length > 180 && /[。；;]/.test(compact)) return null;
+      var cells = t726Cells(line);
+      var map = { seq: -1, name: -1, total: -1, param: -1, sav: -1, grade: -1 };
+      if (cells.length >= 2) {
+        cells.forEach(function (cell, ci) {
+          var s = String(cell || '').replace(/\s/g, '');
+          if (!s) return;
+          if (map.grade < 0 && /水效等级|用水效率等级|水效级别|用水效率级别/.test(s)) { map.grade = ci; return; }
+          if (map.sav < 0 && /节水器具.{0,4}数量|节水.{0,3}数量/.test(s)) { map.sav = ci; return; }
+          if (map.total < 0 && /(?:用水器具|卫生器具|器具|用水).{0,4}数量|数量|台数/.test(s)) { map.total = ci; return; }
+          if (map.param < 0 && /参数|特点|规格|型号|性能|说明|备注/.test(s)) { map.param = ci; return; }
+          if (map.name < 0 && /(?:器具|设备|卫生器具|用水器具).{0,2}名称|名称/.test(s)) { map.name = ci; return; }
+          if (map.seq < 0 && /序号|编号|No\.?/i.test(s)) { map.seq = ci; return; }
+        });
+      }
+      if (map.grade < 0) {
+        if (cells.length >= 2) return null;
+        map.name = 0; map.total = 1; map.param = 2; map.sav = 3; map.grade = 4;
+      }
+      if (map.name < 0) map.name = (map.seq === 0 ? 1 : 0);
+      if (map.seq === 0 && map.name === 0) map.name = 1;
+      if (map.total < 0 && map.sav < 0) {
+        var off = (map.seq === 0 && map.name === 1) ? 1 : 0;
+        map.total = off + 1; map.param = off + 2; map.sav = off + 3;
+      }
+      return map;
+    }
+    /* 1）有表头的卫生器具统计表（Tab / 多空格 / PDF 单空格行） */
+    for (var li = 0; li < lines.length; li++) {
+      var ln = trimCell(lines[li]);
+      if (!ln) continue;
+      var map = headerMap(ln);
+      if (!map) continue;
+      usedLine[li] = 1;
+      for (var ri = li + 1; ri < lines.length && ri <= li + 100; ri++) {
+        var rl = trimCell(lines[ri]);
+        if (!rl) { if (ri > li + 1) break; else continue; }
+        var rc = rl.replace(/\s+/g, '');
+        if (headerMap(rl)) break;
+        if (/^(?:合计|总计|小计)/.test(rc)) break;
+        if (/^(?:注|说明|备注|工程名称|项目名称|序号)/.test(rc) && !/(?:水效等级|[123一二三]级)/.test(rc)) continue;
+        if (rl.length > 200 && /[。；;]/.test(rl)) break;
+        var cells = t726Cells(rl);
+        var name = '', totalRaw = '', param = '', savRaw = '', gradeRaw = '';
+        if (cells.length >= 2) {
+          var cellAt = function (i) { return (i >= 0 && i < cells.length) ? trimCell(cells[i]) : ''; };
+          name = cellAt(map.name);
+          if (!name && map.seq >= 0) name = cellAt(map.seq + 1);
+          if (!name) {
+            for (var cx = 0; cx < cells.length; cx++) {
+              if (cells[cx] && !/^\d+(?:\.\d+)?$/.test(trimCell(cells[cx])) && !/水效|等级/.test(cells[cx])) { name = trimCell(cells[cx]); break; }
+            }
+          }
+          gradeRaw = cellAt(map.grade);
+          if (m7210Grade(gradeRaw) == null) {
+            for (var gx = 0; gx < cells.length; gx++) {
+              if (m7210Grade(cells[gx]) != null) { gradeRaw = trimCell(cells[gx]); break; }
+            }
+          }
+          if (map.total >= 0) totalRaw = cellAt(map.total);
+          if (map.sav >= 0 && map.sav !== map.grade) savRaw = cellAt(map.sav);
+          if (map.param >= 0) param = cellAt(map.param);
+          if (param && (param === name || param === gradeRaw || (m7210Grade(param) != null && m7210Num(param) == null))) param = '';
+          if (m7210Num(totalRaw) == null && m7210Num(savRaw) == null) {
+            var nums = [];
+            for (var nx = 0; nx < cells.length; nx++) {
+              var cv = trimCell(cells[nx]);
+              if (!cv || cv === name || cv === gradeRaw) continue;
+              if (m7210Grade(cv) != null && m7210Num(cv) == null) continue;
+              if (m7210Num(cv) != null && /^[\d,，.]+(?:\s*(?:套|个|只|组|件|具|台|处))?$/.test(cv)) nums.push(m7210Num(cv));
+            }
+            if (nums.length) totalRaw = String(nums[0]);
+            if (nums.length > 1 && map.sav >= 0) savRaw = String(nums[1]);
+          }
+        }
+        if (!name) {
+          var mName = rl.match(/^\s*(?:\d+[.、]?\s*)?([^\t\d]{2,30})/);
+          if (mName) name = trimCell(mName[1]).replace(/[，,；;]$/, '');
+        }
+        var grade = m7210Grade(gradeRaw || rl);
+        var total = m7210Num(totalRaw);
+        var sav = m7210Num(savRaw);
+        if (total == null && sav == null) {
+          var qm = rl.match(/(\d+(?:\.\d+)?)\s*(?:套|个|只|组|件|具|台|处)/g);
+          if (qm) {
+            total = m7210Num(qm[0]);
+            if (qm.length > 1) sav = m7210Num(qm[1]);
+          } else {
+            var noGrade = rl.replace(/(?:水效等级|用水效率等级)?\s*[123一二三]\s*级/g, '');
+            noGrade = noGrade.replace(/^\s*\d+\s+/, '');
+            var nm = noGrade.match(/(\d+(?:\.\d+)?)/);
+            if (nm) total = m7210Num(nm[1]);
+          }
+        }
+        if (junkName(name)) continue;
+        if (!isSpecFix(name) && grade == null && total == null) continue;
+        if (!isSpecFix(name) && /^(?:主要|采用|本项目|本工程|设计|注|说明|对土建|土建|装修)/.test(name)) continue;
+        if (grade == null && total == null && sav == null) continue;
+        if (param && (m7210Num(param) != null || m7210Grade(param) != null || param === name)) param = '';
+        if (sav != null && total != null && sav > total) sav = total;
+        rows.push({ name: name.slice(0, 40), total: total, sav: sav, grade: grade, param: param.slice(0, 60), line: rl });
+        usedLine[ri] = 1;
+      }
+    }
+    /* 2）散文式句子：仅接受「器具名 + 明确水效等级 + 数量」，且一段同时列多个器具并写「分别」时跳过 */
+    var FIXPROSE = /((?:感应式?|延时自闭式?|自闭式?|脚踏式?|红外感应式?|节水型?|智能式?|连体|分体|挂墙式|坐式|蹲式)?(?:水龙头|水嘴|龙头|坐便器|蹲便器|大便器|小便器|小便斗|冲洗阀|淋浴花洒|淋浴器|花洒|浴缸|洗脸盆|洗手盆|洗涤盆|拖布池|拖把池|净身器|净身盆))/g;
+    for (var pli = 0; pli < lines.length; pli++) {
+      if (usedLine[pli]) continue;
+      var pl = trimCell(lines[pli]);
+      if (!pl || pl.length > 320 || pl.indexOf('\t') >= 0) continue;
+      var segs = pl.split(/[。；;]/);
+      segs.forEach(function (seg) {
+        FIXPROSE.lastIndex = 0;
+        var ms = [], mm;
+        while ((mm = FIXPROSE.exec(seg))) ms.push({ name: mm[1], i: mm.index, end: FIXPROSE.lastIndex });
+        if (!ms.length) return;
+        if (ms.length > 1 && /分别|依次|各\s*\d/.test(seg)) return;
+        for (var k = 0; k < ms.length; k++) {
+          var piece = seg.slice(ms[k].end, k + 1 < ms.length ? ms[k + 1].i : seg.length);
+          var gr = m7210Grade(piece);
+          if (gr == null) gr = m7210Grade(seg.slice(ms[k].end, Math.min(seg.length, ms[k].end + 60)));
+          if (gr == null) continue;
+          var qm = piece.match(/(\d+(?:\.\d+)?)\s*(?:套|个|只|组|件|具|台|处)/) ||
+            piece.match(/(?:数量|共|计|配置)\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+          if (!qm) continue;
+          var qty = parseFloat(qm[1]);
+          if (!(qty > 0)) continue;
+          var nm = trimCell(ms[k].name).replace(/^.*[，,、；;]/, '').slice(0, 40);
+          rows.push({ name: nm, total: qty, sav: null, grade: gr, param: '', line: pl });
+        }
+      });
+    }
+    var seen = {};
+    rows = rows.filter(function (r) {
+      var sig = [String(r.name).replace(/\s+/g, ''), r.total == null ? '' : r.total, r.sav == null ? '' : r.sav,
+        r.grade == null ? '' : r.grade, String(r.param || '').replace(/\s+/g, '')].join('|');
+      if (seen[sig]) return false;
+      seen[sig] = 1;
+      return true;
+    });
+    if (rows.length > 40) { skipped.push('识别到 ' + rows.length + ' 行卫生器具，只写入前 40 行'); rows = rows.slice(0, 40); }
+    /* 3）回填表格；keep 模式不覆盖非空单元格，不自动加行 */
+    var wroteRows = 0, b10 = c && c.ev && c.ev[10];
+    if (rows.length && b10 && st) {
+      var ev = st.ev || (st.ev = {});
+      var seq10 = function () {
+        return tbSeq(b10, 10, st, '7.2.10').filter(function (e) { return e.key !== 'H' && e.cells && e.cells.length >= 2; });
+      };
+      var rid10 = function (e) { return e.base != null ? String(e.base) : String(e.key); };
+      var vals10 = function (key) {
+        var arr = [];
+        for (var vi = 0; vi < 5; vi++) {
+          var vv = ev['t10_' + key + '_' + vi + '_1'];
+          arr.push(vv == null ? '' : String(vv).trim());
+        }
+        return arr;
+      };
+      var existSig = {};
+      seq10().forEach(function (e) {
+        var a = vals10(rid10(e));
+        if (a.some(function (x) { return x !== ''; })) existSig[a.join('|')] = 1;
+      });
+      rows.forEach(function (r) {
+        var totalS = r.total != null ? m7210Fmt(r.total) : '';
+        var savVal = r.sav;
+        if (savVal == null && (r.grade === 1 || r.grade === 2) && r.total != null) savVal = r.total;
+        var savS = savVal != null ? m7210Fmt(savVal) : '';
+        var vals = [r.name, totalS, r.param || '', savS, r.grade != null ? (r.grade + '级') : ''];
+        var sig = vals.join('|');
+        if (existSig[sig]) return;
+        var seq = seq10(), target = null;
+        for (var j = 0; j < seq.length; j++) {
+          var rk = rid10(seq[j]), cur = vals10(rk);
+          if (!cur.some(function (x) { return x !== ''; })) { target = rk; break; }
+        }
+        if (target == null) {
+          if (keep) { skipped.push('模板表格已满，' + r.name + ' 未写入（只填空格模式不自动加行）'); return; }
+          var lastE = seq.length ? seq[seq.length - 1] : null;
+          if (!lastE) { skipped.push('表格没有可写行'); return; }
+          var nk = addTbRow('7.2.10', 10, lastE.key);
+          if (!nk) { skipped.push('表格加行失败'); return; }
+          target = nk;
+        }
+        for (var ci = 0; ci < 5; ci++) {
+          if (vals[ci] === '') continue;
+          var kk = 't10_' + target + '_' + ci + '_1';
+          if (keep && String(ev[kk] == null ? '' : ev[kk]).trim() !== '') continue;
+          ev[kk] = vals[ci];
+          var colName = ci === 0 ? '器具名称' : ci === 1 ? '用水器具数量' : ci === 2 ? '参数及特点' : ci === 3 ? '节水器具数量' : '水效等级';
+          recEvi(kk, { s: 'doc', q: r.line || '', by: '从原文卫生器具行识别' + colName });
+        }
+        existSig[sig] = 1;
+        wroteRows++;
+      });
+    }
+    if (!rows.length) {
+      miss.push('卫生器具统计表（器具名称 / 用水器具数量 / 水效等级）');
+    } else {
+      if (wroteRows) done.push('卫生器具统计表 ' + wroteRows + ' 行');
+      if (skipped.length) miss = miss.concat(skipped);
+      var tset = {};
+      rows.forEach(function (r) { tset[m7210Type(r.name)] = 1; });
+      var tnames = ['龙头', '大便器', '小便器', '淋浴器', '其他'];
+      var picked = [];
+      for (var ti = 0; ti < 5; ti++) {
+        if (!tset[ti]) continue;
+        set['o5_' + ti] = '√';
+        picked.push(tnames[ti]);
+        recEvi('o5_' + ti, { s: 'doc', by: '卫生器具表包含「' + tnames[ti] + '」类器具' });
+      }
+      if (picked.length) done.push('主要器具类型：' + picked.join('、'));
+      var hasSav = rows.some(function (r) { return r.grade === 1 || r.grade === 2; });
+      var explicitUse = /(?:本项目|本工程|本建筑|本单体|设计|均|全部|所有|统一)[^。；]{0,16}(?:采用|选用|设置|使用)[^。；]{0,16}节水(?:型)?(?:卫生)?器具/.test(flat) &&
+        !/(?:应|宜|评价|评分|标准|规范)[^。；]{0,10}(?:采用|选用)[^。；]{0,10}节水/.test(flat);
+      var explicitNo = /(?:未|不|无|没有)(?:采用|设置|使用)?[^。；]{0,8}节水(?:型)?(?:卫生)?器具/.test(flat);
+      if (hasSav || explicitUse) {
+        set.o8_0 = '√';
+        recEvi('o8_0', { s: 'doc', by: hasSav ? '表格内器具水效等级为 1 级/2 级' : '文件明确采用节水器具' });
+        done.push('采用节水器具：是');
+      } else if (explicitNo) {
+        set.o8_1 = '√';
+        recEvi('o8_1', { s: 'doc', by: '文件明确未采用节水器具' });
+        done.push('采用节水器具：否');
+      }
+    }
+    /* 4）土建装修一体化选项：只认明确的「一体化」表述 */
+    var noInt = /(?:非|未|不|没有)[^。；]{0,8}土建[^。；]{0,10}装修[^。；]{0,10}一体化|土建[^。；]{0,8}装修[^。；]{0,8}一体化[^。；]{0,8}[：:]\s*否|(?:非|未|不)一体化设计/.test(flat);
+    var hasInt = /土建[^。；]{0,8}装修[^。；]{0,12}一体化|土建装修一体化/.test(flat);
+    if (hasInt) {
+      if (noInt) {
+        set.o3_1 = '√';
+        recEvi('o3_1', { s: 'doc', by: '文件写明土建与装修非一体化设计' });
+        done.push('土建与装修一体化：否');
+      } else {
+        set.o3_0 = '√';
+        recEvi('o3_0', { s: 'doc', by: '文件写明土建与装修一体化设计' });
+        done.push('土建与装修一体化：是');
+      }
+    }
+    /* 5）非一体化项目的节水措施 */
+    var measSentence = flat.match(/[^。；]*(?:确保|保证|要求|约定|采取)[^。；]*(?:业主|用户|住户|使用人|购房者)[^。；]*(?:采用|选用|使用)?[^。；]*节水(?:型)?(?:卫生)?器具[^。；]*/);
+    var measYes = !!measSentence && /(?:有|采取|签订|约定|要求|确保|保证)/.test(measSentence[0]);
+    var measNo = /(?:没有|无|未采取|未设置|未约定)[^。；]{0,24}确保[^。；]{0,30}措施/.test(flat) ||
+      /确保业主采用节水器具的措施[^。；]{0,10}[：:]?\s*否/.test(flat);
+    if (measYes) {
+      set.o13_0 = '√';
+      recEvi('o13_0', { s: 'doc', by: '文件写明有确保业主采用节水器具的措施/约定' });
+      done.push('非一体化项目节水措施：是');
+      var mTxt = String(measSentence[0] || '').replace(/\s+/g, '').slice(0, 200);
+      if (mTxt) {
+        set.n15 = mTxt;
+        recEvi('n15', { s: 'doc', q: mTxt, by: '摘录原文中确保业主采用节水器具的措施说明' });
+        done.push('已填入措施说明');
+      }
+    } else if (measNo) {
+      set.o13_1 = '√';
+      recEvi('o13_1', { s: 'doc', by: '文件写明没有确保采用节水器具的措施' });
+      done.push('非一体化项目节水措施：否');
+    }
+    /* 6）自动判分：按当前表格全部已填行计算（keep 模式也把原有行算进去）；数据完整才落分，已有得分保留 */
+    var scoreRows = rows;
+    if (st && b10) {
+      var seqAll = tbSeq(b10, 10, st, '7.2.10').filter(function (e) { return e.key !== 'H' && e.cells && e.cells.length >= 2; });
+      var allRows = [], anyAll = false;
+      seqAll.forEach(function (e) {
+        var kf = e.base != null ? String(e.base) : String(e.key);
+        var v0 = String(st.ev['t10_' + kf + '_0_1'] == null ? '' : st.ev['t10_' + kf + '_0_1']).trim();
+        var v1 = m7210Num(st.ev['t10_' + kf + '_1_1']);
+        var v3 = m7210Num(st.ev['t10_' + kf + '_3_1']);
+        var v4 = m7210Grade(st.ev['t10_' + kf + '_4_1']);
+        if (!v0 && v1 == null && v3 == null && v4 == null) return;
+        anyAll = true;
+        allRows.push({ name: v0 || '未命名', total: v1, sav: v3, grade: v4 });
+      });
+      if (anyAll) scoreRows = allRows;
+    }
+    var scoreRes = m7210Score(scoreRows);
+    var score = scoreRes.score;
+    if (score != null && st) {
+      st.s = st.s || [];
+      if (keep && String(st.s[0] == null ? '' : st.s[0]).trim() !== '') {
+        skipped.push('7.2.10 已有得分（' + st.s[0] + '），保留原值');
+        if (done.indexOf('卫生器具统计表 ' + wroteRows + ' 行') < 0) done.push('保留已有得分');
+      } else {
+        st.s[0] = String(score);
+        st.ql = 's'; st.q = '';
+        recEvi('s:0', { s: 'calc', by: scoreRes.reason });
+        done.push('得分：' + score + ' 分（' + scoreRes.reason + '）');
+      }
+    } else if (rows.length) {
+      miss.push('无法自动判分：' + scoreRes.reason);
+    }
+    return {
+      done: done.filter(function (v, i, a) { return a.indexOf(v) === i; }),
+      miss: miss.filter(function (v, i, a) { return a.indexOf(v) === i; }),
+      skipped: skipped,
+      hit: rows.length,
+      rows: rows.length,
+      wrote: wroteRows,
+      score: score
+    };
+  }
+
   function applyClauseImport(id, text, name, meta, ctx) {
     var c = BY[id];
     if (!c || !cs) return;
@@ -6914,12 +7719,31 @@ window.GBRules = function (env) {
         delete st.ev.n4;
         if (st.ins) delete st.ins[2];
       }
+      if (id === '8.1.4') {
+        /* 控制项：只清识别写入项，保留说明 n3 和控制项达标状态 st.v */
+        ['o1_0', 'o1_1', 'm5_0', 'm6_0', 'm7_0'].forEach(function (k) { delete st.ev[k]; });
+        if (st.ins) delete st.ins[9];
+      }
+      if (id === '8.2.5') {
+        /* 只清第 1 / 4 款得分，保留人工填的第 2 / 3 款与两段说明 */
+        ['m1_0', 'm2_0', 'm3_0', 'm10_0', 'm11_0', 'm12_0'].forEach(function (k) { delete st.ev[k]; });
+        if (st.ins) { delete st.ins[5]; delete st.ins[14]; }
+        if (st.s) { st.s[0] = ''; st.s[3] = ''; }
+        st.q = ''; st.ql = '';
+      }
       if (id === '8.2.2') {
         /* 两张表的行键是数字 / a1…，通用清理的正则抓不到，这里按表格整体清 */
         Object.keys(st.ev).forEach(function (k) { if (/^(t8_|t10_)/.test(k)) delete st.ev[k]; });
         ['m2_0', 'm3_0', 'm4_0', 'm5_0', 'm11_0'].forEach(function (k) { delete st.ev[k]; });
         if (st.ins) { delete st.ins[8]; delete st.ins[10]; }
         st.s = [];              /* 覆盖导入时得分按新文件重算，不沿用上一份文件的分 */
+        st.q = ''; st.ql = '';
+      }
+      if (id === '7.2.10') {
+        /* 通用正则能清 t10_ 模板行，但选项 / 说明 / 自动加行 / 得分要单独清 */
+        ['o3_0', 'o3_1', 'o5_0', 'o5_1', 'o5_2', 'o5_3', 'o5_4', 'o8_0', 'o8_1', 'o13_0', 'o13_1', 'n15'].forEach(function (k) { delete st.ev[k]; });
+        if (st.ins) delete st.ins[10];
+        st.s = [];
         st.q = ''; st.ql = '';
       }
       if (id === '7.2.8') {
@@ -6930,6 +7754,13 @@ window.GBRules = function (env) {
         st.imp728 = {};
         delete st.ai728File;
         delete st.ai728Score;
+      }
+      if (id === '9.2.1') {
+        ['m0_0', 'm0_1', 'm0_2'].forEach(function (k) { delete st.ev[k]; });
+        if (st.ins) delete st.ins[2];
+        if (st.s) st.s[0] = '';
+        delete st.ai921Score;
+        st.q = ''; st.ql = '';
       }
     }
     if (ctx && ctx.replace && !keep && id === '7.2.7' && ctx.scope === 'aux') {
@@ -6970,11 +7801,15 @@ window.GBRules = function (env) {
     else if (id === '7.1.2') { res = rules712(text, set); rowsN = res.hit || 0; }   /* 设备表按 Tab 列对位，用原文 */
     else if (id === '7.1.6') { res = rules716(text, set, keep); rowsN = res.hit || 0; }  /* 电梯 / 扶梯统计表按 Tab 列对位，用原文 */
     else if (id === '8.2.2') { res = rules822(txt, set, keep); rowsN = res.hit || 0; }   /* 年径流总量控制率 + 两张雨水表 */
+    else if (id === '8.1.4') { res = rules814(txt, set, keep); rowsN = res.hit || 0; }   /* 场地海绵指标 + 绿色雨水基础设施表 */
+    else if (id === '8.2.5') { res = rules825(txt, set, keep); rowsN = res.hit || 0; }   /* 海绵指标 + 两张统计表，按第 1 / 4 款落分 */
     else if (id === '7.2.6') { res = rules726(text, set, keep); rowsN = res.hit || 0; }  /* 风机 / 水泵 / 耗电输热（冷）比 */
+    else if (id === '7.2.10') { res = rules7210(text, set, keep); rowsN = res.hit || 0; }  /* 卫生器具统计表 + 水效等级，用原文保留表格列 */
     else if (id === '7.2.7' && ctx && ctx.scope === 'aux') { res = rules727aux(text, set); rowsN = res.hit || 0; }
     else if (id === '7.2.8') { res = rules728(txt, set); rowsN = res.hit || 0; }
+    else if (id === '9.2.1') { res = rules921(txt, set); rowsN = res.hit || 0; }
     else if (sndIs(id)) {
-      res = rulesSnd(txt, keep);
+      res = rulesSnd(txt, keep, id === '5.2.6');
       rowsN = res.n;
     }
     else if (luxIs(id)) {
@@ -7062,6 +7897,17 @@ window.GBRules = function (env) {
     if (id === '7.2.8' && res && res.rate != null) {
       st.s = st.s || [];
       st.s[0] = String(t728ScoreFromRate(res.rate));
+      st.ql = 's'; st.q = '';
+    }
+    if (id === '9.2.1' && res && res.rate != null) {
+      st.s = st.s || [];
+      if (!keep || String(st.s[0] == null ? '' : st.s[0]).trim() === '') st.s[0] = String(score921(res.rate));
+      st.ql = 's'; st.q = '';
+    }
+    if (id === '8.2.5' && res && res.scores) {
+      st.s = st.s || [];
+      if (res.scores.s1 != null && (!keep || String(st.s[0] == null ? '' : st.s[0]).trim() === '')) st.s[0] = String(res.scores.s1);
+      if (res.scores.s4 != null && (!keep || String(st.s[3] == null ? '' : st.s[3]).trim() === '')) st.s[3] = String(res.scores.s4);
       st.ql = 's'; st.q = '';
     }
     var note = '';
@@ -7200,14 +8046,31 @@ window.GBRules = function (env) {
         '多台全部满足才给分；耗电输热（冷）比的限值和降低幅度按前面的负荷 / 温差 / A / B / 管长 / α 自动算，设计值空着时按上面的水泵参数自动补；' +
         '风机限值按 GB 50189-2015 表 4.3.22 的系统形式补，行数超出模板会自动加行，请核对';
     }
+    if (id === '7.2.10' && res.done && res.done.length) {
+      note = (note ? note + '；' : '') + '本次从卫生器具表读取器具名称、用水器具数量、节水器具数量与水效等级，并按 2 级 8 分 / 50% 以上达到 1 级 12 分 / 全部 1 级 15 分自动判分；' +
+        '只按文件明确写出的水效等级识别，不推算产品等级；请核对表格是否已包含全部卫生器具，以及"土建与装修一体化 / 非一体化措施"是否已按实际情况填写';
+      if (res.miss && res.miss.length) note += '；' + res.miss.join('、');
+    }
     if (id === '7.2.8' && res.done && res.done.length) {
       note = (note ? note + '；' : '') + '本次填建筑能耗表的「能耗约束值 / 实际能耗」两列（供暖空调、照明、单位面积全年总能耗、降低幅度），' +
         (res.rate != null ? '降低幅度 ' + t726Fmt(res.rate, 1) + '%；' : '') +
         '一份文件一张表、已增加的表保留；第 1 款得分按降低幅度 5%→6 分、10%→8 分、15%→10 分，请核对';
     }
+    if (id === '9.2.1' && res.done && res.done.length) {
+      note = (note ? note + '；' : '') + '本次从供暖空调能耗计算书读取分项与降低幅度' +
+        (res.area ? '，按本次参评建筑面积 ' + t726Fmt(res.area, 2) + '㎡ 折算年 kWh' : (res.perArea ? '；未找到本次参评建筑面积，分项与总能耗不折算为 kWh，只填降低幅度' : '')) +
+        (res.rate != null ? '；降低幅度 ' + t726Fmt(res.rate, 2) + '%，按 20/30/40/50/60% 对应 10/15/20/25/30 分落 ' + score921(res.rate) + ' 分' : '') +
+        '；照明与单位面积全年总能耗不计入 9.2.1，请核对';
+    }
+    if (id === '8.1.4' && res.done && res.done.length) {
+      note = (note ? note + '；' : '') + '本次读取场地用地面积、有调蓄雨水功能的绿地和水体面积之和、场地绿地面积、占比及绿色雨水基础设施表；8.1.4 是控制项，是否达标请人工确认，不自动改达标状态';
+    }
+    if (id === '8.2.5' && res.done && res.done.length) {
+      note = (note ? note + '；' : '') + '本次读取海绵指标、绿色雨水基础设施表与透水铺装表；第 1 款按 ≥40%→3 分、≥60%→5 分，第 4 款按 ≥50%→3 分自动落分；第 2 款屋面 80% 与第 3 款道路 80% 需人工判断，未自动给分';
+    }
     if (!(ctx && ctx.dryRun)) {
       env.setLastImp({
-        id: id, name: name || '文件', n: (appendOnly || sndIs(id) || luxIs(id) || hvIs(id) || thermIs(id) || dayIs(id) || therm529Is(id) || id === '5.2.11' || id === '6.1.2' || id === '6.1.3' || id === '6.1.4' || id === '6.2.1' || id === '6.2.3' || id === '6.2.4' || id === '7.1.1' || id === '7.1.2' || id === '7.1.6' || id === '7.2.6' || id === '7.2.8') ? rowsN : res.done.length, miss: res.miss,
+        id: id, name: name || '文件', n: (appendOnly || sndIs(id) || luxIs(id) || hvIs(id) || thermIs(id) || dayIs(id) || therm529Is(id) || id === '5.2.11' || id === '6.1.2' || id === '6.1.3' || id === '6.1.4' || id === '6.2.1' || id === '6.2.3' || id === '6.2.4' || id === '7.1.1' || id === '7.1.2' || id === '7.1.6' || id === '7.2.6' || id === '7.2.8' || id === '7.2.10' || id === '8.1.4' || id === '8.2.5' || id === '9.2.1') ? rowsN : res.done.length, miss: res.miss,
         skipped: res.skipped || [], side: res.side || '', note: note,
         done: (res.done || []).slice(0, 20), fails: (res.fails || []).slice(0, 10),
         appendOnly: appendOnly,
@@ -7294,6 +8157,43 @@ window.GBRules = function (env) {
           (res.miss && res.miss.length ? '；未识别 ' + res.miss.join('、') : ''))
         : ('这份文件没有可填的 7.2.6 内容' + (res.miss && res.miss.length ? '：未识别 ' + res.miss.join('、') : '（与表中已有内容一致）'));
       if (!(ctx && ctx.quiet)) toast(msg726);
+      return { n: rowsN, oN: 0, full: false, miss: res.miss };
+    }
+    if (id === '7.2.10') {
+      var msg7210 = rowsN
+        ? ('已填入 7.2.10 的卫生器具用水效率表 ' + rowsN + ' 项' +
+          (res.wrote ? '（表格写入 ' + res.wrote + ' 行' + (res.score != null ? '，自动判分 ' + res.score + ' 分' : '，得分需手选') + '）' : '') +
+          (res.miss && res.miss.length ? '；未识别 ' + res.miss.join('、') : '') + '，请核对')
+        : ('这份文件没有可填的 7.2.10 内容' + (res.miss && res.miss.length ? '：未识别 ' + res.miss.join('、') : '（未找到带器具名称、数量和水效等级的表格或明确语句）'));
+      if (!(ctx && ctx.quiet)) toast(msg7210);
+      return { n: rowsN, oN: 0, full: false, miss: res.miss };
+    }
+    if (id === '8.1.4') {
+      var msg814 = rowsN
+        ? ('已填入 8.1.4 的用地规模、调蓄绿地面积与绿色雨水基础设施表 ' + rowsN + ' 项' +
+          (res.miss && res.miss.length ? '（' + res.miss.join('、') + '）' : '') + '，控制项是否达标请人工确认')
+        : ('这份文件没有可填的 8.1.4 内容' + (res.miss && res.miss.length ? '：' + res.miss.join('、') : ''));
+      if (!(ctx && ctx.quiet)) toast(msg814);
+      return { n: rowsN, oN: 0, full: false, miss: res.miss };
+    }
+    if (id === '8.2.5') {
+      var sc825 = res.scores || {};
+      var msg825 = rowsN
+        ? ('已填入 8.2.5 的海绵指标与统计表 ' + rowsN + ' 项' +
+          (sc825.s1 != null || sc825.s4 != null
+            ? '；自动判分：第 1 款 ' + (sc825.s1 != null ? sc825.s1 + ' 分' : '未判') + '，第 4 款 ' + (sc825.s4 != null ? sc825.s4 + ' 分' : '未判') + '；屋面 / 道路两款需人工判断'
+            : '；屋面 / 道路两款需人工判断') + '，请核对')
+        : ('这份文件没有可填的 8.2.5 内容' + (res.miss && res.miss.length ? '：' + res.miss.join('、') : ''));
+      if (!(ctx && ctx.quiet)) toast(msg825);
+      return { n: rowsN, oN: 0, full: false, miss: res.miss };
+    }
+    if (id === '9.2.1') {
+      var msg921 = rowsN
+        ? ('已填入 9.2.1 的供暖空调能耗表 ' + rowsN + ' 项' +
+          (res.rate != null ? '，降低幅度 ' + t726Fmt(res.rate, 2) + '%，自动判分 ' + score921(res.rate) + ' 分' : '') +
+          (res.miss && res.miss.length ? '（' + res.miss.join('、') + '）' : '') + '，请核对')
+        : ('这份文件没有可填的 9.2.1 内容' + (res.miss && res.miss.length ? '：' + res.miss.join('、') : ''));
+      if (!(ctx && ctx.quiet)) toast(msg921);
       return { n: rowsN, oN: 0, full: false, miss: res.miss };
     }
     if (!(ctx && ctx.quiet)) {
@@ -7584,6 +8484,257 @@ window.GBRules = function (env) {
     return { done: done, miss: miss, skipped: [], side: '', hit: done.length, rate: rate };
   }
 
+  /* 9.2.1：从 7.2.8 能耗计算书 / BESI 明细结果中只取供暖空调部分（供暖、供冷、风机、总能耗），
+     有明确本次参评建筑面积时按面积折算年 kWh；没有面积只填降低幅度并判分，不猜。
+     判分按现行 GB/T 50378-2019（2024 年版）20/30/40/50/60% 对应 10/15/20/25/30 分，
+     不沿用 7.2.8 的降幅档位，也不取照明 / 单位面积全年总能耗。 */
+  function score921(rate) {
+    var v = parseFloat(rate);
+    if (!isFinite(v) || v < 20) return 0;
+    if (v >= 60) return 30;
+    if (v >= 50) return 25;
+    if (v >= 40) return 20;
+    if (v >= 30) return 15;
+    return 10;
+  }
+  function city921Of(t) {
+    var T = String(t || '');
+    var zones = [
+      ['深圳', '广州', '珠海', '中山', '东莞', '佛山', '惠州', '汕头', '湛江', '南宁', '柳州', '海口', '三亚', '福州', '厦门', '泉州', '漳州', '香港', '澳门'],
+      ['上海', '南京', '苏州', '无锡', '常州', '杭州', '宁波', '温州', '绍兴', '合肥', '武汉', '宜昌', '长沙', '株洲', '南昌', '九江', '成都', '绵阳', '重庆', '贵阳', '桂林'],
+      ['北京', '天津', '石家庄', '保定', '唐山', '太原', '济南', '青岛', '烟台', '郑州', '洛阳', '西安', '兰州', '银川', '大连'],
+      ['哈尔滨', '齐齐哈尔', '大庆', '长春', '吉林', '沈阳', '抚顺', '呼和浩特', '包头'],
+      ['昆明', '大理', '丽江']
+    ];
+    var CTX = /(?:气象地点|气象参数|气象台站|参考气象|参考城市|工程地点|项目所在地|建设地点|项目地址|项目位置|位于|地处|所在城市|城市)/;
+    for (var zi = 0; zi < zones.length; zi++) {
+      for (var ci = 0; ci < zones[zi].length; ci++) {
+        var city = zones[zi][ci], idx = -1;
+        while ((idx = T.indexOf(city, idx + 1)) >= 0) {
+          if (CTX.test(T.slice(Math.max(0, idx - 28), idx))) return city;
+        }
+      }
+    }
+    var m = /(?:工程地点|项目所在地|建设地点|项目地址|项目位置|所在城市|城市)[：:\s]*([\u4e00-\u9fa5]{2,8}?)(?=[市\s，,。；;\n（(]|$)/.exec(T);
+    if (m) {
+      var c = String(m[1] || '').replace(/市$/, '');
+      if (c.length >= 2 && c.length <= 4 && !/建筑|项目|工程|地点|城市|位于|概况/.test(c)) return c;
+    }
+    return '';
+  }
+  function area921(T) {
+    var t = String(T || '');
+    function nn(s) {
+      var v = parseFloat(String(s || '').replace(/\s+/g, '').replace(/,/g, ''));
+      return isFinite(v) && v > 0 ? v : null;
+    }
+    var m = /(?:本次)?参评(?:总)?建筑面积\s*(?:为|是|[:：])?\s*([0-9][0-9\s,]*(?:\.[0-9]+)?)\s*(万)?\s*(?:㎡|m2|m²|平方米)/i.exec(t);
+    if (m) { var v0 = nn(m[1]); if (v0) return m[2] ? v0 * 10000 : v0; }
+    var re = /参评/g, mm;
+    while ((mm = re.exec(t))) {
+      var seg = t.slice(mm.index, mm.index + 280);
+      var re2 = /([^\s，,。；;：:\n]{0,20})建筑面积\s*(?:为|是|[:：])?\s*([0-9][0-9\s,]*(?:\.[0-9]+)?)\s*(万)?\s*(?:㎡|m2|m²|平方米)/gi, m2;
+      while ((m2 = re2.exec(seg))) {
+        var pre = m2[1] || '';
+        if (/(总|地下|地上|用地|基底|计容|容积率)/.test(pre)) continue;
+        var v2 = nn(m2[2]);
+        if (v2) return m2[3] ? v2 * 10000 : v2;
+      }
+    }
+    return null;
+  }
+  function parse921(txt) {
+    var T = normDocText(String(txt || '').replace(/^\ufeff/, ''));
+    var out = { rows: {}, rate: null, rateQuote: '', area: area921(T), perArea: false, city: city921Of(T), climate: '', std: '' };
+    var clim = hv728ZoneOf(T);
+    if (clim && clim.z) out.climate = clim.z;
+    var mstd = /GB(?:\/T)?\s*55015(?:\s*[-—–]\s*\d{4})?/i.exec(T);
+    if (mstd) out.std = mstd[0].replace(/\s*[-—–]\s*/g, '-').replace(/\s+/g, ' ').toUpperCase();
+    /* 只处理能耗表/节能率计算书，避免把普通说明里的“供暖”行当数据 */
+    if (!/(供暖空调|采暖空调|供冷合计|供暖合计|风机合计|用能类别|能耗降低幅度|绿色建筑空调照明系统节能率|节能率计算报告|能耗计算书|kwh\s*[\/／\s])/i.test(T)) return out;
+
+    var lines = T.split(/\n+/);
+    var order = 1;          /* 1：参照/约束在前，实际在后（9.2.1 模板、7.2.8 表）；-1：设计建筑在前（BESI 明细） */
+    var unitMode = '';      /* area：kWh/(㎡·a)；total：kWh */
+    var ACTMARK = /(实际|设计建筑|设计值|本建筑|参评|方案建筑)/;
+    var REFMARK = /(参照建筑|参照|约束|标准|限值|基准|规范)/;
+    var AREA_UNIT = /(?:kwh\s*[\/／]\s*[（(]?\s*(?:㎡|m2|m²|平方米)|(?:㎡|m2|m²|平方米)\s*[\/／]\s*kwh|kwh\s*[\/／]\s*m\s*[²2˙·]?\s*a?)/i;
+
+    function numTokens(raw) {
+      var cl = t726Cells(raw).map(function (x) { return String(x == null ? '' : x).trim(); });
+      if (cl.length > 1 && /^\d{1,2}$/.test(cl[0]) && !/^\d/.test(cl[1])) cl.shift();
+      var arr = [];
+      cl.forEach(function (c) {
+        var s0 = c.replace(/\s+/g, '');
+        if (!s0) return;
+        var pct = /[%％]$/.test(s0);
+        var s1 = s0.replace(/^[（(]|[）)]$/g, '').replace(/[%％]/g, '');
+        if (!/^[−\-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?$/.test(s1) && !/^[−\-]?\d+(?:\.\d+)?$/.test(s1)) return;
+        var v = t726Num(s1.replace(/−/g, '-'));
+        if (v != null) arr.push({ v: v, pct: pct });
+      });
+      if (arr.length) return arr;
+      var s2 = raw.replace(/kWh\s*\/?\s*[（(]?\s*m\s*[²2˙·]?\s*[aA]?\s*[）)]?/gi, ' ')
+        .replace(/kW\s*·?\s*h/gi, ' ')
+        .replace(/[%％]/g, ' % ')
+        .replace(/^\s*\d{1,3}\s*[.、)）]\s*(?=[\u4e00-\u9fa5])/, '')
+        .replace(/^\s*\d{1,3}\s+(?=[\u4e00-\u9fa5])/, '');
+      var re = /([−\-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(%?)/g, mm;
+      while ((mm = re.exec(s2))) {
+        var vv = t726Num(mm[1].replace(/−/g, '-'));
+        if (vv != null) arr.push({ v: vv, pct: !!mm[2] });
+      }
+      return arr;
+    }
+
+    lines.forEach(function (line0) {
+      var raw0 = String(line0 || '').replace(/[ \t]+$/, '');
+      if (!raw0.trim()) return;
+      var raw = raw0.replace(/^\s*(?:第\s*)?\d+\s*(?:栋|号楼|幢|#)\s*/i, '')
+        .replace(/^\s*\d{1,2}(?:[.、)）]|\s+)(?=[\u4e00-\u9fa5])/, '');
+      var slim0 = raw.replace(/[\s\u00a0]+/g, '');
+      if (!slim0 || slim0.length > 160) return;
+      if (AREA_UNIT.test(raw)) unitMode = 'area';
+      else if (/kwh/i.test(raw) && slim0.length <= 40 && !/[。；;]/.test(raw)) unitMode = 'total';
+
+      /* 表头：判断参照 / 实际两列的先后顺序 */
+      if (ACTMARK.test(slim0) && REFMARK.test(slim0) && slim0.length <= 42 &&
+        !/[＝=×]|计算|条文|降低|得分|评价/.test(slim0)) {
+        var ia = slim0.search(ACTMARK), ir = slim0.search(REFMARK);
+        if (ia >= 0 && ir >= 0) order = ia < ir ? -1 : 1;
+        return;
+      }
+
+      var cells = t726Cells(raw).map(function (x) { return String(x == null ? '' : x).trim(); });
+      if (cells.length > 1 && /^\d{1,2}$/.test(cells[0]) && !/^\d/.test(cells[1])) cells.shift();
+      var lab = String(cells.length > 1 ? cells[0] : raw).replace(/[\s\u00a0]+/g, '');
+      if (!lab) return;
+      var kind = -1;
+      if (/^(?:能耗降低幅度|降低幅度|能耗降幅|降幅|节能率|降低率)/.test(lab)) kind = 4;
+      else if (/^(?:供暖空调系统能耗|供暖空调能耗|采暖空调电耗|采暖空调能耗|暖通空调系统能耗|暖通空调能耗|空调系统能耗|总能耗)/.test(lab)) kind = 3;
+      else if (/^(?:供冷合计|供冷电耗|供冷)(?=$|kwh|[−\-\d（(：:])/i.test(lab)) kind = 1;
+      else if (/^(?:供暖合计|供暖电耗|供暖|采暖合计|采暖)(?=$|kwh|[−\-\d（(：:])/i.test(lab)) kind = 0;
+      else if (/^(?:风机合计|风机)(?=$|kwh|[−\-\d（(：:])/i.test(lab)) kind = 2;
+      if (kind < 0) return;
+
+      var toks = numTokens(raw);
+      if (!toks.length) return;
+      if (kind === 4) {
+        var rt = null;
+        for (var ti = toks.length - 1; ti >= 0; ti--) { if (toks[ti].pct) { rt = toks[ti].v; break; } }
+        if (rt == null) rt = toks[toks.length - 1].v;
+        if (rt != null && isFinite(rt) && rt >= -1000 && rt <= 100) { out.rate = rt; out.rateQuote = raw0.trim(); }
+        return;
+      }
+      var pctVal = null;
+      if (toks.length >= 3 && toks[toks.length - 1].pct) {
+        pctVal = toks[toks.length - 1].v;
+        toks = toks.slice(0, -1);
+      }
+      var vals = toks.filter(function (x) { return !x.pct; });
+      if (vals.length < 2) return;
+      var a = vals[0].v, b = vals[1].v;
+      if (!isFinite(a) || !isFinite(b) || a < 0 || b < 0) return;
+      if (!out.rows[kind]) {
+        out.rows[kind] = {
+          ref: order === 1 ? a : b,
+          act: order === 1 ? b : a,
+          perArea: unitMode === 'area',
+          quote: raw0.trim()
+        };
+        if (unitMode === 'area') out.perArea = true;
+      }
+      if (kind === 3 && pctVal != null && isFinite(pctVal) && pctVal >= -1000 && pctVal <= 100) {
+        out.rate = pctVal; out.rateQuote = raw0.trim();
+      }
+    });
+    if (out.rate == null && out.rows[3] && out.rows[3].ref > 0 && isFinite(out.rows[3].act)) {
+      out.rate = Math.round((1 - out.rows[3].act / out.rows[3].ref) * 10000) / 100;
+      out.rateWhy = '按总能耗 参照 ' + t726Fmt(out.rows[3].ref, 2) + ' / 实际 ' + t726Fmt(out.rows[3].act, 2) + ' 算得';
+    }
+    return out;
+  }
+  function rules921(txt, set) {
+    var info = parse921(txt);
+    var done = [], miss = [], skipped = [], wrote = 0;
+    var area = info.area, areaMissing = false, perAreaUsed = false;
+    function put(k, v, evi) {
+      set[k] = v; recEvi(k, evi || {}); wrote++;
+    }
+    if (info.city) {
+      put('m0_0', info.city, { s: 'doc', by: '从文件工程地点识别建筑所处城市' });
+      done.push('建筑所处城市：' + info.city);
+    }
+    if (info.climate) {
+      put('m0_1', info.climate, { s: 'doc', by: '从文件工程地点 / 气候分区识别' });
+      done.push('建筑热工气候分区：' + info.climate);
+    }
+    if (info.std) {
+      put('m0_2', info.std, { s: 'doc', by: '从文件引用的建筑节能标准识别' });
+      done.push('执行的建筑节能标准：' + info.std);
+    }
+    var pairs = {};
+    [0, 1, 2, 3].forEach(function (r) {
+      if (info.rows[r]) pairs[r] = { ref: info.rows[r].ref, act: info.rows[r].act, perArea: !!info.rows[r].perArea, quote: info.rows[r].quote || '' };
+    });
+    if (!pairs[3] && pairs[0] && pairs[1] && pairs[2] &&
+      !!pairs[0].perArea === !!pairs[1].perArea && !!pairs[1].perArea === !!pairs[2].perArea) {
+      pairs[3] = {
+        ref: pairs[0].ref + pairs[1].ref + pairs[2].ref,
+        act: pairs[0].act + pairs[1].act + pairs[2].act,
+        perArea: pairs[0].perArea,
+        quote: '供暖 + 供冷 + 风机分项合计',
+        sum: true
+      };
+      done.push('总能耗按供暖 + 供冷 + 风机合计');
+    }
+    var names = ['供暖', '供冷', '风机', '总能耗'];
+    [0, 1, 2, 3].forEach(function (r) {
+      var p = pairs[r];
+      if (!p) return;
+      var eviRef, eviAct;
+      if (p.perArea) {
+        if (area == null) {
+          areaMissing = true;
+          skipped.push(names[r] + '（未找到本次参评建筑面积，未折算 kWh）');
+          return;
+        }
+        var rv = Math.round(p.ref * area * 100) / 100;
+        var av = Math.round(p.act * area * 100) / 100;
+        eviRef = { s: 'calc', q: p.quote, by: '按本次参评建筑面积 ' + t726Fmt(area, 2) + '㎡ 折算年总能耗（原值 ' + t726Fmt(p.ref, 2) + ' kWh/(㎡·a)）' };
+        eviAct = { s: 'calc', q: p.quote, by: '按本次参评建筑面积 ' + t726Fmt(area, 2) + '㎡ 折算年总能耗（原值 ' + t726Fmt(p.act, 2) + ' kWh/(㎡·a)）' };
+        put('t2_' + r + '_2_1', t726Fmt(rv, 2), eviRef);
+        put('t2_' + r + '_3_1', t726Fmt(av, 2), eviAct);
+        perAreaUsed = true;
+        done.push(names[r] + '（按参评面积折算年 kWh）');
+      } else {
+        eviRef = { s: 'doc', q: p.quote, by: p.sum ? '供暖 + 供冷 + 风机合计' : '按原文表格行识别（参照建筑）' };
+        eviAct = { s: 'doc', q: p.quote, by: p.sum ? '供暖 + 供冷 + 风机合计' : '按原文表格行识别（实际建筑）' };
+        put('t2_' + r + '_2_1', t726Fmt(p.ref, 2), eviRef);
+        put('t2_' + r + '_3_1', t726Fmt(p.act, 2), eviAct);
+        done.push(names[r]);
+      }
+    });
+    var rate = info.rate;
+    if (rate == null && pairs[3] && pairs[3].ref > 0 && isFinite(pairs[3].act)) {
+      rate = Math.round((1 - pairs[3].act / pairs[3].ref) * 10000) / 100;
+    }
+    if (areaMissing) miss.push('本次参评建筑面积（未明确，分项与总能耗未折算为 kWh）');
+    if (rate != null && isFinite(rate)) {
+      put('t2_4_2_1', '/', { s: 'fill', by: '降低幅度行的参照列为空，按惯例填 /' });
+      put('t2_4_3_1', t726Fmt(rate, 2), info.rateQuote
+        ? { s: 'doc', q: info.rateQuote, by: '文件写明能耗降低幅度' }
+        : { s: 'calc', by: (info.rateWhy || '按总能耗（参照−实际）/参照×100 计算') });
+      done.push('能耗降低幅度 ' + t726Fmt(rate, 2) + '%（' + score921(rate) + ' 分）');
+    } else {
+      miss.push('能耗降低幅度');
+    }
+    return {
+      done: done, miss: miss, skipped: skipped, side: '', hit: done.length, rate: rate,
+      area: area, perArea: !!(info.perArea || perAreaUsed || areaMissing)
+    };
+  }
+
   return {
     IA_MISS_FILL: IA_MISS_FILL,
     IA_NAME: IA_NAME,
@@ -7641,9 +8792,20 @@ window.GBRules = function (env) {
     rules716: rules716,
     rules724: rules724,
     rules726: rules726,
+    rules7210: rules7210,
+    m7210Score: m7210Score,
+    m7210Grade: m7210Grade,
+    m7210Type: m7210Type,
     rules727aux: rules727aux,
     rules728: rules728,
+    rules921: rules921,
+    parse921: parse921,
+    score921: score921,
     rules822: rules822,
+    rules814: rules814,
+    rules825: rules825,
+    hmParseSponge: hmParseSponge,
+    hmScore825: hmScore825,
     rulesLux: rulesLux,
     rulesSnd: rulesSnd,
     sndCatOf: sndCatOf,

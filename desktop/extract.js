@@ -1057,26 +1057,92 @@ function pdf2pngScript() {
   return _pdf2pngTmp;
 }
 
+function pdfPageNoOfFile(fp) {
+  const m = /(?:page-|p)(\d+)\./i.exec(path.basename(fp || ''));
+  return m ? +m[1] : 0;
+}
+function pngHasData(fp) {
+  try { const st = fs.statSync(fp); return !!(st.isFile() && st.size > 0); } catch (e) { return false; }
+}
+/* 只回收 temp 输出目录里真实写成功的 page-NNN.png：进程被超时强杀时 stdout 可能只输出了一半，
+   直接扫描目录能保住已经渲染好的页，不必整批重来。 */
+function scanRenderedPngs(dir) {
+  const rows = [];
+  try {
+    fs.readdirSync(dir).forEach(function (nm) {
+      const m = /^page-(\d+)\.png$/i.exec(nm);
+      if (!m) return;
+      const fp = path.join(dir, nm);
+      if (pngHasData(fp)) rows.push({ n: +m[1], fp: fp });
+    });
+  } catch (e) { }
+  rows.sort(function (a, b) { return a.n - b.n; });
+  return rows.map(function (x) { return x.fp; });
+}
+function missingPdfPages(pages, files) {
+  if (!pages || !pages.length) return [];
+  const got = {};
+  (files || []).forEach(function (fp) { const pn = pdfPageNoOfFile(fp); if (pn) got[pn] = 1; });
+  const seen = {}, out = [];
+  pages.forEach(function (p) {
+    p = +p;
+    if (!p || seen[p]) return;
+    seen[p] = 1;
+    if (!got[p]) out.push(p);
+  });
+  return out;
+}
+function parsePdf2PngResult(stdout, outDir, pages, timedOut) {
+  const t = String(stdout || '');
+  const total = (t.match(/__PAGES__(\d+)/) || [])[1];
+  const read = (t.match(/__READ__(\d+)/) || [])[1];
+  const failed = [], seenFail = {};
+  const re = /__PFAIL__(\d+)\s*(.*)/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const pn = +m[1];
+    seenFail[pn] = 1;
+    failed.push({ page: pn, error: String(m[2] || '').slice(0, 160) });
+  }
+  const map = {};
+  t.split(/\r?\n/).map(function (s) { return s.trim(); }).forEach(function (s) {
+    if (!/\.png$/i.test(s) || !fs.existsSync(s) || !pngHasData(s)) return;
+    const pn = pdfPageNoOfFile(s);
+    if (pn) map[pn] = s;
+  });
+  scanRenderedPngs(outDir).forEach(function (s) {
+    const pn = pdfPageNoOfFile(s);
+    if (pn && !map[pn]) map[pn] = s;
+  });
+  const files = Object.keys(map).map(Number).sort(function (a, b) { return a - b; }).map(function (k) { return map[k]; });
+  if (timedOut) {
+    missingPdfPages(pages, files).forEach(function (pn) {
+      if (!seenFail[pn]) failed.push({ page: pn, error: 'PDF 渲染超时，未生成图片' });
+    });
+  }
+  return { files: files, pages: +total || files.length, read: +read || files.length, failed: failed, timedOut: !!timedOut };
+}
+
 function runPdf2Png(file, outDir, maxPages, pages, scale, cancelCheck) {
   const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', pdf2pngScript(),
     '-Path', file, '-OutDir', outDir, '-Scale', String(scale || 2.0), '-MaxPages', String(maxPages || 40)];
   if (pages && pages.length) args.push('-Pages', pages.join(','));
   return runPs(args, { maxBuffer: 16 * 1024 * 1024, timeout: 300000, windowsHide: true }, cancelCheck)
     .then(function (r) {
-      const t = String(r.stdout || '');
-      if (r.err) throw new Error(String(r.stderr || r.err.message || r.err).slice(0, 200));
-      const total = (t.match(/__PAGES__(\d+)/) || [])[1];
-      const read = (t.match(/__READ__(\d+)/) || [])[1];
-      const failed = [];
-      const re = /__PFAIL__(\d+)\s*(.*)/g;
-      let m;
-      while ((m = re.exec(t))) failed.push({ page: +m[1], error: String(m[2] || '').slice(0, 160) });
-      const files = t.split(/\r?\n/).map(function (s) { return s.trim(); })
-        .filter(function (s) { return /\.png$/i.test(s) && fs.existsSync(s); });
-      return { files: files, pages: +total || files.length, read: +read || files.length, failed: failed };
+      if (r.err) {
+        const isTimeout = !!(r.err.code === 'ETIMEDOUT' || r.err.killed || r.err.signal);
+        if (!isTimeout) throw new Error(String(r.stderr || r.err.message || r.err).slice(0, 200));
+        const parsed = parsePdf2PngResult(r.stdout, outDir, pages, true);
+        if (!parsed.files.length) throw new Error('PDF 转图片超时（300 秒未完成，请减少页数或换 PDF 再试）');
+        return parsed;
+      }
+      return parsePdf2PngResult(r.stdout, outDir, pages, false);
     }, function (e) {
-      if (e && e.code === 'ETIMEDOUT') throw new Error('PDF 转图片超时（300 秒未完成，请减少页数或换 PDF 再试）');
-      throw e;
+      const isTimeout = !!(e && (e.code === 'ETIMEDOUT' || /超时/.test(String(e.message || e))));
+      if (!isTimeout) throw e;
+      const parsed = parsePdf2PngResult('', outDir, pages, true);
+      if (parsed.files.length) return parsed;
+      throw new Error('PDF 转图片超时（300 秒未完成，请减少页数或换 PDF 再试）');
     });
 }
 
@@ -1514,6 +1580,11 @@ async function extractText(file, opts) {
       kind = (need.length >= pageTexts.length ? 'pdf-ocr' : 'pdf-mixed');
       ocrPages = ocrList;
       ocrCapped = need.length > ocrList.length;
+      if (ocrFailed.length) {
+        const pgTxt = ocrFailed.slice(0, 12).map(function (x) { return x.from === x.to ? String(x.from) : x.from + '-' + x.to; }).join('、') + (ocrFailed.length > 12 ? ' 等' : '');
+        const why = ocrFailed[0].error ? ('（' + String(ocrFailed[0].error).slice(0, 80) + '）') : '';
+        warnings.push('扫描页有 ' + ocrFailed.length + ' 页未完成：第 ' + pgTxt + ' 页' + why + '；这些页按未识别处理，可改用视觉模型读图或人工核对原 PDF');
+      }
       if (String(text).replace(/\s+/g, '').length < 10) {
         const fe = ocrFailed.length ? ('；OCR 失败页：' + ocrFailed.map(function (x) { return x.from + '-' + x.to; }).join('、') + (ocrFailed[0].error ? '（' + ocrFailed[0].error + '）' : '')) : '';
         throw new Error('这份 PDF 是扫描件，本机 OCR 也没读出文字' + fe + '；请确认扫描清晰度，或把需要的页面导出成图片后再识别');
@@ -1557,4 +1628,4 @@ async function extractText(file, opts) {
     ocrNeed: ocrNeed, ocrMax: ocrMax, ocrFailed: ocrFailed, images: images, warnings: warnings, name: path.basename(file), ext: ext };
 }
 
-module.exports = { extractText: extractText, bigFileWarning: bigFileWarning, readPdfText: readPdfText, readPdfOcr: readPdfOcr, readPdfPageImages: readPdfPageImages, readDocxText: readDocxText, readDocText: readDocText, readXlsText: readXlsText, readWpsText: readWpsText, runOcr: runOcr, normalizeOcr: normalizeOcr, xmlToText: xmlToText, readXlsxText: readXlsxText, _runPs: runPs };
+module.exports = { extractText: extractText, bigFileWarning: bigFileWarning, readPdfText: readPdfText, readPdfOcr: readPdfOcr, readPdfPageImages: readPdfPageImages, readDocxText: readDocxText, readDocText: readDocText, readXlsText: readXlsText, readWpsText: readWpsText, runOcr: runOcr, normalizeOcr: normalizeOcr, xmlToText: xmlToText, readXlsxText: readXlsxText, _runPs: runPs, _parsePdf2PngResult: parsePdf2PngResult, _scanRenderedPngs: scanRenderedPngs, _missingPdfPages: missingPdfPages };

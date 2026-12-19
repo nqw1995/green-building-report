@@ -548,11 +548,88 @@
   }
   function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
   function r1(n) { return Math.round(n); }   /* 条文得分按整数计分；总分 Q 在 totals() 里保留一位小数 */
+  function clearToastTimer() { clearTimeout(toastEl._h); toastEl._h = null; }
   function toast(msg) {
+    clearToastTimer();
+    toastAction._expire = null;
     toastEl.textContent = msg;
     toastEl.classList.add('show');
-    clearTimeout(toastEl._h);
     toastEl._h = setTimeout(function () { toastEl.classList.remove('show'); }, 1900);
+  }
+  function toastAction(msg, btnText, onAct, ms, onExpire) {
+    clearToastTimer();
+    toastEl.textContent = '';
+    var txt = document.createElement('span');
+    txt.textContent = msg;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-act';
+    btn.textContent = btnText;
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearToastTimer();
+      toastAction._expire = null;
+      try { if (onAct) onAct(); } catch (err) { }
+    });
+    toastEl.appendChild(txt);
+    toastEl.appendChild(btn);
+    toastEl.classList.add('show');
+    toastAction._expire = onExpire || null;
+    toastEl._h = setTimeout(function () {
+      toastEl.classList.remove('show');
+      var f = toastAction._expire;
+      toastAction._expire = null;
+      if (f) { try { f(); } catch (e) { } }
+    }, ms || 8000);
+  }
+  var UNDO_LAST = null, UNDO_SEQ = 0;
+  function snapshotClauses(ids) {
+    var out = {};
+    (ids || []).forEach(function (id) {
+      var st = S && S.c && S.c[id];
+      out[id] = st ? JSON.stringify(st) : '';
+    });
+    return out;
+  }
+  function undoSnapshotChanged(snap) {
+    return Object.keys(snap || {}).some(function (id) {
+      var st = S && S.c && S.c[id];
+      return (st ? JSON.stringify(st) : '') !== snap[id];
+    });
+  }
+  function restoreUndoSnapshot(snap) {
+    if (!snap || !S) return;
+    if (!S.c) S.c = {};
+    Object.keys(snap).forEach(function (id) {
+      if (snap[id]) {
+        try { S.c[id] = JSON.parse(snap[id]); } catch (e) { }
+      } else delete S.c[id];
+    });
+    save();
+    var y = 0; try { y = window.scrollY || 0; } catch (e) { }
+    if (typeof refreshTopNav === 'function') refreshTopNav();
+    if (CUR && CUR.page === 'clause' && CUR.id) renderClauseIfCurrent(CUR.id);
+    else if (CUR && CUR.page === 'home' && typeof renderHome === 'function') renderHome();
+    else if (CUR && CUR.page === 'chapter' && CUR.code && typeof renderChapter === 'function') renderChapter(CUR.code);
+    try { window.scrollTo(0, y); } catch (e) { }
+    toast('已撤销');
+  }
+  function runUndoable(ids, action, msg, force) {
+    var snap = snapshotClauses(ids);
+    action();
+    if (!force && !undoSnapshotChanged(snap)) return false;
+    var seq = ++UNDO_SEQ;
+    UNDO_LAST = { seq: seq, snap: snap };
+    toastAction(msg, '撤销', function () {
+      if (!UNDO_LAST || UNDO_LAST.seq !== seq) return;
+      var s = UNDO_LAST.snap;
+      UNDO_LAST = null;
+      restoreUndoSnapshot(s);
+    }, 8000, function () {
+      if (UNDO_LAST && UNDO_LAST.seq === seq) UNDO_LAST = null;
+    });
+    return true;
   }
   function spanSum(cells) { var n = 0; for (var i = 0; i < cells.length; i++) n += cells[i].s || 1; return n; }
   function dateStr() {
@@ -3083,7 +3160,9 @@
       },
       touch: save,
       lastImp: function () { return LASTIMP; },
-      expHtml: function (id) { return expHtml(id); }
+      expHtml: function (id) { return expHtml(id); },
+      materialsData: collectMaterialsSummary,
+      exportMaterials: exportMaterialsSummary
     };
   } catch (e) { }
 
@@ -3703,7 +3782,7 @@ function aiEnsureDom() {
   /* ============ 表单类条文：按报告自己的标签填，不预设字段名 ============
      模型只输出 {报告标签: 值}，标签从 ev 里自动生成（题干/选项/表格表头），
      软件按标签对回具体输入框。6.1.2 / 6.1.3 / 6.1.4 / 6.2.3 用这套，后面扩条文不用再写字段映射。 */
-  var AI_FORM_IDS = ['6.1.2', '6.1.3', '6.1.4', '6.2.3', '6.2.1', '6.2.4', '7.1.2', '7.2.6', '7.1.1', '7.2.4', '7.2.8'];
+  var AI_FORM_IDS = ['6.1.2', '6.1.3', '6.1.4', '6.2.3', '6.2.1', '6.2.4', '7.1.2', '7.2.6', '7.1.1', '7.2.4', '7.2.8', '7.2.10', '8.1.4', '8.2.5', '9.2.1'];
   var AI_FORM_CACHE = {};
   function aiFormClean(s) {
     return String(s == null ? '' : s).replace(/\s+/g, ' ')
@@ -3812,6 +3891,8 @@ function aiEnsureDom() {
       seen[it.group] = 1; return true;
     });
     out.items.forEach(function (it) { if (it.kind === 'choice') it.items = out.groups[it.group].items; });
+    /* 8.1.4 / 8.2.5 的简要说明 / 屋面道路衔接 / 地下室顶板说明不识别，只留数值和统计表；9.2.1 的简要说明也不识别 */
+    if (id === '8.1.4' || id === '8.2.5' || id === '9.2.1') out.items = out.items.filter(function (it) { return !(it.kind === 'text' && /^n\d+$/.test(it.key)); });
     AI_FORM_CACHE[id] = out;
     return out;
   }
@@ -3826,9 +3907,31 @@ function aiEnsureDom() {
         if (x.thermal) {
           return '热工表[行：' + x.rows.join('/') + '。每行按类型分三条，行对象写 {"热工参数":"行名","类型":"Ⅰ或Ⅱ或Ⅲ（报告没写就省略）","参评建筑":数值,"参照建筑":数值}，只写报告里有的]';
         }
+        if (id === '9.2.1') {
+          return '表[行：' + x.rows.join('/') + '；列：' + x.headers.join('/') +
+            '。只取供暖空调部分（供暖、供冷、风机、总能耗），总能耗取“采暖空调电耗/供暖空调系统能耗”合计；' +
+            '不要照明电耗、单位面积全年总能耗、7.2.4 围护/负荷数据。' +
+            '原文两列若是“设计建筑 参照建筑 节能率”，设计建筑填“实际建筑”、参照建筑填“参照建筑（限值）”；' +
+            '数值照抄原文不要自己乘面积，在表对象写 "源单位":"kWh" 或 "kWh/(㎡·a)"（每平米值就写后者）；' +
+            '报告明确写了本次参评建筑面积时在表对象写 "参评面积":数值（㎡），没有就省略，不要拿总建筑面积；' +
+            '“能耗降低幅度”行给 实际建筑=百分数（不带%），没写明就用总能耗按（参照-实际）/参照×100 算；没有的项省略]';
+        }
         if (id === '7.2.8') {
           return '表[行：' + x.rows.join('/') + '；列：' + x.headers.join('/') + '。能耗降低幅度 =（约束值-实际值）/约束值×100，报告给了就直接抄；' +
             '一栋楼一张表，多栋楼就输出多个 tables，每张表可带 "building":"1栋" 这样的楼栋名]';
+        }
+        if (id === '7.2.10') {
+          return '表[列：' + x.headers.join('/') + '。每行一件器具：用水器具名称照抄原表名称（如坐便器/蹲便器/小便器/水嘴/水龙头/淋浴器等）；' +
+            '用水器具数量、节水器具数量写数字；节水器具参数及特点照抄原文；水效等级只写“1级”“2级”或“3级”；' +
+            '同一器具不同水效等级分多行写，原文没有的列省略]';
+        }
+        if (id === '8.1.4' || id === '8.2.5') {
+          if (id === '8.2.5' && x.bi === 14) {
+            return '表[列：序号/透水铺装类型/面积（m2）。rows 每行 {"透水铺装类型":"透水地砖","面积（m2）":2214.84}；' +
+              '只输出报告明确给出面积的透水铺装行；类型名只写 植草砖/透水沥青/透水混凝土/透水地砖/其他（透水砖归透水地砖）；不要输出序号、合计、硬质铺装总面积、比例行]';
+          }
+          return '表[列：序号/绿色雨水基础设施类型/面积（m2）。rows 每行 {"绿色雨水基础设施类型":"雨水花园","面积（m2）":652.10}；' +
+            '只输出报告明确给出面积的设施行；类型名只写 雨水花园/下凹式绿地/植被浅沟/雨水截留设施/渗透设施/雨水塘/雨水湿地/景观水体/多功能调蓄设施/其他（植草沟归植被浅沟，下沉/下凹绿地归下凹式绿地）；不要输出序号、合计、场地绿地面积、占比行]';
         }
         return '表[行：' + x.rows.join('/') + '；列：' + x.headers.join('/') + ']';
       }).join('；');
@@ -4005,6 +4108,148 @@ function aiEnsureDom() {
       n++; done.push((vals[0] || '第 ' + (n) + ' 行') + '：' + vals.filter(function (x) { return x; }).join(' / '));
     });
     return { n: n, done: done, miss: miss };
+  }
+  /* ===== 8.1.4 / 8.2.5：按第二列“类型名”写统计表，第一列是序号不能按首列对行 ===== */
+  function aiHmNum(v) {
+    if (v == null) return null;
+    var s = String(v).replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 65248); }).replace(/[,，\s]/g, '').replace(/[^\d.\-]/g, '');
+    if (!s || s === '.' || s === '-') return null;
+    var n = parseFloat(s);
+    return isFinite(n) ? n : null;
+  }
+  function aiHmTypeRow(name, isPave) {
+    var s = String(name == null ? '' : name).replace(/\s+/g, '').replace(/^\d+[.、)）]?/, '').replace(/[:：]/g, '').replace(/面积$/, '');
+    if (!s) return -1;
+    if (isPave) {
+      if (/^(?:其他|其它)$/.test(s)) return 4;
+      if (/^植草砖/.test(s)) return 0;
+      if (/^透水沥青/.test(s)) return 1;
+      if (/^透水混凝土/.test(s)) return 2;
+      if (/^(?:透水地砖|透水砖)/.test(s)) return 3;
+      return -1;
+    }
+    if (/^(?:其他|其它)$/.test(s)) return 9;
+    if (/^雨水花园/.test(s)) return 0;
+    if (/^(?:下凹式绿地|下凹绿地|下沉式绿地|下沉绿地)/.test(s)) return 1;
+    if (/^(?:植被浅沟|植草沟)/.test(s)) return 2;
+    if (/^(?:雨水截留设施|截留设施)/.test(s)) return 3;
+    if (/^渗透设施/.test(s)) return 4;
+    if (/^雨水塘/.test(s)) return 5;
+    if (/^雨水湿地/.test(s)) return 6;
+    if (/^景观水体/.test(s)) return 7;
+    if (/^多功能调蓄设施/.test(s)) return 8;
+    return -1;
+  }
+  function aiWriteHmTable(id, bi, rows) {
+    var st = cs(id), ev = st.ev || (st.ev = {}), done = [], miss = [], n = 0;
+    var isPave = (id === '8.2.5' && bi === 14);
+    var names = isPave ? ['植草砖', '透水沥青', '透水混凝土', '透水地砖', '其他']
+      : ['雨水花园', '下凹式绿地', '植被浅沟', '雨水截留设施', '渗透设施', '雨水塘', '雨水湿地', '景观水体', '多功能调蓄设施', '其他'];
+    (rows || []).forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      var type = '', area = null;
+      Object.keys(row).forEach(function (k) {
+        var v = row[k];
+        if (v == null || String(v).trim() === '') return;
+        var kn = aiFormNorm(k);
+        if (/序号/.test(kn)) return;
+        if (/面积|数量/.test(kn)) { if (area == null) area = aiHmNum(v); return; }
+        if (/类型|名称|设施|项目|种类/.test(k)) {
+          if (!type && aiHmNum(v) == null) type = String(v);
+          return;
+        }
+        if (!type && typeof v === 'string' && aiHmNum(v) == null) { type = String(v); return; }
+        if (area == null && aiHmNum(v) != null) area = aiHmNum(v);
+      });
+      if (!type) {
+        Object.keys(row).forEach(function (k) {
+          var kn = aiFormNorm(k);
+          if (type || /序号|面积|数量/.test(kn)) return;
+          if (aiHmNum(row[k]) == null) type = String(row[k] == null ? '' : row[k]).trim();
+        });
+      }
+      if (area == null) {
+        Object.keys(row).forEach(function (k) {
+          if (area != null || /序号/.test(aiFormNorm(k))) return;
+          var v = aiHmNum(row[k]);
+          if (v != null) area = v;
+        });
+      }
+      if (!type) { miss.push('表格行缺类型名'); return; }
+      if (area == null) { miss.push(type + '缺面积'); return; }
+      var r = aiHmTypeRow(type, isPave);
+      if (r < 0) { miss.push((isPave ? '透水铺装类型' : '设施类型') + '对不上：' + type); return; }
+      var key = 't' + bi + '_' + r + '_2_1';
+      var val = String(Math.round(area * 100) / 100);
+      var has = String(ev[key] == null ? '' : ev[key]).trim();
+      if (has !== '') {
+        if (has !== val) miss.push(names[r] + ' 已有内容未覆盖（原值 ' + has + '，新值 ' + val + '）');
+        return;
+      }
+      ev[key] = val;
+      n++; done.push(names[r] + ' ' + val + '㎡');
+    });
+    return { n: n, done: done, miss: miss };
+  }
+  /* 8.1.4 / 8.2.5 识别后的归一与补算：总面积、绿地面积、比例互推，汇总行同步，8.2.5 落第 1 / 4 款得分 */
+  function aiHmPost(id) {
+    var st = cs(id), ev = st.ev || (st.ev = {});
+    function nval(k) {
+      var s = String(ev[k] == null ? '' : ev[k]).replace(/[,，\s]/g, '').trim();
+      if (!s) return null;
+      var v = parseFloat(s.replace(/[^\d.\-]/g, ''));
+      return isFinite(v) ? v : null;
+    }
+    function fill(k, v) {
+      if (v == null || !isFinite(v)) return;
+      if (String(ev[k] == null ? '' : ev[k]).trim() === '') ev[k] = String(Math.round(v * 100) / 100);
+    }
+    var isPave = (id === '8.2.5');
+    var kt = isPave ? 'm1_0' : 'm5_0', kg = isPave ? 'm2_0' : 'm6_0', kr = isPave ? 'm3_0' : 'm7_0';
+    var tb = isPave ? 5 : 9;
+    var total = nval(kt), green = nval(kg), ratio = nval(kr);
+    if (total == null) {
+      var sum = 0, any = false;
+      for (var r0 = 0; r0 < 10; r0++) {
+        var tv = nval('t' + tb + '_' + r0 + '_2_1');
+        if (tv != null) { sum += tv; any = true; }
+      }
+      if (any) { total = Math.round(sum * 100) / 100; fill(kt, total); }
+    }
+    if (ratio == null && total != null && green != null && green > 0) { ratio = Math.round(total / green * 10000) / 100; fill(kr, ratio); }
+    if (green == null && total != null && ratio != null && ratio > 0) { green = Math.round(total / (ratio / 100) * 100) / 100; fill(kg, green); }
+    if (total == null && green != null && ratio != null && ratio > 0) { total = Math.round(green * ratio / 100 * 100) / 100; fill(kt, total); }
+    fill('t' + tb + '_10_2_1', total);
+    fill('t' + tb + '_11_2_1', green);
+    fill('t' + tb + '_12_2_1', ratio);
+    var out = { total: total, green: green, ratio: ratio };
+    if (isPave) {
+      var pTotal = nval('m10_0'), hard = nval('m11_0'), pRatio = nval('m12_0');
+      if (pTotal == null) {
+        var ps = 0, pa = false;
+        for (var r1 = 0; r1 < 5; r1++) {
+          var pv = nval('t14_' + r1 + '_2_1');
+          if (pv != null) { ps += pv; pa = true; }
+        }
+        if (pa) { pTotal = Math.round(ps * 100) / 100; fill('m10_0', pTotal); }
+      }
+      if (hard == null) { hard = nval('t14_7_2_1'); if (hard != null) fill('m11_0', hard); }
+      if (pRatio == null) { pRatio = nval('t14_8_2_1'); if (pRatio != null) fill('m12_0', pRatio); }
+      if (pRatio == null && pTotal != null && hard != null && hard > 0) { pRatio = Math.round(pTotal / hard * 10000) / 100; fill('m12_0', pRatio); }
+      if (hard == null && pTotal != null && pRatio != null && pRatio > 0) { hard = Math.round(pTotal / (pRatio / 100) * 100) / 100; fill('m11_0', hard); }
+      if (pTotal == null && hard != null && pRatio != null && pRatio > 0) { pTotal = Math.round(hard * pRatio / 100 * 100) / 100; fill('m10_0', pTotal); }
+      fill('t14_7_2_1', hard);
+      fill('t14_8_2_1', pRatio);
+      var sc = (window.GBRules && __RULES && __RULES.hmScore825) ? __RULES.hmScore825(ratio, pRatio) : { s1: null, s4: null };
+      if (sc.s1 != null || sc.s4 != null) {
+        st.s = st.s || [];
+        if (sc.s1 != null) st.s[0] = String(sc.s1);
+        if (sc.s4 != null) st.s[3] = String(sc.s4);
+        st.ql = 's'; st.q = '';
+      }
+      out.pTotal = pTotal; out.hard = hard; out.pRatio = pRatio; out.sc = sc;
+    }
+    return out;
   }
   /* 热工表（7.1.1 / 7.2.4）：首列跨 4 列合并，参评建筑固定是第 5/6/7 列（类型Ⅰ/Ⅱ/Ⅲ），
      参照建筑第 8 列，7.1.1 第 9 列是「是否满足」、7.2.4 第 9 列是「性能提高比例」。
@@ -4386,6 +4631,148 @@ function aiEnsureDom() {
     st.s = st.s || [];
     if (!String(st.s[0] || '').trim() || String(st.s[0]) === String(st.ai728Score || '')) { st.s[0] = String(t728ScoreFromRate(rate)); st.ai728Score = String(st.s[0]); st.ql = 's'; st.q = ''; }
   }
+  /* 9.2.1 供暖空调能耗表：模型按 9.2.1 五行表输出，源值照抄 7.2.8/BESI 计算书；
+     源单位是 kWh/(㎡·a) 且给了本次参评面积时乘面积折算年 kWh，没有面积只填降低幅度并判分。 */
+  function aiWrite921(tables, item, rawText) {
+    var st = cs('9.2.1'), ev = st.ev || (st.ev = {});
+    var done = [], miss = [], n = 0, srcInfo = null;
+    function rawInfo() {
+      if (!srcInfo) srcInfo = (__RULES && __RULES.parse921) ? __RULES.parse921(rawText || '') : { area: null, perArea: false };
+      return srcInfo;
+    }
+    function normUnit(s) { return String(s == null ? '' : s).replace(/\s+/g, '').replace(/／/g, '/').toLowerCase(); }
+    function isAreaUnit(s) {
+      var u = normUnit(s);
+      return /kwh\/.*(?:㎡|m2|m²|平方米|m\^?2|m˙?2)|(?:㎡|m2|m²|平方米)\/kwh/.test(u);
+    }
+    var f = (item && item.fields) || {};
+    var globalUnit = '', globalArea = null;
+    Object.keys(f).forEach(function (k) {
+      if (/(?:源单位|能耗单位)$/.test(k) && !globalUnit) globalUnit = String(f[k] == null ? '' : f[k]);
+      if (/参评面积/.test(k) && globalArea == null) globalArea = aiHmNum(f[k]);
+    });
+    var names = ['供暖', '供冷', '风机', '总能耗'];
+    function fillCell(k, val, label) {
+      var sval = String(Math.round((+val) * 100) / 100);
+      var cur = String(ev[k] == null ? '' : ev[k]).trim();
+      if (cur !== '') {
+        var cn = t726Num(cur), vn = t726Num(sval);
+        if (cn != null && vn != null && Math.abs(cn - vn) < 0.005) return false;
+        miss.push(label + ' 已有内容未覆盖（原值 ' + cur + '，新值 ' + sval + '）');
+        return false;
+      }
+      ev[k] = sval;
+      return true;
+    }
+    (tables || []).forEach(function (t, ti) {
+      if (!t || !Array.isArray(t.rows) || !t.rows.length) return;
+      var tSrc = String(t['源单位'] || t['能耗单位'] || t['sourceUnit'] || '').trim();
+      var tPlain = String(t['单位'] || '').trim();
+      var area = aiHmNum(t['参评面积'] != null ? t['参评面积'] : (t['建筑面积'] != null ? t['建筑面积'] : globalArea));
+      var areaFromTable = area != null;
+      if (area == null && rawInfo().area != null) area = rawInfo().area;
+      t.rows.forEach(function (row) {
+        if (!row || typeof row !== 'object') return;
+        var name = '', refV = null, actV = null, rateV = null, rowSrc = '', rowPlain = '';
+        Object.keys(row).forEach(function (k) {
+          var v = row[k];
+          if (v == null || String(v).trim() === '') return;
+          var ks = String(k).trim();
+          if (/用能类别|分项|类别|项目|名称|行名/.test(ks)) {
+            if (!name && aiHmNum(v) == null) name = String(v);
+            return;
+          }
+          if (/参评面积|建筑面积/.test(ks)) {
+            var av = aiHmNum(v);
+            if (av != null && area == null) { area = av; areaFromTable = true; }
+            return;
+          }
+          if (/源单位|能耗单位|sourceUnit/i.test(ks)) { if (!rowSrc) rowSrc = String(v); return; }
+          if (/^单位$/.test(ks)) { if (!rowPlain) rowPlain = String(v); return; }
+          if (/降低幅度|降幅|节能率|百分比|比例/.test(ks)) { var rv = aiHmNum(v); if (rv != null) rateV = rv; return; }
+          if (/参照|限值|约束|基准/.test(ks)) { if (refV == null) refV = v; return; }
+          if (/实际|设计|参评|本建筑/.test(ks)) { if (actV == null) actV = v; return; }
+          if (!name && typeof v === 'string' && aiHmNum(v) == null && /供暖|供冷|风机|总能耗|降低/.test(v)) name = v;
+        });
+        var su = rowSrc || tSrc || (rowPlain && !/^kwh$/i.test(normUnit(rowPlain)) ? rowPlain : '') ||
+          (tPlain && !/^kwh$/i.test(normUnit(tPlain)) ? tPlain : '') || globalUnit;
+        var knownUnit = !!su;
+        var perArea = knownUnit ? isAreaUnit(su) : !!rawInfo().perArea;
+        var sLab = String(name || '').replace(/\s+/g, '');
+        var kind = -1;
+        if (/能耗降低幅度|降低幅度|降幅|节能率/.test(sLab)) kind = 4;
+        else if (/总能耗|供暖空调|采暖空调|空调系统|暖通空调/.test(sLab)) kind = 3;
+        else if (/供暖|采暖/.test(sLab) && !/空调/.test(sLab)) kind = 0;
+        else if (/供冷|制冷/.test(sLab) && !/空调/.test(sLab)) kind = 1;
+        else if (/风机|通风/.test(sLab)) kind = 2;
+        if (kind < 0 && !sLab) {
+          if (rateV != null) kind = 4;
+          else if (actV != null || refV != null) {
+            var jk = Object.keys(row).filter(function (k) { return /供暖|供冷|风机|总能耗|降低/.test(String(k)); })[0];
+            if (jk) { sLab = jk.replace(/\s+/g, ''); if (/降低/.test(sLab)) kind = 4; else if (/总能耗|空调/.test(sLab)) kind = 3; else if (/供暖|采暖/.test(sLab)) kind = 0; else if (/供冷|制冷/.test(sLab)) kind = 1; else if (/风机/.test(sLab)) kind = 2; if (kind !== 4 && actV == null) actV = row[jk]; }
+          }
+        }
+        if (kind < 0) { miss.push('能耗行对不上：' + (name || Object.keys(row).join('/'))); return; }
+        if (kind === 4) {
+          var rnum = rateV != null ? rateV : (actV != null ? aiHmNum(actV) : (refV != null ? aiHmNum(refV) : null));
+          if (rnum == null || !isFinite(rnum)) { miss.push('能耗降低幅度缺数值'); return; }
+          var w4 = 0;
+          if (fillCell('t2_4_3_1', rnum, '能耗降低幅度')) w4++;
+          if (String(ev['t2_4_2_1'] == null ? '' : ev['t2_4_2_1']).trim() === '') ev['t2_4_2_1'] = '/';
+          if (w4) { n++; done.push('能耗降低幅度 ' + t726Fmt(rnum, 2) + '%'); }
+          return;
+        }
+        var refN = refV != null ? aiHmNum(refV) : null;
+        var actN = actV != null ? aiHmNum(actV) : null;
+        if ((refN == null && actN == null) || (refN != null && !isFinite(refN)) || (actN != null && !isFinite(actN))) {
+          miss.push(names[kind] + '缺数值'); return;
+        }
+        if (perArea) {
+          if (area == null) {
+            miss.push(names[kind] + ' 缺本次参评面积，未折算为 kWh');
+            return;
+          }
+          if (refN != null) refN = refN * area;
+          if (actN != null) actN = actN * area;
+        }
+        var wr = 0, rowParts = [];
+        if (refN != null && fillCell('t2_' + kind + '_2_1', refN, names[kind] + ' 参照建筑')) { wr++; rowParts.push('参照 ' + t726Fmt(refN, 2)); }
+        if (actN != null && fillCell('t2_' + kind + '_3_1', actN, names[kind] + ' 实际建筑')) { wr++; rowParts.push('实际 ' + t726Fmt(actN, 2)); }
+        if (wr) {
+          n++;
+          done.push(names[kind] + (perArea ? '（按参评面积折算年 kWh）' : '') + '：' + rowParts.join(' / '));
+        } else if (rowParts.length) {
+          /* 已有两列内容一致时静默跳过；不一致已在 fillCell 记 miss */
+        }
+      });
+    });
+    return { n: n, done: done, miss: miss };
+  }
+  /* 9.2.1 收尾：缺总能耗时按三分项相加；按总能耗/表内降幅重算并落分（不覆盖已有人工分） */
+  function ai921Post() {
+    var st = cs('9.2.1'), ev = st.ev || (st.ev = {});
+    function nv(k) { var v = t726Num(ev[k]); return v != null && isFinite(v) ? v : null; }
+    function setIfEmpty(k, s) { if (String(ev[k] == null ? '' : ev[k]).trim() === '') ev[k] = s; }
+    var tr = nv('t2_3_2_1'), ta = nv('t2_3_3_1');
+    if (tr == null || ta == null) {
+      var r0 = nv('t2_0_2_1'), a0 = nv('t2_0_3_1'), r1 = nv('t2_1_2_1'), a1 = nv('t2_1_3_1'), r2 = nv('t2_2_2_1'), a2 = nv('t2_2_3_1');
+      if (tr == null && r0 != null && r1 != null && r2 != null) { tr = Math.round((r0 + r1 + r2) * 100) / 100; setIfEmpty('t2_3_2_1', t726Fmt(tr, 2)); }
+      if (ta == null && a0 != null && a1 != null && a2 != null) { ta = Math.round((a0 + a1 + a2) * 100) / 100; setIfEmpty('t2_3_3_1', t726Fmt(ta, 2)); }
+    }
+    var rate = nv('t2_4_3_1');
+    if (rate == null && tr != null && tr > 0 && ta != null) rate = Math.round((1 - ta / tr) * 10000) / 100;
+    if (rate == null) return;
+    setIfEmpty('t2_4_3_1', t726Fmt(rate, 2));
+    setIfEmpty('t2_4_2_1', '/');
+    var sc = (__RULES && __RULES.score921) ? __RULES.score921(rate) : 0;
+    st.s = st.s || [];
+    var cur = String(st.s[0] == null ? '' : st.s[0]).trim();
+    if (!cur || cur === String(st.ai921Score == null ? '' : st.ai921Score)) {
+      st.s[0] = String(sc);
+      st.ai921Score = String(sc);
+      st.ql = 's'; st.q = '';
+    }
+  }
   /* 6.1.3 停车位表：限值跟设计值走；充电桩车位低于总停车数 30% 时按 30% 填 */
   function ai613Post() {
     var st = cs('6.1.3'), ev = st.ev || {};
@@ -4469,6 +4856,57 @@ function aiEnsureDom() {
     t726Recalc(ev, false);
     t726Score(ev);
   }
+  /* 7.2.10 收尾：水效等级归一成「1级/2级/3级」；1/2 级缺少节水器具数量时按同数量补；
+     器具类型 / 采用节水器具未选时按表格补勾；按模板三档重算得分 */
+  function ai7210Post() {
+    var st = cs('7.2.10'), ev = st ? (st.ev || (st.ev = {})) : null;
+    if (!st || !ev) return;
+    var c = BY['7.2.10'], b = c && c.ev && c.ev[10];
+    if (!b) return;
+    var seq = tbSeq(b, 10, st, '7.2.10').filter(function (e) { return e.key !== 'H' && e.cells && e.cells.length >= 2; });
+    var rows = [], types = {}, hasAny = false;
+    function rid(x) { return x.base != null ? x.base : x.key; }
+    function cell(k, ci) { var v = ev['t10_' + k + '_' + ci + '_1']; return v == null ? '' : String(v).trim(); }
+    function num(v) {
+      var s = String(v || '').replace(/[,，\s]/g, '').replace(/[（(）)]/g, '');
+      if (!s || /级|水效|效率|等级/.test(s)) return null;
+      s = s.replace(/(?:套|个|只|组|件|具|台|处)$/, '');
+      var m = s.match(/^(\d+(?:\.\d+)?)/);
+      if (!m) return null;
+      var x = parseFloat(m[1]);
+      return isFinite(x) && x > 0 ? x : null;
+    }
+    seq.forEach(function (e) {
+      var k = rid(e), name = cell(k, 0), gs = cell(k, 4), tRaw = cell(k, 1), sRaw = cell(k, 3);
+      var g = __RULES.m7210Grade(gs);
+      if (g != null && gs !== (g + '级')) ev['t10_' + k + '_4_1'] = g + '级';
+      var tq = num(tRaw), sq = num(sRaw);
+      if (g != null && (g === 1 || g === 2) && sq == null && tq != null && sRaw === '') {
+        ev['t10_' + k + '_3_1'] = String(tq); sq = tq;
+      }
+      if (!name && tq == null && sq == null && g == null && !tRaw && !sRaw) return;
+      hasAny = true;
+      if (name) {
+        types[__RULES.m7210Type(name)] = 1;
+        rows.push({ name: name, total: tq, sav: sq, grade: g });
+      } else if (tq != null || g != null) {
+        rows.push({ name: '未命名', total: tq, sav: sq, grade: g });
+      }
+    });
+    if (!hasAny) return;
+    var hasTypeSel = false;
+    for (var j = 0; j < 5; j++) if (String(ev['o5_' + j] || '').trim() !== '') hasTypeSel = true;
+    if (!hasTypeSel) Object.keys(types).forEach(function (ti) { ev['o5_' + ti] = '√'; });
+    if (!String(ev.o8_0 || '').trim() && !String(ev.o8_1 || '').trim()) {
+      if (rows.some(function (r) { return r.grade === 1 || r.grade === 2; })) ev.o8_0 = '√';
+    }
+    var sc = __RULES.m7210Score(rows);
+    if (sc && sc.score != null) {
+      st.s = st.s || [];
+      st.s[0] = String(sc.score);
+      st.ql = 's'; st.q = '';
+    }
+  }
   /* 6.2.3 按已填数据落分：住宅 6 项距离/商业（4 项 5 分、6 项 10 分），公建 5 项（3 项 5 分、5 项 10 分） */
   function ai623Score() {
     var st = cs('6.2.3'), ev = st.ev || (st.ev = {}), resN = 0, pubN = 0;
@@ -4498,13 +4936,45 @@ function aiEnsureDom() {
   function aiDirectForm(id, item, name, rawText, fileKey) {
     var done = [], miss = [], n = 0;
     var fk = fileKey || textHash(normDocText(String(rawText || '')));
-    var fr = aiFillForm(id, item.fields || {});
+    var flds921 = item.fields || {};
+    if (id === '9.2.1') {
+      flds921 = Object.assign({}, flds921);
+      Object.keys(flds921).forEach(function (k) { if (/参评面积|源单位|能耗单位/.test(k)) delete flds921[k]; });
+    }
+    var fr = aiFillForm(id, flds921);
     n += fr.n; done = done.concat(fr.done); miss = miss.concat(fr.miss);
     if (Array.isArray(item.tables) && item.tables.length) {
       if (id === '7.2.8') {
         /* 7.2.8 每张表是一栋楼：分别占表，不能把多栋楼的数据混进一张表 */
         var w8 = aiWrite728(item.tables, fk);
         n += w8.n; done = done.concat(w8.done); miss = miss.concat(w8.miss);
+      } else if (id === '9.2.1') {
+        var w9 = aiWrite921(item.tables, item, rawText);
+        n += w9.n; done = done.concat(w9.done); miss = miss.concat(w9.miss);
+      } else if (id === '8.1.4' || id === '8.2.5') {
+        /* 8.1.4 / 8.2.5 的表首列是序号、第二列是类型名：按类型名定位行；8.2.5 区分绿色雨水设施表 t5 与透水铺装表 t14 */
+        var hmGroups = {}, hmOrder = [];
+        item.tables.forEach(function (t) {
+          if (!t || !Array.isArray(t.rows) || !t.rows.length) return;
+          var tableTxt = JSON.stringify(t).slice(0, 1200);
+          var tablePave = /透水铺装|植草砖|透水沥青|透水混凝土|透水地砖|透水砖/.test(tableTxt);
+          t.rows.forEach(function (row) {
+            if (!row || typeof row !== 'object') return;
+            var bi = 9;
+            if (id === '8.2.5') {
+              var rowTxt = Object.keys(row).map(function (k) { return k + ' ' + String(row[k] == null ? '' : row[k]); }).join(' ');
+              var isPave = /植草砖|透水沥青|透水混凝土|透水地砖|透水砖/.test(rowTxt) ||
+                (/(?:其他|其它)/.test(rowTxt) && tablePave && !/雨水花园|下凹|下沉|植草沟|植被浅沟|雨水塘|雨水湿地|景观水体|多功能/.test(rowTxt));
+              bi = isPave ? 14 : 5;
+            }
+            if (!hmGroups[bi]) { hmGroups[bi] = []; hmOrder.push(bi); }
+            hmGroups[bi].push(row);
+          });
+        });
+        hmOrder.forEach(function (bi) {
+          var wr = aiWriteHmTable(id, bi, hmGroups[bi]);
+          n += wr.n; done = done.concat(wr.done); miss = miss.concat(wr.miss);
+        });
       } else {
       var tg = aiFormTargets(id);
       /* 一张 items 里可能混着两张表的数据（公交站/轨道站、共享/开放设施），按每一行的键名分表 */
@@ -4570,8 +5040,11 @@ function aiEnsureDom() {
     if (id === '7.1.1') t711RecomputeSat(cs('7.1.1'));
     if (id === '7.1.2') ai712Post(rawText);
     if (id === '7.2.6') ai726Post();
+    if (id === '7.2.10') ai7210Post();
     if (id === '7.2.4') ai724Post(rawText);
     if (id === '7.2.8' && !(Array.isArray(item.tables) && item.tables.length)) ai728Post();
+    if (id === '9.2.1') ai921Post();
+    if (id === '8.1.4' || id === '8.2.5') aiHmPost(id);
     if (id === '6.2.3') {
       var s6 = ai623Score();
       done.push('落分：' + (s6.side === 'p' ? '公建' : '住宅') + ' ' + s6.sc + ' 分（公建 ' + s6.pubN + ' 项 / 住宅 ' + s6.resN + ' 项）');
@@ -4594,7 +5067,7 @@ function aiEnsureDom() {
         }
       }
     }
-    return { n: n, done: done, miss: n ? [] : miss };
+    return { n: n, done: done, miss: (n && id !== '9.2.1') ? [] : miss };
   }
   /* 多段模型结果合并：只补空字段，不覆盖前面已经识别到的值 */
   function aiMergeObj(dst, src) {
@@ -4720,7 +5193,9 @@ function aiEnsureDom() {
                 ? '模型直接识别并写入 5.2.8 采光达标面积 / 总面积 / 达标比例与得分，请核对'
                 : id === '5.2.10'
                   ? '模型直接识别并写入 5.2.10 通风表（住宅按房间、公建按分析区域，按表头对列），请核对'
-                  : AI_FORM_IDS.indexOf(id) >= 0
+                  : id === '9.2.1'
+                    ? '模型直接识别并写入 9.2.1 供暖空调能耗表；只取供暖空调分项，按本次参评面积折算年 kWh，按 20/30/40/50/60% 落 10/15/20/25/30 分，请核对'
+                    : AI_FORM_IDS.indexOf(id) >= 0
                     ? '模型按报告标签直接填 ' + id + '（表单/表格按标签对位），请核对'
                     : '模型直接识别并写入 5.1.4 构件隔声量，并同步 5.2.6 / 5.2.7 得分';
     LASTIMP = {
@@ -4934,6 +5409,7 @@ function aiEnsureDom() {
     { id: '5.1.1', re: /甲醛|苯|甲苯|TVOC|挥发性有机物|污染物浓度/ },
     { id: '5.2.1', re: /PM2\.5|PM10|颗粒物|空气污染物|污染物浓度/ },
     { id: '5.1.4', re: /隔声量|构件隔声|隔声性能|撞击声|背景噪声|DnT|LnT/i },
+    { id: '5.2.6', re: /背景噪声|室内噪声级|外部噪声源|建筑设备噪声|噪声计算分析|室内声环境分析/ },
     { id: '5.2.7', re: /隔声量|构件隔声|隔声性能|撞击声|背景噪声|DnT|LnT/i },
     { id: '5.1.5', re: /照度|照明|眩光|均匀度|功率密度|LPD|UGR/ },
     { id: '7.2.7', re: /照明功率密度|LPD|照度标准值|灯具效率|变压器|照明/ },
@@ -4955,7 +5431,11 @@ function aiEnsureDom() {
     { id: '7.2.4', re: /传热系数|太阳得热系数|SHGC|热工性能|保温/ },
     { id: '7.2.6', re: /风机|水泵|输配|末端|全压效率|输送能效比|耗电输热比/ },
     { id: '7.2.8', re: /能耗计算书|建筑能耗|节能率|单位面积.{0,8}能耗/ },
-    { id: '8.2.2', re: /年径流总量控制率|雨水径流|海绵城市|设计控制雨量|调蓄/ }
+    { id: '9.2.1', re: /供暖空调.{0,16}能耗|采暖空调电耗|空调照明系统节能率|用能类别.{0,20}参照建筑|9\.2\.1.{0,20}(?:能耗|节能率)/ },
+    { id: '7.2.10', re: /卫生器具|用水器具|水效等级|用水效率等级|坐便器|蹲便器|大便器|小便器|小便斗|水嘴|水龙头|淋浴器|淋浴花洒|花洒|冲洗阀/ },
+    { id: '8.2.2', re: /年径流总量控制率|雨水径流|海绵城市|设计控制雨量|调蓄/ },
+    { id: '8.1.4', re: /海绵城市|绿色雨水基础设施|雨水花园|下凹式绿地|下沉式绿地|下沉绿地|雨水塘|雨水湿地|植被浅沟|植草沟/ },
+    { id: '8.2.5', re: /海绵城市|绿色雨水基础设施|雨水花园|下凹式绿地|下沉式绿地|下沉绿地|透水铺装|透水砖|透水混凝土|植草砖/ }
   ];
   /* 智能识别面板里展示的条文清单：按章分组，跟着 IMP_RULES 自动变化 */
   function aiClauseList() {
@@ -4973,6 +5453,7 @@ function aiEnsureDom() {
      注意：AI_FORM_IDS 里的条文不要写进这里，否则会被 prompt 过滤成死条目。 */
   var AI_SPEC = {
     '5.2.1': '各房间类型（卧室、起居室、办公室、会议室等）的氨、甲醛、苯、TVOC、氡浓度检测值及对应限值；室内 PM2.5、PM10 年均浓度与是否超标',
+    '5.2.6': '室内背景噪声计算分析报告中的以下原文：建筑物外部噪声源、建筑物内部建筑设备噪声源传播至主要功能房间的室内噪声级（dB(A)）及对应 GB 55016-2021 限值；相对限值是否低 3 dB 及以上的判断结论；第 1 款（建筑物外部噪声源）和第 2 款（建筑物内部建筑设备噪声源）各得几分（0~4 分），请保留“第1款……得X分”“第2款……得X分”这类原句',
     '5.2.7': '建筑类别、构件或房间名称（外墙、外窗、楼板、分户墙等）、评价指标（空气声隔声、撞击声隔声等）、项目情况（设计或实测值、限值）',
     '5.2.11': '有阳光直射的外窗和幕墙透明部分总面积；其中有可控遮阳调节措施的面积与比例；按编号、朝向、尺寸、数量列出的各遮阳构件可控遮阳面积及比例',
     '7.1.6': '垂直电梯与自动扶梯的设备类型及型号、台数、节能性能、节能控制措施（群控、变频调速、能量反馈、变频感应启动）',
@@ -5060,7 +5541,7 @@ function aiEnsureDom() {
   }
   function aiExcerpt(text, max) {
     var lines = String(text || '').split(/\r?\n/), out = [], used = 0;
-    var kw = /隔声|构件|撞击声|噪声|DnT|LnT|照度|照明|眩光|均匀度|功率密度|LPD|UGR|新风量|室内设计参数|空调设计参数|相对湿度|人员密度|甲醛|苯|甲苯|TVOC|挥发性有机物|房间名称|房间类型|夏季|冬季/;
+    var kw = /隔声|构件|撞击声|噪声|DnT|LnT|照度|照明|眩光|均匀度|功率密度|LPD|UGR|新风量|室内设计参数|空调设计参数|相对湿度|人员密度|甲醛|苯|甲苯|TVOC|挥发性有机物|房间名称|房间类型|夏季|冬季|海绵城市|绿色雨水基础设施|雨水花园|下沉绿地|下凹式绿地|透水铺装|透水砖|绿地面积|雨水塘|供暖空调|采暖空调|供冷合计|供暖合计|风机合计|采暖空调电耗|设计建筑|参照建筑|耗冷量|耗热量|kWh\/|节能率/;
     var row = /^([\u4e00-\u9fa5A-Za-z·（）()]{2,12})\s{2,}\d{2,3}\s{2,}\d{2,3}\s{2,}\d/;
     for (var i = 0; i < lines.length && used < max; i++) {
       var l = lines[i];
@@ -5166,12 +5647,16 @@ function aiEnsureDom() {
       '7.1.1 / 7.2.4 的热工表如果文件里有多栋楼，也一栋楼一张表（tables 多个元素），每张表加 "building":"1栋"；同一张表里不要把两栋楼混在一起。' +
       '7.2.4 的负荷表也是一栋楼一张表：多栋楼就返回多个 tables，每张表加 "building":"1栋"；热工表和负荷表可以放在不同的 table 元素里。' +
       '7.2.8 报告里有几栋楼就必须返回几张表（tables 里多个元素，每张表 4 行），禁止把多栋楼并成一张；每张表加 "building":"1栋" 这样的楼栋名。' +
+      '7.2.10 卫生器具统计表按表头列名输出 rows：用水器具名称、用水器具数量、节水器具参数及特点、节水器具数量、水效等级；水效等级只写“1级”“2级”或“3级”，数量写数字，同一器具不同等级分多行写；原文没写节水器具数量的可省略，由软件按等级补；没列器具的模板空行不要输出。' +
+      '7.2.10 的选择题：土建工程与装修工程一体化设计项目（是/否）；主要器具类型有（数组，从 龙头/大便器/小便器/淋浴器/其他 中选）；采用节水器具（是/否）；对土建工程与装修工程非一体化设计项目是否有确保业主采用节水器具的措施、方案或约定（是/否），有则填写简要说明。' +
+      '8.1.4 / 8.2.5 海绵城市：fields 按报告标签填，如“是否大于10hm²”（写“是”或“否”）、“有调蓄雨水功能的绿地和水体面积之和”“场地绿地面积”“比例（%）”“透水铺装面积之和”“硬质铺装地面面积”“比例（%）”，数值只写数字；tables 的 rows 每行 {"绿色雨水基础设施类型":"雨水花园","面积（m2）":652.10} 或 {"透水铺装类型":"透水地砖","面积（m2）":2214.84}，类型名只用清单里给的名字（植草沟归植被浅沟，下沉/下凹绿地归下凹式绿地，透水砖归透水地砖），按第二列类型名对行，不要输出序号、合计、场地绿地面积、硬质铺装总面积、占比行；有完整汇总表的优先填汇总表；不要把面源污染去除率表里的“汇水面积 / 调蓄容积 / 去除率”当设施面积；屋面 / 道路衔接说明、地下室顶板说明不用填，第 2、3 款不要猜分。' +
+      '9.2.1 供暖空调能耗：只取供暖空调部分（供暖、供冷、风机、总能耗），不要把照明电耗、单位面积全年总能耗、7.2.4 的围护/负荷数据填进来；BESI 明细表“设计建筑 参照建筑 节能率”要把设计建筑填“实际建筑”、参照建筑填“参照建筑（限值）”，7.2.8 表“约束值 实际值”照列对应；数值照抄原文不要自己换算，表对象带 "源单位":"kWh" 或 "kWh/(㎡·a)"（每平米值就写后者）；报告明确写本次参评建筑面积才在表对象写 "参评面积":数值（㎡），不要拿总建筑面积；降幅没写明就按（参照-实际）/参照×100 算；没有的项省略。' +
       '别把 7.2.4 的负荷计算书当成 7.2.8：只出现“全年采暖负荷/全年空调负荷/全年总负荷/负荷降低幅度”的，归 7.2.4 负荷表；只有出现“供暖空调系统能耗/照明系统能耗/单位面积全年总能耗（kWh/(m2·a)）/节能率”的，才归 7.2.8。' +
       '表单标签清单：\n' + aiFormSpecText(formIds) + '\n' +
       '示例：{"clause":"6.2.3","fields":{"场地出入口到达幼儿园的步行距离":260,"场地周边500m范围内具有商业服务设施的种类":5},"tables":[{"rows":[{"功能或类型":"会议设施","数量":2,"作用":"共享会议","共享对象":"周边社区"}]}]}\n' +
       '10) D 原文摘录：以下 ' + specIds.length + ' 条没有固定字段，用 texts 数组摘录原文。先抄原文的小节标题或表格名称（原文没有的标题不要编），表格数据整行照抄、一行一条、不要拆行、不要自己加列名或重排列序，只留与条文相关的行；数字、单位、标点照抄，不要改写、不要总结、不要推断。\n' +
   aiSpecText(specIds) + '\n' +
-  '同一段文字可以返回多个 items；与这 25 条都不沾边时输出 {"items":[]}（正常结果，不要勉强凑数）。\n' +
+  '同一段文字可以返回多个 items；与这 ' + allIds.length + ' 条都不沾边时输出 {"items":[]}（正常结果，不要勉强凑数）。\n' +
       '文件文字如下：\n<<<\n' + String(text || '') + '\n>>>';
   }
   function aiParseJson(s) {
@@ -5353,7 +5838,9 @@ function aiEnsureDom() {
             (c.allPages === false ? '勾选“扫描 PDF 读全部页”后重跑' : '单份文件最多 200 页，建议拆分后再识别'), 'err');
         }
         if (f.ocrFailed && f.ocrFailed.length) {
-          aiLog('  ⚠ 有 ' + f.ocrFailed.length + ' 批扫描页 OCR 失败：' + f.ocrFailed.map(function (x) { return x.from + '-' + x.to; }).join('、') + '，这些页按未识别处理', 'err');
+          var ofTxt = f.ocrFailed.slice(0, 12).map(function (x) { return x.from === x.to ? String(x.from) : x.from + '-' + x.to; }).join('、') + (f.ocrFailed.length > 12 ? ' 等' : '');
+          var ofWhy = f.ocrFailed[0].error ? ('（' + String(f.ocrFailed[0].error).slice(0, 80) + '）') : '';
+          aiLog('  ⚠ 有 ' + f.ocrFailed.length + ' 页扫描页未完成：第 ' + ofTxt + ' 页' + ofWhy + '；这些页按未识别处理，可改用视觉模型读图或人工核对原 PDF', 'err');
         }
         if (f.pages && f.read && f.read < f.pages) {
           aiLog('  ⚠ 这份 PDF 共 ' + f.pages + ' 页，本次只读了前 ' + f.read + ' 页，后面的内容没有参与识别', 'err');
@@ -6830,12 +7317,22 @@ function aiEnsureDom() {
   });
 
 
-  /* 「清空表格」：只清本条表格已填内容，不动表头与标准值 */
+  /* 「清空表格」：只清本条表格已填内容，不动表头与标准值；先确认，清空后 8 秒内可单步撤销 */
   document.addEventListener('click', function (e) {
     var b = e.target && e.target.closest ? e.target.closest('#evClear,.ev724-clear-load,.ev727-aux-clear') : null;
     if (!b) return;
     e.preventDefault();
-    clearIATable(b.getAttribute('data-id'), b.getAttribute('data-scope') || '');
+    var id = b.getAttribute('data-id') || '';
+    var scope = b.getAttribute('data-scope') || '';
+    var what = scope === 'load' ? ' 7.2.4 的供暖空调负荷表'
+      : scope === 'aux' ? ' 7.2.7 的辅助表'
+        : scope === 'thermal' ? ' 7.2.4 的围护结构热工性能表'
+          : ' ' + id + ' 已填写的表格和识别内容';
+    if (!window.confirm('确定清空' + what + '吗？\n清空后 8 秒内可点提示条上的「撤销」恢复。')) return;
+    var undoMsg = '已清空' + (scope === 'load' ? ' 7.2.4 负荷表'
+      : scope === 'aux' ? ' 7.2.7 辅助表'
+        : scope === 'thermal' ? ' 7.2.4 热工表' : ' ' + id + ' 的表格内容');
+    runUndoable(recLinkIds(id), function () { clearIATable(id, scope); }, undoMsg);
   });
 
   /* 拖拽：把文件拖到"评价要点"卡片（识别按钮所在卡片）上即可 */
@@ -9766,7 +10263,9 @@ function aiEnsureDom() {
       }
       var tb724Del = t.closest('.tb724-del');
       if (tb724Del) {
-        del724Table(tb724Del.getAttribute('data-gid'));
+        if (!window.confirm('确定删除这张 ' + id + ' 楼栋表吗？\n表内已填内容和识别记录会一起删除，删除后 8 秒内可点提示条上的「撤销」恢复。')) return;
+        var gid724 = tb724Del.getAttribute('data-gid');
+        runUndoable([id], function () { del724Table(gid724); }, '已删除 ' + id + ' 楼栋表', true);
         return;
       }
       var tb728Add = t.closest('.tb728-add');
@@ -9776,7 +10275,9 @@ function aiEnsureDom() {
       }
       var tb728Del = t.closest('.tb728-del');
       if (tb728Del) {
-        del728Table(tb728Del.getAttribute('data-gid'));
+        if (!window.confirm('确定删除这张 ' + id + ' 楼栋表吗？\n表内已填内容和识别记录会一起删除，删除后 8 秒内可点提示条上的「撤销」恢复。')) return;
+        var gid728 = tb728Del.getAttribute('data-gid');
+        runUndoable([id], function () { del728Table(gid728); }, '已删除 ' + id + ' 楼栋表', true);
         return;
       }
       var rcAdd = t.closest('.rc-add'), rcDel = t.closest('.rc-del'), tbAdd = t.closest('.tb-add');
@@ -10647,11 +11148,161 @@ function aiEnsureDom() {
     window.GBApi.exportChecklist({ fileName: fileName, data: data }).then(function (r) {
       if (!r || r.canceled) return;
       if (!r.ok) { toast('导出体检清单失败：' + ((r && r.error) || '未知错误')); return; }
-      toast('体检清单已导出：' + (r.path || ''));
+      showExportDone([{ path: r.path }], r.dir || '', { note: '体检清单已生成。' });
     }).catch(function (e) {
       toast('导出体检清单失败：' + ((e && e.message) || e));
     });
   }
+  /* 证明材料汇总：按条文号汇总 st.mt 已勾选的材料（合并模板里同一材料的跨行技术要求）与 st.att 非空附件行 */
+  function collectMaterialsSummary() {
+    var rows = [], matCount = 0, attCount = 0;
+    (ORDER || []).forEach(function (id) {
+      var c = BY[id], st = S && S.c && S.c[id];
+      if (!c || !st) return;
+      var mats = [];
+      var mt = c.mt || [];
+      var mtSel = st.mt || {};
+      var i = 0;
+      while (i < mt.length) {
+        var nm0 = String(mt[i] && mt[i].n || '').trim();
+        var k = i + 1;
+        if (nm0) {
+          while (k < mt.length) {
+            var nm1 = String(mt[k] && mt[k].n || '').trim();
+            if (nm1 && (nm1 === nm0 || nm0.indexOf(nm1) === 0)) k++; else break;
+          }
+        }
+        var hasTxt = false;
+        for (var q = i; q < k; q++) if (String(mt[q] && mt[q].r || '').trim()) { hasTxt = true; break; }
+        var span = (k - i > 1 && hasTxt) ? (k - i) : 1;
+        var checked = false;
+        for (var q2 = i; q2 < i + span; q2++) if (mtSel[q2]) { checked = true; break; }
+        if (checked) {
+          var reqs = [];
+          for (var q3 = i; q3 < i + span; q3++) {
+            String(mt[q3] && mt[q3].r || '').split('\n').forEach(function (seg) {
+              seg = String(seg || '').trim(); if (seg) reqs.push(seg);
+            });
+          }
+          var line = '• ' + (nm0 || '未命名材料');
+          if (reqs.length) line += '\n技术要求：' + reqs.join('\n');
+          mats.push(line);
+          matCount++;
+        }
+        i += span;
+      }
+      var atts = [];
+      if (Array.isArray(st.att)) {
+        st.att.forEach(function (row) {
+          if (!Array.isArray(row)) return;
+          var vals = row.map(function (v) { return String(v == null ? '' : v).trim(); });
+          if (!vals.some(function (v) { return v !== ''; })) return;
+          var segs = [];
+          if (vals[0]) segs.push('路径：' + vals[0]);
+          if (vals[1]) segs.push('文件名：' + vals[1]);
+          if (vals[2]) segs.push('图号：' + vals[2]);
+          atts.push('• ' + segs.join('；'));
+          attCount++;
+        });
+      }
+      if (mats.length || atts.length) {
+        rows.push({ id: id, title: String(c.title || ''), materials: mats.join('\n'), attachments: atts.join('\n') });
+      }
+    });
+    return { rows: rows, matCount: matCount, attCount: attCount };
+  }
+  function exportMaterialsSummary() {
+    if (!(window.GBApi && window.GBApi.exportMaterials)) {
+      toast('导出证明材料汇总表需在桌面版中使用');
+      return;
+    }
+    var built = safeExportBuild('证明材料汇总表', collectMaterialsSummary);
+    if (!built.ok) return;
+    var sum = built.value || { rows: [], matCount: 0, attCount: 0 };
+    if (!sum.rows.length) {
+      toast('当前项目没有已勾选的证明材料或附件记录');
+      return;
+    }
+    var projectName = String((S.project && S.project.name) || '').trim() || '未命名项目';
+    var base = projectName.replace(/[\\/:*?"<>|]/g, '').trim() || '未命名项目';
+    var data = {
+      projectName: projectName,
+      generatedAt: precheckStamp(),
+      matCount: sum.matCount,
+      attCount: sum.attCount,
+      rows: sum.rows
+    };
+    var fileName = base + '-证明材料汇总表.docx';
+    window.GBApi.exportMaterials({ fileName: fileName, data: data }).then(function (r) {
+      if (!r || r.canceled) return;
+      if (!r.ok) { toast('导出证明材料汇总表失败：' + ((r && r.error) || '未知错误')); return; }
+      showExportDone([{ path: r.path }], r.dir || '', { note: '证明材料汇总表已生成。' });
+    }).catch(function (e) {
+      toast('导出证明材料汇总表失败：' + ((e && e.message) || e));
+    });
+  }
+  /* ===== 导出完成弹层：列出本次生成的文件，提供打开文件夹 / 直接打开文档 ===== */
+  var expDoneState = { dir: '' };
+  function exportBaseName(p) { return String(p || '').split(/[\\/]/).pop() || ''; }
+  function closeExportDone() {
+    var root = document.getElementById('expDone');
+    if (root) root.hidden = true;
+  }
+  function openExportedFile(p) {
+    if (!(window.GBApi && window.GBApi.exportOpenFile)) { toast('打开文档需在桌面版中使用'); return; }
+    window.GBApi.exportOpenFile({ path: p }).then(function (r) {
+      if (!r || !r.ok) toast('打开文档失败：' + ((r && r.error) || '未知错误'));
+    }).catch(function (e) { toast('打开文档失败：' + ((e && e.message) || e)); });
+  }
+  function openExportedDir() {
+    if (!expDoneState.dir) return;
+    if (!(window.GBApi && window.GBApi.exportOpenDir)) { toast('打开文件夹需在桌面版中使用'); return; }
+    window.GBApi.exportOpenDir({ dir: expDoneState.dir }).then(function (r) {
+      if (!r || !r.ok) toast('打开文件夹失败：' + ((r && r.error) || '未知错误'));
+    }).catch(function (e) { toast('打开文件夹失败：' + ((e && e.message) || e)); });
+  }
+  function showExportDone(files, dir, opts) {
+    var o = opts || {};
+    var list = (files || []).filter(function (f) { return f && f.ok !== false && f.path; });
+    if (!list.length) return;
+    var root = document.getElementById('expDone');
+    var body = document.getElementById('expDoneBody');
+    if (!root || !body) {
+      toast('已导出 ' + list.length + ' 份到：' + (dir || ''));
+      return;
+    }
+    if (!dir && list[0] && list[0].path) dir = String(list[0].path).replace(/[\\/][^\\/]+$/, '');
+    expDoneState.dir = dir || '';
+    var html = '';
+    if (dir) html += '<div class="exp-done-dir">导出位置：' + esc(dir) + '</div>';
+    html += '<div class="exp-done-list">' + list.map(function (f) {
+      var p = String(f.path || ''), nm = exportBaseName(p);
+      return '<div class="exp-done-item"><span class="exp-done-ico">DOCX</span>' +
+        '<div class="exp-done-info"><b>' + esc(nm) + '</b><span>' + esc(p) + '</span></div>' +
+        '<button class="btn sm ghost" type="button" data-exp-open="' + esc(p) + '">直接打开文档</button></div>';
+    }).join('') + '</div>';
+    if (o.note) html += '<div class="exp-done-note">' + esc(o.note) + '</div>';
+    var failed = o.failed || [];
+    if (failed.length) {
+      html += '<div class="exp-done-warn">以下报告未导出：' +
+        failed.map(function (f) { return esc(exportBaseName(f.path) || String(f.kind || '报告')) + '（' + esc(f.error || '未完成') + '）'; }).join('；') + '</div>';
+    }
+    body.innerHTML = html;
+    var sum = document.getElementById('expDoneSum');
+    if (sum) sum.textContent = '已导出 ' + list.length + ' 份';
+    var tip = document.getElementById('expDoneTip');
+    if (tip) tip.textContent = failed.length ? ('成功 ' + list.length + ' 份，其余未导出') : '文件已保存到本机';
+    root.hidden = false;
+  }
+  function exportDoneFromAll(r) {
+    var files = (r.files || []).filter(function (f) { return f && f.ok; });
+    var failed = (r.files || []).filter(function (f) { return f && !f.ok; });
+    var extra = '';
+    if (r.overwritten && r.overwritten.length) extra = '已覆盖 ' + r.overwritten.length + ' 个旧文件。';
+    else if (r.renamed && r.renamed.length) extra = '旧文件已保留，部分新文件已自动改名。';
+    showExportDone(files, r.dir || '', { note: extra, failed: failed });
+  }
+
   /* 导出数据构建统一兜底：老存档/异常结构抛错时给明确提示，不再点击后无反应 */
   function fmtExportError(e) { return String((e && e.message) || e || '未知错误'); }
   function logExportError(stage, e) {
@@ -10687,10 +11338,10 @@ function aiEnsureDom() {
     window.GBApi.exportDocx(built.value)
       .then(function (r) {
         if (r && r.ok) {
-          var extra = r.skipped ? ('（有 ' + r.skipped + ' 处重叠或空内容未写入）') : '';
+          var extra = r.skipped ? ('有 ' + r.skipped + ' 处重叠或空内容未写入。') : '';
           extra += tplExportNote(r);
-          toast('已生成：' + r.path + extra);
-        } else if (r && r.error) toast('导出失败：' + r.error);
+          showExportDone([{ path: r.path }], r.dir || '', { note: extra });
+        } else if (r && !r.canceled && r.error) toast('导出失败：' + r.error);
       })
       .catch(function (e) {
         toast('导出失败：' + ((e && e.message) || e));
@@ -11755,7 +12406,7 @@ function aiEnsureDom() {
       } else if (st.clausesFilled != null) {
         extra = '（已填技术措施 ' + st.clausesFilled + ' 个条文块，勾选证明材料 ' + (st.proofsTicked || 0) + ' 项）';
       }
-      toast('绿色专篇已导出' + extra + '：' + (r.path || ''));
+      showExportDone([{ path: r.path }], r.dir || '', { note: extra });
     }).catch(function (e) {
       toast('导出失败：' + ((e && e.message) || e));
     });
@@ -11787,7 +12438,7 @@ function aiEnsureDom() {
       if (!(r.template && !r.template.builtin) && st.clauses) {
         extra = '（已填 ' + st.clauses + ' 条，其中控制项 ' + (st.controls || 0) + ' 条' + (st.effectImage ? '，已插入项目效果图' : '，未上传项目效果图、2.2 留空') + '）';
       }
-      toast('施工图审查报告已导出' + extra + '：' + (r.path || ''));
+      showExportDone([{ path: r.path }], r.dir || '', { note: extra });
     }).catch(function (e) {
       toast('导出失败：' + ((e && e.message) || e));
     });
@@ -11986,18 +12637,20 @@ function aiEnsureDom() {
     expRenderTarget();
     window.GBApi.exportAll({ items: expPick.items, dir: expPick.dir, conflictMode: expPick.conflictMode }).then(function (r) {
       if (!r || r.canceled) { expPick.busy = false; expRenderTarget(); return; }
+      var good = (r.files || []).filter(function (f) { return f && f.ok; }).length;
       if (!r.ok) {
+        if (good) {
+          expClosePicker();
+          exportDoneFromAll(r);
+          return;
+        }
         expPick.busy = false;
         expRenderTarget();
-        var good = (r.files || []).filter(function (f) { return f.ok; }).length;
-        toast('一起导出失败' + (good ? '（已生成 ' + good + ' 份）' : '') + '：' + ((r && r.error) || '未知错误'));
+        toast('一起导出失败：' + ((r && r.error) || '未知错误'));
         return;
       }
       expClosePicker();
-      var extra = '';
-      if (r.overwritten && r.overwritten.length) extra = '（已覆盖 ' + r.overwritten.length + ' 个旧文件）';
-      else if (r.renamed && r.renamed.length) extra = '（旧文件已保留，新文件已自动改名）';
-      toast('已一起导出 ' + (r.files || []).length + ' 份' + extra + '到：' + (r.dir || ''));
+      exportDoneFromAll(r);
     }).catch(function (e) {
       expPick.busy = false;
       expRenderTarget();
@@ -12010,15 +12663,13 @@ function aiEnsureDom() {
     toast('正在生成 3 份报告，请选择输出文件夹…');
     window.GBApi.exportAll({ items: built.value }).then(function (r) {
       if (!r || r.canceled) return;
+      var good = (r.files || []).filter(function (f) { return f && f.ok; }).length;
       if (!r.ok) {
-        var good = (r.files || []).filter(function (f) { return f.ok; }).length;
-        toast('一起导出失败' + (good ? '（已生成 ' + good + ' 份）' : '') + '：' + ((r && r.error) || '未知错误'));
+        if (good) { exportDoneFromAll(r); return; }
+        toast('一起导出失败：' + ((r && r.error) || '未知错误'));
         return;
       }
-      var extra = '';
-      if (r.overwritten && r.overwritten.length) extra = '（已覆盖 ' + r.overwritten.length + ' 个旧文件）';
-      else if (r.renamed && r.renamed.length) extra = '（旧文件已保留，新文件已自动改名）';
-      toast('已一起导出 ' + (r.files || []).length + ' 份' + extra + '到：' + (r.dir || ''));
+      exportDoneFromAll(r);
     }).catch(function (e) {
       toast('一起导出失败：' + ((e && e.message) || e));
     });
@@ -12459,6 +13110,7 @@ function aiEnsureDom() {
       else if (kind === 'shenzhen') exportShenzhen();
       else if (kind === 'review') exportReview();
       else if (kind === 'all') exportAll();
+      else if (kind === 'materials') exportMaterialsSummary();
     });
     document.addEventListener('click', function (e) {
       if (!menu.hidden && !(e.target.closest && e.target.closest('.export-wrap'))) setExportMenu(false);
@@ -12612,6 +13264,32 @@ function aiEnsureDom() {
       }
       e.preventDefault(); e.stopPropagation();
       closeIt();
+    }, true);
+  })();
+
+  /* 导出完成弹层：打开文件夹 / 逐份打开文档 / 关闭 */
+  (function bindExportDoneUI() {
+    var root = document.getElementById('expDone');
+    if (!root) return;
+    var body = document.getElementById('expDoneBody');
+    var bx = document.getElementById('expDoneX');
+    var bc = document.getElementById('expDoneClose');
+    var bd = document.getElementById('expDoneDir');
+    if (bx) bx.addEventListener('click', closeExportDone);
+    if (bc) bc.addEventListener('click', closeExportDone);
+    if (bd) bd.addEventListener('click', openExportedDir);
+    if (body) body.addEventListener('click', function (e) {
+      var btn = e.target.closest && e.target.closest('[data-exp-open]');
+      if (!btn) return;
+      e.preventDefault();
+      openExportedFile(btn.getAttribute('data-exp-open'));
+    });
+    root.addEventListener('click', function (e) { if (e.target === root) closeExportDone(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !root.hidden) {
+        e.preventDefault(); e.stopPropagation();
+        closeExportDone();
+      }
     }, true);
   })();
 

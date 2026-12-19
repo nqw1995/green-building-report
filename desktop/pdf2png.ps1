@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$OutDir,
     [double]$Scale = 2.0,
     [int]$MaxPages = 40,
-    [string]$Pages = ''
+    [string]$Pages = '',
+    [int]$PageTimeoutSec = 20
 )
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -17,16 +18,28 @@ $asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Ob
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
 })[0]
 
-function Await($WinRtTask, $ResultType) {
+function Await($WinRtTask, $ResultType, $TimeoutMs = -1) {
     $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
     $netTask = $asTask.Invoke($null, @($WinRtTask))
-    $netTask.Wait(-1) | Out-Null
+    if ($TimeoutMs -gt 0) {
+        if (-not $netTask.Wait([int]$TimeoutMs)) {
+            throw ('WinRT operation timed out after ' + [Math]::Round($TimeoutMs / 1000.0, 1) + 's')
+        }
+    } else {
+        $netTask.Wait(-1) | Out-Null
+    }
     $netTask.Result
 }
 
-function AwaitAction($WinRtAction) {
+function AwaitAction($WinRtAction, $TimeoutMs = -1) {
     $netTask = $asTaskAction.Invoke($null, @($WinRtAction))
-    $netTask.Wait(-1) | Out-Null
+    if ($TimeoutMs -gt 0) {
+        if (-not $netTask.Wait([int]$TimeoutMs)) {
+            throw ('PDF page render timed out after ' + [Math]::Round($TimeoutMs / 1000.0, 1) + 's')
+        }
+    } else {
+        $netTask.Wait(-1) | Out-Null
+    }
 }
 
 [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime] | Out-Null
@@ -65,11 +78,13 @@ $rendered = 0
 $pageFail = 0
 $maxDim = 4096
 $maxPixels = 16000000
+$pageTimeoutMs = [int]([Math]::Max(1, $PageTimeoutSec) * 1000)
 
 foreach ($pageNo in $list) {
     $i = [int]$pageNo - 1
     $page = $null
     $stream = $null
+    $out = Join-Path $OutDir ('page-{0:d3}.png' -f [int]$pageNo)
     try {
         $page = $doc.GetPage([uint32]$i)
         $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
@@ -83,20 +98,25 @@ foreach ($pageNo in $list) {
         }
         $opt.DestinationWidth = [uint32][Math]::Max(1, [Math]::Round($pw * $effScale))
         $opt.DestinationHeight = [uint32][Math]::Max(1, [Math]::Round($ph * $effScale))
-        $out = Join-Path $OutDir ('page-{0:d3}.png' -f [int]$pageNo)
         [System.IO.File]::WriteAllBytes($out, [byte[]]@())
-        $sf = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($out)) ([Windows.Storage.StorageFile])
-        $stream = Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::ReadWrite)) ([Windows.Storage.Streams.IRandomAccessStream])
-        # 等 RenderToStreamAsync 真正完成，再 Flush 落盘；不再靠轮询 Size 猜测，复杂页不会截断，每页也省掉至少 200ms
-        AwaitAction ($page.RenderToStreamAsync($stream, $opt))
-        try { [void](Await ($stream.FlushAsync()) ([bool])) } catch { }
+        $sf = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($out)) ([Windows.Storage.StorageFile]) $pageTimeoutMs
+        $stream = Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::ReadWrite)) ([Windows.Storage.Streams.IRandomAccessStream]) $pageTimeoutMs
+        # 等 RenderToStreamAsync 真正完成，再 Flush 落盘；单页限时，某页卡死只记失败并继续后面的页
+        AwaitAction ($page.RenderToStreamAsync($stream, $opt)) $pageTimeoutMs
+        try { [void](Await ($stream.FlushAsync()) ([bool]) $pageTimeoutMs) } catch { }
         $sz = [int64]$stream.Size
         if ($sz -le 0) { throw ('PDF page render produced no data: page ' + $pageNo) }
         $rendered++
         Write-Output $out
     } catch {
-        # 单页坏页不能拖垮整批：记下页号和原因，继续渲染后面的页
+        # 单页坏页/超时不能拖垮整批：记下页号和原因，清理空占位文件，继续渲染后面的页
         $pageFail++
+        try {
+            if (Test-Path -LiteralPath $out) {
+                $fi = Get-Item -LiteralPath $out -ErrorAction SilentlyContinue
+                if ($fi -and $fi.Length -le 0) { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+            }
+        } catch { }
         Write-Output ('__PFAIL__' + $pageNo + ' ' + (($_.Exception.Message -replace '[\r\n]+', ' ')))
     } finally {
         if ($null -ne $stream) { try { $stream.Dispose() } catch { } }

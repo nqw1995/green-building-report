@@ -96,7 +96,8 @@ function copyAll(src, dst) {
           /^\/diag-build\.js$/.test(p) ||
           /^\/make-shortcut\.js$/.test(p) ||
           /^\/package-lock\.json$/.test(p) ||
-          /^\/test\//.test(p) ||
+          /^\/test(?:\/|$)/.test(p) ||
+          /^\/locale-prune\.js$/.test(p) ||
           /^\/\.npmrc$/.test(p) ||
           /* 仅开发/做素材用的辅助脚本，不打进安装包 */
           /^\/(?:pdf-lines|pdf-ocr|pdf-pages|tx-crop)\.ps1$/.test(p) ||
