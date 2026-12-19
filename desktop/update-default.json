@@ -1,7 +1,6 @@
 {
-  "mode": "gitee",
-  "owner": "",
-  "repo": "",
+  "mode": "github",
+  "owner": "nqw1995",
+  "repo": "green-building-report",
   "assetPattern": "win32-x64.*\\.zip$"
 }
-

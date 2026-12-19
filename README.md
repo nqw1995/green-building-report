@@ -24,6 +24,11 @@ Copyright (c) 2026 nqw. All Rights Reserved.
 
 软件内「说明 → 使用说明与免责声明」也载有版权与使用提示；生成的自评估结果仅作为草稿，不替代正式审查。
 
+## 下载安装
+
+- 前往 [GitHub Releases](https://github.com/nqw1995/green-building-report/releases/latest) 下载 Windows 版压缩包和对应的 `.sha256` 校验文件。
+- 解压后运行 `绿色建筑自评估报告.exe` 即可使用（Windows x64，免安装）。
+
 ## 官方发布与校验
 
 - 官方安装包仅通过作者发布的 GitHub Releases 或作者明确指定的渠道提供。
