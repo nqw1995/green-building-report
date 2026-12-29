@@ -17,6 +17,65 @@ function escLinesXml(s) {
   return String(s == null ? '' : s).split(/\r?\n/).map(escXml).join('</w:t><w:br/><w:t xml:space="preserve">');
 }
 
+/* 模板输入占位文字存在多种写法（「单击此处输入文字」「单击或点击此处输入文字」，末尾
+   有无句号也不统一，如 50378 模板 5.1.7/5.1.9/5.2.2/8.1.2/8.1.3 与其余条文的写法不同）。
+   匹配占位时按同一类占位处理，避免占位没被替换、真内容反而追加在占位前面。 */
+function normPhText(s) {
+  return String(s == null ? '' : s).replace(/\s|\u3000|&#160;|&nbsp;/g, '').replace(/[。.]+$/, '');
+}
+/* 模板里的空白占位写法全量清单：除常见的「点击填写 / 单击此处输入文字」外，
+   50378 自评得分列还有独立的「输入」（76 格 FORMTEXT），50878 有「单击此处输入名称」
+   「单击此处粘贴图片」等；这些都不能原样出现在导出的报告里。 */
+const PH_WORD_SRC = '点击填写|单击填写|单击此处输入文字|单击或点击此处输入文字|点击或单击此处输入文字|单击此处输入名称|单击此处粘贴图片|选择一项';
+const PH_EXACT_RE = new RegExp('^(?:' + PH_WORD_SRC + '|输入)$');
+const PH_EMBED_RE = new RegExp('(?:' + PH_WORD_SRC + ')[。.]?', 'g');
+function blankKeyText(s) {
+  return String(s == null ? '' : s).replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/\s|\u3000|&#160;|&nbsp;/g, '').replace(/[。.]+$/, '');
+}
+function isBlankPlaceholder(s) {
+  return PH_EXACT_RE.test(blankKeyText(s));
+}
+function phEquivalent(actual, ph) {
+  if (actual === ph) return true;
+  if (ph == null) return false;
+  const a = normPhText(actual), p = normPhText(ph);
+  if (a === p) return true;
+  /* 模板里同类空白输入占位有「点击填写 / 单击填写 / 单击此处输入文字 / 单击或点击此处输入文字 / 选择一项 / 输入」
+     多种写法，导出清空或填值时都按同一类占位处理，避免占位没匹配上而把“点击填写”原样留在报告里 */
+  return isBlankPlaceholder(a) && isBlankPlaceholder(p);
+}
+/* 收尾兜底：模板里没有任何数据映射的占位格（如重复的合计格、被建筑类型过滤掉的整行、
+   某些下拉占位），导出时不能把「点击填写 / 输入 / 选择一项」原样留在报告里，统一清成空白。
+   同时处理：
+   1) 同一段落由多个 run 拼成的占位（50878 的「单击此处输入名称」「单击此处粘贴图片。」）；
+   2) FF 窗体域 w:default 默认值，否则 Word/WPS 打开时可能用默认值把「点击填写」再显示出来。 */
+function clearResidualPlaceholders(xml) {
+  const WT_ONE = /(<w:t(?:\s[^>]*)?>)([^<]*)(<\/w:t>)/g;
+  const WT_ALL = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g;
+  let out = String(xml);
+  out = out.replace(WT_ONE, function (all, open, txt, close) {
+    if (isBlankPlaceholder(txt)) return open + close;
+    if (/(?:点击填写|单击填写|单击此处输入文字|单击或点击此处输入文字|点击或单击此处输入文字|单击此处输入名称|单击此处粘贴图片|选择一项)/.test(txt)) {
+      return open + txt.replace(PH_EMBED_RE, '') + close;
+    }
+    return all;
+  });
+  /* 只处理不含嵌套段落的普通段落，避免非贪婪正则截断文本框里的嵌套 w:p */
+  out = out.replace(/<w:p(?:\s[^>]*)?>(?:(?!<w:p(?=[\s>]))[\s\S])*?<\/w:p>/g, function (par) {
+    let full = '';
+    const m = par.match(WT_ALL);
+    if (!m || !m.length) return par;
+    m.forEach(function (s) { full += s.replace(/<[^>]+>/g, ''); });
+    if (!isBlankPlaceholder(full)) return par;
+    return par.replace(/(<w:t(?:\s[^>]*)?>)[^<]*(<\/w:t>)/g, '$1$2');
+  });
+  out = out.replace(/(<w:default\b[^>]*\bw:val=")([^"]*)("[^>]*\/>)/g, function (all, p1, val, p3) {
+    return isBlankPlaceholder(val) ? p1 + p3 : all;
+  });
+  return out;
+}
+
 /* 扫描开始/结束标签，返回 [[start,end]]（顺序 = 文档顺序），兼容自闭合标签如 <w:p/> */
 function scan(xml, re) {
   const opens = [];
@@ -92,6 +151,192 @@ function stripCtlBox(seg) {
   return stripTagBlocks(seg, 'w:object', function (block) {
     return block.indexOf('<w:control') >= 0 ? '' : block;
   });
+}
+
+/* 模板里的选项复选框是 ActiveX 方框（w:object > w:control），尺寸决定了该行在
+   Word/WPS 里的实际行高（常见 13.5pt 方框 / 12pt 小方框）。整段重写时若直接把
+   控件删掉、把 ☑/□ 并进 10.5pt 正文 run，行距会明显塌缩，和模板对不上。
+   这里读取控件 VML 高度（pt）并换算成半磅字号（13.5pt → 27），供写回的
+   ☑/□ 单独成 run 使用；像「达标自评」那种 19.5/21.75pt 的特殊大控件不参与，
+   保持原来的显式字号写法。 */
+function ctlBoxHeightSz(seg) {
+  const blocks = String(seg || '').match(/<w:object\b[\s\S]*?<\/w:object>/g) || [];
+  let max = 0, found = false;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!/<w:control\b/.test(b)) continue;
+    found = true;
+    const st = (b.match(/style="([^"]*)"/) || [])[1] || '';
+    const hm = /height\s*:\s*([0-9.]+)\s*(pt|in|cm|mm|px)?/i.exec(st);
+    let pt = 13.5;
+    if (hm) {
+      pt = parseFloat(hm[1]);
+      const unit = (hm[2] || 'pt').toLowerCase();
+      if (unit === 'in') pt *= 72;
+      else if (unit === 'cm') pt *= 28.3465;
+      else if (unit === 'mm') pt *= 2.83465;
+      else if (unit === 'px') pt *= 0.75;
+    }
+    if (!(pt >= 8 && pt <= 15)) return 0;
+    const sz = Math.round(pt * 2);
+    if (sz > max) max = sz;
+  }
+  return found ? max : 0;
+}
+
+function unescXml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+
+function runPlainText(run) {
+  const hits = String(run || '').match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [];
+  return hits.map(function (x) {
+    return unescXml(x.replace(/^<w:t(?:\s[^>]*)?>/, '').replace(/<\/w:t>$/, ''));
+  }).join('');
+}
+
+function firstTextRunRpr(seg) {
+  const runs = String(seg || '').match(new RegExp(RE_RUN.source, 'g')) || [];
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    if (/<w:control\b|<w:object\b|<w:drawing\b|<w:pict\b/.test(run)) continue;
+    if (!/[^\s\u3000]/.test(runPlainText(run))) continue;
+    const rm = run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/);
+    if (rm) return rm[0].replace(/<w:rStyle\b[^>]*?\/>/g, '');
+  }
+  const ppr = String(seg || '').match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
+  const pm = ppr && ppr[0].match(/<w:rPr>[\s\S]*?<\/w:rPr>/);
+  return pm ? pm[0] : '';
+}
+
+/* 调整 rPr 字号；sz/szCs 按 OOXML rPr 子元素顺序插在 highlight/u 等之前 */
+function rprSetSize(rpr, sz) {
+  let out = rpr && /<w:rPr>[\s\S]*?<\/w:rPr>/.test(rpr) ? rpr : '<w:rPr></w:rPr>';
+  out = out.replace(/<w:sz\b[^>]*\/>/g, '').replace(/<w:szCs\b[^>]*\/>/g, '');
+  if (!/<w:rFonts\b/.test(out)) out = out.replace('<w:rPr>', '<w:rPr><w:rFonts w:hint="eastAsia"/>');
+  const szTag = '<w:sz w:val="' + sz + '"/><w:szCs w:val="' + sz + '"/>';
+  const after = /<(?:w:highlight|w:u|w:effect|w:bdr|w:shd|w:fitText|w:vertAlign|w:rtl|w:cs|w:em|w:lang|w:eastAsianLayout|w:specVanish|w:oMath)\b/;
+  const m = after.exec(out);
+  if (m) return out.slice(0, m.index) + szTag + out.slice(m.index);
+  return out.replace('</w:rPr>', szTag + '</w:rPr>');
+}
+
+/* 把含 ☑/□ 的 run 拆成「普通文字沿用原字号 + 勾选符号用模板方框高度字号」的多个 run */
+function splitCheckGlyphRuns(xml, sz) {
+  if (!sz || !/[☑□☐]/.test(xml)) return xml;
+  return xml.replace(new RegExp(RE_RUN.source, 'g'), function (run) {
+    if (/<w:control\b|<w:object\b|<w:drawing\b|<w:pict\b|<w:br\b/.test(run)) return run;
+    const tms = run.match(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/g) || [];
+    if (tms.length !== 1 || !/[☑□☐]/.test(tms[0])) return run;
+    const inner = run.replace(/^<w:r(?:\s[^>]*)?>/, '').replace(/<\/w:r>$/, '');
+    const rest = inner.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/, '').replace(/<w:t(?:\s[^>]*)?>[\s\S]*?<\/w:t>/, '').trim();
+    if (rest) return run;
+    const rpr = (inner.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0]
+      || '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
+    const txt = unescXml(tms[0].replace(/^<w:t(?:\s[^>]*)?>/, '').replace(/<\/w:t>$/, ''));
+    let out = '', last = 0, m;
+    const re = /[☑□☐]/g;
+    while ((m = re.exec(txt)) !== null) {
+      if (m.index > last) {
+        out += '<w:r>' + rpr + '<w:t xml:space="preserve">' + escXml(txt.slice(last, m.index)) + '</w:t></w:r>';
+      }
+      out += '<w:r>' + rprSetSize(rpr, sz) + '<w:t>' + escXml(m[0]) + '</w:t></w:r>';
+      last = m.index + m[0].length;
+    }
+    if (last < txt.length) {
+      out += '<w:r>' + rpr + '<w:t xml:space="preserve">' + escXml(txt.slice(last)) + '</w:t></w:r>';
+    }
+    return out || run;
+  });
+}
+
+/* 勾选符号 run：普通文字沿用传入 rPr，☑/□ 用模板控件高度字号 */
+function checkRunsForLine(line, rpr, ctlSz) {
+  const base = rpr || '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
+  const txt = String(line == null ? '' : line);
+  if (!ctlSz || !/[☑□☐]/.test(txt)) {
+    return '<w:r>' + base + '<w:t xml:space="preserve">' + escXml(txt) + '</w:t></w:r>';
+  }
+  let out = '', last = 0, m;
+  const re = /[☑□☐]/g;
+  while ((m = re.exec(txt)) !== null) {
+    if (m.index > last) {
+      out += '<w:r>' + base + '<w:t xml:space="preserve">' + escXml(txt.slice(last, m.index)) + '</w:t></w:r>';
+    }
+    out += '<w:r>' + rprSetSize(base, ctlSz) + '<w:t>' + escXml(m[0]) + '</w:t></w:r>';
+    last = m.index + m[0].length;
+  }
+  if (last < txt.length) {
+    out += '<w:r>' + base + '<w:t xml:space="preserve">' + escXml(txt.slice(last)) + '</w:t></w:r>';
+  }
+  return out;
+}
+
+/* 带 ActiveX 复选框的普通段落重写：按模板原有 run 顺序把新文本分配到对应槽位
+   —— 题干/选项标签沿用原 run 的字体字号，☑/□ 用模板控件高度字号（不改变段落
+   pPr 的 spacing/ind/numPr），从而完全复现模板版式；结构对不上时返回 null 走旧逻辑。 */
+function rewriteCheckboxPara(seg, value) {
+  const raw = String(value == null ? '' : value);
+  if (/\r?\n/.test(raw)) return null;
+  if (!/<w:control\b/.test(seg)) return null;
+  if (/<w:drawing\b|<w:pict\b|<w:txbxContent\b/.test(seg)) return null;
+  const runs = seg.match(new RegExp(RE_RUN.source, 'g')) || [];
+  if (!runs.length) return null;
+  const slots = [];
+  let ctlRuns = 0, cbSlots = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    if (/<w:control\b/.test(run)) {
+      ctlRuns++;
+      const sz = ctlBoxHeightSz(run);
+      if (!sz) return null;
+      slots.push({ idx: i, kind: 'cb', sz: sz, rpr: (run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0] });
+      cbSlots++;
+    } else {
+      if (/<w:t\b/.test(run) && /[^\s\u3000]/.test(runPlainText(run))) {
+        slots.push({ idx: i, kind: 'txt', rpr: (run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0] });
+      }
+    }
+  }
+  if (!cbSlots || cbSlots !== ctlRuns) return null;
+  const tokens = [];
+  let last = 0, m;
+  const glyphRe = /[☑□☐]/g;
+  while ((m = glyphRe.exec(raw)) !== null) {
+    if (m.index > last) tokens.push({ kind: 'txt', text: raw.slice(last, m.index) });
+    tokens.push({ kind: 'cb', text: m[0] });
+    last = m.index + m[0].length;
+  }
+  if (last < raw.length) tokens.push({ kind: 'txt', text: raw.slice(last) });
+  let ti = 0;
+  const assign = {};
+  for (let si = 0; si < slots.length && ti < tokens.length; si++) {
+    if (slots[si].kind !== tokens[ti].kind) continue;
+    assign[slots[si].idx] = tokens[ti].text;
+    ti++;
+  }
+  if (ti < tokens.length) return null;
+  let ri = 0, out = '', prev = 0, rm;
+  const runRe = new RegExp(RE_RUN.source, 'g');
+  while ((rm = runRe.exec(seg)) !== null) {
+    const idx = ri++;
+    let slot = null;
+    for (let k = 0; k < slots.length; k++) if (slots[k].idx === idx) { slot = slots[k]; break; }
+    if (!slot) continue;
+    out += seg.slice(prev, rm.index);
+    const rpr = slot.rpr || '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
+    if (slot.kind === 'cb') {
+      out += '<w:r>' + rprSetSize(rpr, slot.sz) + '<w:t>' + escXml(assign[idx] || '') + '</w:t></w:r>';
+    } else {
+      const tx = assign[idx];
+      out += tx ? '<w:r>' + rpr + '<w:t xml:space="preserve">' + escXml(tx) + '</w:t></w:r>'
+        : '<w:r>' + rpr + '</w:r>';
+    }
+    prev = rm.index + rm[0].length;
+  }
+  return out ? out + seg.slice(prev) : null;
 }
 
 /* OOXML CT_PPr 子元素顺序（ECMA-376）：往 pPr 里加节点必须按这个顺序插，
@@ -258,31 +503,39 @@ function mergeRFontsFrags(runFrag, markFrag) {
 /* 模板占位 run 的字符样式（如「Placeholder Text」afa / 37）只表示“这是占位字”，
    写进真实内容后要去掉，否则 Word 仍按占位样式渲染成灰色；同时补上段落标记
    rPr 里的字号/字体等直接格式（模板分数格的字号通常就写在段落标记上）。 */
-function normalizePlaceholderRun(run, placeholderIds, markRpr) {
+function normalizePlaceholderRun(run, placeholderIds, markRpr, inheritMark, fallbackRpr) {
+  function mergeInto(inner, srcRpr) {
+    const mm = srcRpr && srcRpr.match(/^<w:rPr>([\s\S]*?)<\/w:rPr>$/);
+    if (!mm) return inner;
+    rprTopFrags(mm[1]).forEach(function (frag) {
+      const tag = pprTagOf(frag);
+      if (!tag || tag === 'rStyle' || tag === 'u') return;
+      if (tag === 'rFonts') {
+        const rf = /<w:rFonts\b[^>]*\/>/.exec(inner);
+        if (rf) inner = inner.replace(rf[0], mergeRFontsFrags(rf[0], frag));
+        else inner = rprInsertInner(inner, frag);
+        return;
+      }
+      if (!new RegExp('<w:' + tag + '\\b').test(inner)) inner = rprInsertInner(inner, frag);
+    });
+    return inner;
+  }
   const rm = run.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
-  if (!rm) return run;
+  if (!rm) {
+    if (!inheritMark || (!markRpr && !fallbackRpr)) return run;
+    let inner0 = '';
+    inner0 = mergeInto(inner0, markRpr);
+    inner0 = mergeInto(inner0, fallbackRpr);
+    if (!inner0) return run;
+    return run.replace(/^(<w:r(?:\s[^>]*)?>)/, function (m) { return m + '<w:rPr>' + inner0 + '</w:rPr>'; });
+  }
   let inner = rm[1];
   const sm = /<w:rStyle\b[^>]*\bw:val="([^"]+)"[^>]*\/>/.exec(inner);
-  if (!sm) return run;
   const ids = placeholderIds || new Set(['afa', '37']);
-  if (!ids.has(sm[1])) return run;
-  inner = inner.replace(/<w:rStyle\b[^>]*\/>/g, '');
-  if (markRpr) {
-    const mm = markRpr.match(/^<w:rPr>([\s\S]*?)<\/w:rPr>$/);
-    if (mm) {
-      rprTopFrags(mm[1]).forEach(function (frag) {
-        const tag = pprTagOf(frag);
-        if (!tag || tag === 'rStyle') return;
-        if (tag === 'rFonts') {
-          const rf = /<w:rFonts\b[^>]*\/>/.exec(inner);
-          if (rf) inner = inner.replace(rf[0], mergeRFontsFrags(rf[0], frag));
-          else inner = rprInsertInner(inner, frag);
-          return;
-        }
-        if (!new RegExp('<w:' + tag + '\\b').test(inner)) inner = rprInsertInner(inner, frag);
-      });
-    }
-  }
+  if (sm && ids.has(sm[1])) inner = inner.replace(/<w:rStyle\b[^>]*\/>/g, '');
+  else if (!inheritMark) return run;
+  inner = mergeInto(inner, markRpr);
+  inner = mergeInto(inner, fallbackRpr);
   return run.replace(rm[0], '<w:rPr>' + inner + '</w:rPr>');
 }
 
@@ -333,9 +586,68 @@ function ensureFirstLinePPr(ppr, line) {
 }
 
 function setCellText(seg, value, opt) {
+  var out = setCellTextCore(seg, value, opt);
+  if (opt && (opt.align || opt.vAlign)) out = applyCellFmt(out, opt);
+  return out;
+}
+
+/* 可选的单元格排版覆盖：水平对齐（align）与垂直对齐（vAlign）。
+   只改当前填充格，不动模板其它单元格；模板已有 w:jc / w:vAlign 时原位替换。 */
+function applyCellFmt(seg, opt) {
+  if (opt.align) {
+    var jc = '<w:jc w:val="' + opt.align + '"/>';
+    var hitPPr = false;
+    seg = seg.replace(/<w:pPr>[\s\S]*?<\/w:pPr>/g, function (p) {
+      hitPPr = true;
+      if (/<w:jc\b[^>]*\/>/.test(p)) return p.replace(/<w:jc\b[^>]*\/>/, jc);
+      if (/<w:outlineLvl\b/.test(p)) return p.replace(/<w:outlineLvl\b/, jc + '<w:outlineLvl');
+      if (/<w:rPr>/.test(p)) return p.replace(/<w:rPr>/, jc + '<w:rPr>');
+      return p.replace('</w:pPr>', jc + '</w:pPr>');
+    });
+    if (!hitPPr) {
+      seg = seg.replace(/<w:p(\s[^>]*)?>/, function (m, attrs) {
+        return '<w:p' + (attrs || '') + '><w:pPr>' + jc + '</w:pPr>';
+      });
+    }
+  }
+  if (opt.vAlign) {
+    var va = '<w:vAlign w:val="' + opt.vAlign + '"/>';
+    if (/<w:tcPr>[\s\S]*?<\/w:tcPr>/.test(seg)) {
+      seg = seg.replace(/<w:tcPr>[\s\S]*?<\/w:tcPr>/, function (pr) {
+        if (/<w:vAlign\b[^>]*\/>/.test(pr)) return pr.replace(/<w:vAlign\b[^>]*\/>/, va);
+        if (/<w:hideMark\b/.test(pr)) return pr.replace(/<w:hideMark\b/, va + '<w:hideMark');
+        return pr.replace('</w:tcPr>', va + '</w:tcPr>');
+      });
+    } else {
+      seg = seg.replace(/^<w:tc(?:\s[^>]*)?>/, function (m) {
+        return m + '<w:tcPr>' + va + '</w:tcPr>';
+      });
+    }
+  }
+  return seg;
+}
+
+/* 模板大量「点击填写」格是 Word 旧式 FORMTEXT 窗体域（带 w:fldChar / w:instrText / w:u 下划线）。
+   导出时把占位替换成实际值后，必须把这些窗体域代码和下划线一并去掉，否则报告里已填的
+   数字/文字仍显示成带下划线的输入框，看起来像没填完的空白栏。 */
+function stripRunUnderline(run) {
+  return String(run).replace(/<w:u\b[^>]*\/>/g, '').replace(/<w:u\b[^>]*>[\s\S]*?<\/w:u>/g, '');
+}
+function stripFormFieldCodes(seg) {
+  if (!/<w:(?:fldChar|instrText)\b/.test(seg)) return seg;
+  return seg.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g, function (run) {
+    return /<w:(?:fldChar|instrText)\b/.test(run) ? '' : run;
+  });
+}
+function setCellTextCore(seg, value, opt) {
+  const ctlSz0 = ctlBoxHeightSz(seg);
+  const fixCbxSz = function (x) {
+    return (ctlSz0 && /[☑□☐]/.test(x)) ? splitCheckGlyphRuns(x, ctlSz0) : x;
+  };
   seg = stripCtlBox(seg);
+  const isFormText = /<w:instrText\b[^>]*>\s*FORMTEXT\s*<\/w:instrText>/.test(seg) || /<w:textInput\b/.test(seg);
   const raw = String(value == null ? '' : value);
-  const isCbx = raw === '√' || raw === '□';
+  const isCbx = /^[√☑✓□☐]$/.test(raw);
   /* 值里有换行时写成 Word 软换行（<w:br/>），续行 <w:t> 同样保留空格 */
   const v = escLinesXml(raw);
   const ph = opt && opt.ph;
@@ -351,7 +663,7 @@ function setCellText(seg, value, opt) {
       if (doneP) return pSeg;
       let hitHere = false;
       pSeg.replace(RE_WT, function (all, open, inner) {
-        if (inner === ph) {
+        if (phEquivalent(inner, ph)) {
           if (seenP === k) hitHere = true;
           seenP++;
         }
@@ -361,7 +673,7 @@ function setCellText(seg, value, opt) {
       /* 仅当该段落本身就是纯占位段（不含其他前缀标签文字）时按段拆写，避免误删同行前缀 */
       const plain = (pSeg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
         .map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('').trim();
-      if (plain !== ph) return pSeg;
+      if (!phEquivalent(plain, ph)) return pSeg;
       doneP = true;
       const pm2 = pSeg.match(/^<w:p(?:\s[^>]*)?>\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/);
       const basePPr = pm2 ? pm2[1] : '<w:pPr><w:jc w:val="left"/></w:pPr>';
@@ -370,7 +682,7 @@ function setCellText(seg, value, opt) {
       if (rm2) {
         let kept2 = rm2[1].replace(/<w:rStyle\b[^>]*?\/>/g, '');
         if (!/<w:rFonts\b/.test(kept2)) kept2 = kept2.replace('<w:rPr>', '<w:rPr><w:rFonts w:hint="eastAsia"/>');
-        baseRPr = kept2;
+        baseRPr = stripRunUnderline(kept2);
       }
       const lines = raw.replace(/\r\n?/g, '\n').split('\n');
       return lines.map(function (line) {
@@ -378,7 +690,10 @@ function setCellText(seg, value, opt) {
         return '<w:p>' + pprLine + '<w:r>' + baseRPr + '<w:t xml:space="preserve">' + escXml(line) + '</w:t></w:r></w:p>';
       }).join('');
     });
-    if (doneP) return applyHanging(outP, opt && opt.hanging);
+    if (doneP) {
+      const outC = isFormText ? stripFormFieldCodes(outP) : outP;
+      return fixCbxSz(applyHanging(outC, opt && opt.hanging));
+    }
   }
 
   /* 替换模板里的默认文字（「单击或点击此处输入文字」「一星级」这类）时，
@@ -387,30 +702,34 @@ function setCellText(seg, value, opt) {
   if (ph && !isCbx) {
     const keep = boldRPr(seg);
     if (keep) {
+      const keepPlain = stripRunUnderline(keep);
       let seen = 0, done = false;
       const out2 = seg.replace(RE_RUN, function (run) {
         if (done) return run;
         const t = run.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/);
-        if (!t || t[1] !== ph) return run;
+        if (!t || !phEquivalent(t[1], ph)) return run;
         if (seen++ !== k) return run;
         done = true;
         let r2 = /<w:rPr>[\s\S]*?<\/w:rPr>/.test(run)
-          ? run.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/, function () { return keep; })
-          : run.replace(/^(<w:r(?:\s[^>]*)?>)/, function (m, p1) { return p1 + keep; });
+          ? run.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/, function () { return keepPlain; })
+          : run.replace(/^(<w:r(?:\s[^>]*)?>)/, function (m, p1) { return p1 + keepPlain; });
         return r2.replace(t[0], function () { return '<w:t xml:space="preserve">' + v + '</w:t>'; });
       });
-      if (done) return applyHanging(out2, opt && opt.hanging);
+      if (done) {
+        const outC = isFormText ? stripFormFieldCodes(out2) : out2;
+        return fixCbxSz(applyHanging(outC, opt && opt.hanging));
+      }
     }
   }
 
   let cnt = 0, hit = false;
-  function replaceRun(run, markRpr) {
+  function replaceRun(run, markRpr, fallbackRpr) {
     if (hit) return run;
     let changed = false;
     const r2 = run.replace(RE_WT, function (all, open, inner, close) {
       if (hit) return all;
       if (ph) {
-        if (inner === ph) {
+        if (phEquivalent(inner, ph)) {
           if (cnt === k) { hit = true; changed = true; return open + v + close; }
           cnt++;
         }
@@ -421,7 +740,7 @@ function setCellText(seg, value, opt) {
       return open + v + close;
     });
     if (!changed) return run;
-    return normalizePlaceholderRun(r2, opt && opt.placeholderIds, markRpr);
+    return normalizePlaceholderRun(stripRunUnderline(r2), opt && opt.placeholderIds, markRpr, !!ph, fallbackRpr);
   }
   const out = seg.replace(/<w:p(?![^>]*\/>)[^>]*>[\s\S]*?<\/w:p>/g, function (pSeg) {
     if (hit) return pSeg;
@@ -431,9 +750,24 @@ function setCellText(seg, value, opt) {
       const mm0 = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(pm0[0]);
       if (mm0) markRpr = mm0[0];
     }
-    return pSeg.replace(RE_RUN, function (run) { return replaceRun(run, markRpr); });
+    let fallbackRpr = '';
+    if (!/<w:sz\s+w:val="\d+"\s*\/>/.test(markRpr)) {
+      const rs0 = pSeg.match(RE_RUN) || [];
+      for (let ri0 = 0; ri0 < rs0.length; ri0++) {
+        const r0 = rs0[ri0];
+        const t0 = r0.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/);
+        if (!t0 || !t0[1]) continue;
+        if (/点击填写|单击填写|单击此处输入文字|单击或点击此处输入文字/.test(t0[1])) continue;
+        const rp0 = (r0.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
+        if (/<w:sz\s+w:val="\d+"\s*\/>/.test(rp0)) { fallbackRpr = rp0; break; }
+      }
+    }
+    return pSeg.replace(RE_RUN, function (run) { return replaceRun(run, markRpr, fallbackRpr); });
   });
-  if (hit) return applyHanging(out, opt && opt.hanging);
+  if (hit) {
+    const outC = isFormText ? stripFormFieldCodes(out) : out;
+    return fixCbxSz(applyHanging(outC, opt && opt.hanging));
+  }
 
   const pm = /<w:p(?=[\s/>])[^>]*>/.exec(out);
   if (!pm) return out;
@@ -448,13 +782,13 @@ function setCellText(seg, value, opt) {
     /* 自闭合段落没有 </w:p>，先展开成开闭标签，run 必须写在段落内部 */
     const open = pm[0].replace(/\s*\/>$/, '>');
     const fixed = out.slice(0, pm.index) + open + run + '</w:p>' + out.slice(pm.index + pm[0].length);
-    return applyHanging(fixed, opt && opt.hanging);
+    return fixCbxSz(applyHanging(fixed, opt && opt.hanging));
   }
   let pos = pm.index + pm[0].length;
   const rest = out.slice(pos);
   const ppr = rest.match(/^\s*<w:pPr>[\s\S]*?<\/w:pPr>/);
   if (ppr) pos += ppr[0].length;
-  return applyHanging(out.slice(0, pos) + run + out.slice(pos), opt && opt.hanging);
+  return fixCbxSz(applyHanging(out.slice(0, pos) + run + out.slice(pos), opt && opt.hanging));
 }
 
 /* 段落内的「点击填写」域：按顺序替换成实际值，其余文字与格式不动 */
@@ -546,16 +880,38 @@ function findTableRange(xml, pos) {
 function cellAllText(seg, value, keepPPr, firstLine, splitLines, fallbackPPr) {
   const m = seg.match(/^<w:tc(?:\s[^>]*)?>\s*<w:tcPr>[\s\S]*?<\/w:tcPr>/);
   const head = m ? m[0] : (seg.match(/^<w:tc(?:\s[^>]*)?>/) || ['<w:tc>'])[0];
+  const ctlSz = ctlBoxHeightSz(seg);
+  const rest = seg.slice(head.length);
+  const pm = rest.match(/^\s*<w:p(?:\s[^>]*)?>\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/);
+  const afterP = pm ? rest.slice(pm[0].length) : rest;
   let ppr = '<w:pPr><w:jc w:val="left"/></w:pPr>';
   let rpr = '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
   if (keepPPr) {
-    const rest = seg.slice(head.length);
-    const pm = rest.match(/^\s*<w:p(?:\s[^>]*)?>\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/);
     ppr = pm ? pm[1] : (fallbackPPr || '<w:pPr><w:jc w:val="left"/></w:pPr>');
-    const afterP = pm ? rest.slice(pm[0].length) : rest;
     const rm = afterP.match(/<w:r(?:\s[^>]*)?>\s*(<w:rPr>[\s\S]*?<\/w:rPr>)/);
     if (rm) {
       let kept = rm[1].replace(/<w:rStyle\b[^>]*?\/>/g, '');
+      if (!/<w:rFonts\b/.test(kept)) kept = kept.replace('<w:rPr>', '<w:rPr><w:rFonts w:hint="eastAsia"/>');
+      rpr = kept;
+    }
+  } else {
+    /* 原先默认分支把模板首段的 pPr/rPr 全部丢掉（只剩左对齐裸段），导致
+       表格中「点击填写」被 cellAll 改写后 1.5 倍行距和字号与模板不一致。
+       保留模板首段段落格式，并沿用首个文本 run 的字符格式。 */
+    if (pm) ppr = pm[1];
+    else if (fallbackPPr) ppr = fallbackPPr;
+    const runsC = afterP.match(new RegExp(RE_RUN.source, 'g')) || [];
+    let picked = '';
+    for (let i = 0; i < runsC.length; i++) {
+      const run = runsC[i];
+      if (/<w:control\b|<w:object\b|<w:drawing\b|<w:pict\b/.test(run)) continue;
+      if (!/<w:t\b/.test(run) || !/[^\s\u3000]/.test(runPlainText(run))) continue;
+      picked = (run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
+      if (picked) break;
+    }
+    if (!picked && pm) picked = (pm[1].match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
+    if (picked) {
+      let kept = stripRunUnderline(picked).replace(/<w:rStyle\b[^>]*?\/>/g, '');
       if (!/<w:rFonts\b/.test(kept)) kept = kept.replace('<w:rPr>', '<w:rPr><w:rFonts w:hint="eastAsia"/>');
       rpr = kept;
     }
@@ -564,13 +920,56 @@ function cellAllText(seg, value, keepPPr, firstLine, splitLines, fallbackPPr) {
     const lines = String(value == null ? '' : value).replace(/\r\n?/g, '\n').split('\n');
     const parasXml = lines.map(function (line) {
       const pprLine = firstLine ? ensureFirstLinePPr(ppr, line) : ppr;
-      return '<w:p>' + pprLine + '<w:r>' + rpr + '<w:t xml:space="preserve">' + escXml(line) + '</w:t></w:r></w:p>';
+      return '<w:p>' + pprLine + checkRunsForLine(line, rpr, ctlSz) + '</w:p>';
     }).join('');
     return head + parasXml + '</w:tc>';
   }
-  return head + '<w:p>' + ppr
-    + '<w:r>' + rpr + '<w:t xml:space="preserve">'
-    + escLinesXml(value) + '</w:t></w:r></w:p></w:tc>';
+  const lines = String(value == null ? '' : value).replace(/\r\n?/g, '\n').split('\n');
+  let runsXml = '';
+  lines.forEach(function (line, i) {
+    if (i) runsXml += '<w:r><w:br/></w:r>';
+    runsXml += checkRunsForLine(line, rpr, ctlSz);
+  });
+  return head + '<w:p>' + ppr + runsXml + '</w:p></w:tc>';
+}
+
+/* 多选项格兜底重写：模板里选项是分段或段内换行的（如 6.2.3 公共建筑 5 项、5.2.1 的 10%/20%），
+   控件数量对不上而退回整格文本时，也必须按模板的分段/换行结构把各选项拆开，不能挤成一行。 */
+function cellChecksFallbackText(seg, fallback) {
+  let s = String(fallback == null ? '' : fallback);
+  const ctlParas = (seg.match(/<w:p(?![^>]*\/>)[^>]*>[\s\S]*?<\/w:p>/g) || [])
+    .filter(function (p) { return /<w:control\b/.test(p); }).length;
+  const hasBr = /<w:br\b/.test(seg);
+  if (!/[\r\n]/.test(s) && (ctlParas > 1 || hasBr)) {
+    let seen = 0;
+    s = s.replace(/[☑□]/g, function (ch) {
+      seen++;
+      return seen > 1 ? '\n' + ch : ch;
+    }).trim();
+  }
+  return cellAllText(seg, s, false, false, ctlParas > 1);
+}
+
+/* 含 ActiveX 复选框的表格格：按模板原有段落/对齐逐行替换控件，保留 10%/20% 这类
+   选项的换行与文字格式；只有控件数量与 marks 对不上时才退回整格重写。 */
+function setCellChecks(seg, marks, fallback) {
+  const list = Array.isArray(marks) ? marks : [];
+  const nCtl = (seg.match(/<w:control\b/g) || []).length;
+  if (!nCtl || nCtl !== list.length) return cellChecksFallbackText(seg, fallback);
+  let idx = 0;
+  return seg.replace(/<w:p(?![^>]*\/>)[^>]*>[\s\S]*?<\/w:p>/g, function (p) {
+    if (!/<w:control\b/.test(p)) return p;
+    const sz = (p.match(/<w:pPr>[\s\S]*?<w:rPr>[\s\S]*?<w:sz w:val="(\d+)"/) || [])[1] || '21';
+    return p.replace(new RegExp(RE_RUN.source, 'g'), function (run) {
+      if (!/<w:control\b/.test(run)) return run;
+      const mark = list[idx++] || '□';
+      /* 勾选符号字号按模板 ActiveX 方框高度写回（13.5pt→27 / 12pt→24），
+         否则删掉控件后该行行高比模板矮一截 */
+      const csz = ctlBoxHeightSz(run) || parseInt(sz, 10) || 21;
+      const rpr = (run.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
+      return '<w:r>' + rprSetSize(rpr, csz) + '<w:t>' + mark + '</w:t></w:r>';
+    });
+  });
 }
 
 /* 单元格内容整体换成图片（保留 tcPr） */
@@ -701,6 +1100,13 @@ function stripParaDecor(seg) {
 }
 
 function replaceParaText(seg, value, cleanAll, rprFix) {
+  /* 带 ActiveX 复选框的普通段落：原位把 题干/标签/☑□ 填回模板原有 run，
+     保留各 run 原字号与控件方框高度对应的行高（见 rewriteCheckboxPara） */
+  if (!cleanAll && !rprFix) {
+    const fast = rewriteCheckboxPara(seg, value);
+    if (fast) return fast;
+  }
+  const ctlSz = ctlBoxHeightSz(seg);
   /* 模板选项段落里的复选框是 ActiveX 控件（w:object>w:control，渲染成方框图片）。
      整段重写时必须先清掉，否则文字换了、方框还在，末尾会残留一串 □ */
   seg = stripCtlBox(seg);
@@ -711,37 +1117,81 @@ function replaceParaText(seg, value, cleanAll, rprFix) {
     if (!used) { used = true; return open + v + close; }
     return open + close;
   });
-  if (used) return out2;
+  if (used) return (ctlSz && !rprFix) ? splitCheckGlyphRuns(out2, ctlSz) : out2;
   /* 段落里一个 w:t 都没有（模板把「☐达标 ☐不达标」做成图片）：直接在 pPr 后补一个 run */
   const ppr = out2.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
   const rprM = ppr ? ppr[0].match(/<w:rPr>[\s\S]*?<\/w:rPr>/) : null;
   const rpr = rprFix || (rprM ? rprM[0] : '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>');
   const run = '<w:r>' + rpr + '<w:t xml:space="preserve">' + v + '</w:t></w:r>';
+  let out = out2;
   if (ppr) {
     const pos = out2.indexOf(ppr[0]) + ppr[0].length;
-    return out2.slice(0, pos) + run + out2.slice(pos);
+    out = out2.slice(0, pos) + run + out2.slice(pos);
+  } else {
+    const pm = out2.match(/<w:p(?=[\s/>])[^>]*>/);
+    if (!pm) return out2;
+    if (/\/>$/.test(pm[0])) {
+      const open = pm[0].replace(/\s*\/>$/, '>');
+      out = out2.slice(0, pm.index) + open + run + '</w:p>' + out2.slice(pm.index + pm[0].length);
+    } else {
+      const p2 = pm.index + pm[0].length;
+      out = out2.slice(0, p2) + run + out2.slice(p2);
+    }
   }
-  const pm = out2.match(/<w:p(?=[\s/>])[^>]*>/);
-  if (!pm) return out2;
-  if (/\/>$/.test(pm[0])) {
-    const open = pm[0].replace(/\s*\/>$/, '>');
-    return out2.slice(0, pm.index) + open + run + '</w:p>' + out2.slice(pm.index + pm[0].length);
-  }
-  const p2 = pm.index + pm[0].length;
-  return out2.slice(0, p2) + run + out2.slice(p2);
+  return (ctlSz && !rprFix) ? splitCheckGlyphRuns(out, ctlSz) : out;
 }
 
-/* 整段重写：保留 pPr，正文换成一个 run（用于段落内带复选框的地方） */
+/* 建筑类别标题（住宅建筑 / 公共建筑）前的复选框：模板里有两种形态——Wingdings 符号
+   （w:sym）或旧式 ActiveX 复选框（w:object > w:control）。导出时按首页建筑类型自动
+   勾选：符号段只改 w:char（F0FE 已勾选 / 00A8 空框），不动文字与格式；ActiveX 段去掉
+   控件后把「☑ / □」写进标题文字所在的 run（保留模板原有的加粗等格式）。 */
+function tickParaCheck(seg, on, label) {
+  const ctlSz = ctlBoxHeightSz(seg);
+  let s = stripCtlBox(seg);
+  const ch = on ? 'F0FE' : '00A8';
+  if (/<w:sym\b[^>]*\/>/.test(s)) {
+    let hit = false;
+    s = s.replace(/<w:sym\b[^>]*\/>/g, function (m) {
+      hit = true;
+      if (/\bw:char="[^"]*"/i.test(m)) return m.replace(/\bw:char="[^"]*"/i, 'w:char="' + ch + '"');
+      if (/\bw:char='[^']*'/i.test(m)) return m.replace(/\bw:char='[^']*'/i, 'w:char="' + ch + '"');
+      return m.replace(/\s*\/>$/, ' w:char="' + ch + '"/>');
+    });
+    if (hit) return s;
+  }
+  const target = String(label || '').replace(/[\s\u3000]/g, '');
+  const mark = on ? '☑ ' : '□ ';
+  let done = false;
+  let out = s.replace(/(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g, function (all, open, inner, close) {
+    if (done) return all;
+    const plain = inner.replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/gi, '').replace(/[\s\u3000]/g, '');
+    if (plain === target) {
+      done = true;
+      return open + mark + escXml(target) + close;
+    }
+    return all;
+  });
+  if (done) {
+    /* 原控件位置常留一个纯空格 run，去掉避免「☑  住宅建筑」多一个空格 */
+    out = out.replace(/(<w:t(?:\s[^>]*)?>)[\s\u3000]*(<\/w:t>)/g, '$1$2');
+    return ctlSz ? splitCheckGlyphRuns(out, ctlSz) : out;
+  }
+  const fb = replaceParaText(s, mark + target, false);
+  return ctlSz ? splitCheckGlyphRuns(fb, ctlSz) : fb;
+}
+
+/* 整段重写：保留 pPr 与模板首个文本 run 的字体字号（用于段落内带复选框/多段混合文本） */
 function paraAllText(seg, value) {
+  const ctlSz = ctlBoxHeightSz(seg);
+  const baseRpr = firstTextRunRpr(seg)
+    || '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>';
   seg = stripCtlBox(seg);          /* 同上：先去掉 ActiveX 复选框 */
   const m = seg.match(/^<w:p(?:\s[^>]*)?>\s*<w:pPr>[\s\S]*?<\/w:pPr>/);
   let head = m ? m[0] : (seg.match(/^<w:p(?=[\s/>])[^>]*>/) || ['<w:p>'])[0];
   if (/\/>$/.test(head)) head = head.replace(/\s*\/>$/, '>');
   /* 值里的 \n 换成 Word 的换行符，保留模板里同一段落内的分行 */
   const runs = String(value).split(/\r?\n/).map(function (line, i) {
-    return (i ? '<w:r><w:br/></w:r>' : '') +
-      '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t xml:space="preserve">' +
-      escXml(line) + '</w:t></w:r>';
+    return (i ? '<w:r><w:br/></w:r>' : '') + checkRunsForLine(line, baseRpr, ctlSz);
   }).join('');
   return head + runs + '</w:p>';
 }
@@ -753,7 +1203,14 @@ function paraAllText(seg, value) {
    并且优先在本条文（scope）的段落范围内找，避免同一条里多个「是否」串位。 */
 const normPara = function (s) {
   return String(s)
-    .replace(/点击填写|单击或点击此处输入文字。?/g, '')   /* 模板占位文字，data 里没有 */
+    .replace(/点击填写|(?:单击|点击)(?:或点击)?此处输入文字[。.]?/g, '')   /* 模板占位文字，data 里没有 */
+    /* 下标/上标统一成普通字符：模板用普通数字+字体上下标（如 PM10、PM2.5、m2、hm2），
+       data 里常用 Unicode 下标/上标（PM₁₀、PM₂.₅、m²、hm²），不归一化会导致段落匹配失败 */
+    .replace(/[₀₁₂₃₄₅₆₇₈₉]/g, function (ch) { return String(ch.charCodeAt(0) - 0x2080); })
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, function (ch) {
+      return { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9' }[ch] || ch;
+    })
+    .replace(/[₊₋]/g, function (ch) { return ch === '₊' ? '+' : '-'; })
     .replace(/[\s\u3000、，,；;／\/|｜·]+/g, '');
 };
 
@@ -1148,7 +1605,7 @@ function applyOpSegment(seg, op, fullXml) {
     if (op.innerOps && op.innerOps.length) out = applyNestedOps(out, op.s, op.innerOps, fullXml, op.placeholderIds);
     op.fs.forEach(function (f) {
       if ((f.v == null || f.v === '') && !hasRealText(out)) return;
-      out = setCellText(out, f.v, { ph: f.ph, k: f.k, hanging: f.hanging, firstLine: !!f.firstLine, splitLines: !!f.splitLines, placeholderIds: op.placeholderIds });
+      out = setCellText(out, f.v, { ph: f.ph, k: f.k, hanging: f.hanging, firstLine: !!f.firstLine, splitLines: !!f.splitLines, align: f.align, vAlign: f.vAlign, placeholderIds: op.placeholderIds });
     });
     return out;
   }
@@ -1163,6 +1620,9 @@ function applyOpSegment(seg, op, fullXml) {
     out = paraAllText(out, op.v);
     return op.breakBefore ? addPageBreakBefore(out) : out;
   }
+  if (op.kind === 'paraCheck') {
+    return tickParaCheck(out, !!op.on, op.label || '');
+  }
   if (op.kind === 'paraFill') {
     out = fillParaFields(out, op.vals);
     return op.breakBefore ? addPageBreakBefore(out) : out;
@@ -1170,6 +1630,22 @@ function applyOpSegment(seg, op, fullXml) {
   if (op.kind === 'cellAll') {
     out = cellAllText(out, op.v || '', op.keepPPr, op.firstLine, op.splitLines);
     return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'cellChecks') {
+    out = setCellChecks(out, op.marks, op.fallback);
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'sym') {
+    /* 只改单元格内指定序号的 Wingdings 方框符号（如 5.2.7 建筑类别前的 □），
+       保留模板原有段落与文字格式；F0FE = 已勾选，00A8 = 空白方框 */
+    if (!/^[0-9A-F]{2,4}$/.test(op.ch || '')) return out;
+    let n = 0;
+    return out.replace(/<w:sym\b[^>]*\/>/g, function (m) {
+      if (n++ !== (op.idx || 0)) return m;
+      if (/\bw:char="[^"]*"/i.test(m)) return m.replace(/\bw:char="[^"]*"/i, 'w:char="' + op.ch + '"');
+      if (/\bw:char='[^']*'/i.test(m)) return m.replace(/\bw:char='[^']*'/i, 'w:char="' + op.ch + '"');
+      return m.replace(/\s*\/>$/, ' w:char="' + op.ch + '"/>');
+    });
   }
   if (op.kind === 'img') {
     out = cellWithImage(out, op.xml);
@@ -1348,18 +1824,22 @@ async function fillTemplate(templatePath, fills, outPath) {
   /* 识别模板里的「Placeholder Text」字符样式（不同 Word 生成的 styleId 不一样：
      50378 模板是 37、50878 模板是 afa）；写入真实内容时不能保留该灰字样式。 */
   let placeholderIds = null;
+  let headingStyleIds = null;
   try {
     const stylesXml = await zip.file('word/styles.xml').async('string');
     if (stylesXml) {
       placeholderIds = new Set();
+      headingStyleIds = new Set();
       const sre = /<w:style\b[^>]*\bw:styleId="([^"]+)"[^>]*>[\s\S]*?<\/w:style>/g;
       let sm;
       while ((sm = sre.exec(stylesXml)) !== null) {
         if (/<w:name\b[^>]*\bw:val="Placeholder Text"/i.test(sm[0])) placeholderIds.add(sm[1]);
+        if (/<w:name\b[^>]*\bw:val="heading\s*\d+"/i.test(sm[0])) headingStyleIds.add(sm[1]);
       }
     }
   } catch (eSt) { }
   if (!placeholderIds) placeholderIds = new Set(['afa', '37']);
+  if (!headingStyleIds) headingStyleIds = new Set(['2', '3', '4', '5']);
 
   const cells = indexCells(xml);
   const paras = indexParas(xml);
@@ -1401,13 +1881,100 @@ async function fillTemplate(templatePath, fills, outPath) {
   const missPara = [];
   const usedParas = new Set();   /* paraByText 已占用的段落 */
   const paraOpt = function (f) { return { scope: f.scope, head: f.head, range: scopeRange }; };
+  /* 顶层表格范围（用于剔除表格单元格里的段落）：建筑类别标题只认表格外的段落 */
+  const topTables = (function () {
+    const re = /<w:tbl(?=[\s>])|<\/w:tbl>/g;
+    let m, depth = 0, st = -1;
+    const out = [];
+    while ((m = re.exec(xml)) !== null) {
+      if (m[0].charAt(1) === '/') {
+        if (depth > 0) { depth--; if (depth === 0) out.push([st, m.index + m[0].length]); }
+      } else if (!/\/>$/.test(m[0])) {
+        if (depth === 0) st = m.index;
+        depth++;
+      }
+    }
+    return out;
+  })();
+  const inTopTable = function (pos) {
+    let lo = 0, hi = topTables.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (topTables[mid][0] <= pos) {
+        if (pos < topTables[mid][1]) return true;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return false;
+  };
+  const topParaSet = new Set();
+  for (let i = 0; i < paras.length; i++) if (!inTopTable(paras[i][0])) topParaSet.add(i);
+  /* 只按顶层段落找条文起止：buildScopeRanges 会把表格里的「1.0≤R＜1.5」这类数字
+     误认成条文号而提前截断范围（7.2.1 / 8.2.3 的评价要点标题会漏在范围外） */
+  const topScopeCache = {};
+  const topScopeOf = function (f) {
+    const s = String((f && f.scope) || '');
+    if (topScopeCache[s]) return topScopeCache[s];
+    let rg = [0, paras.length];
+    if (/^\d+\.\d+\.\d+$/.test(s)) {
+      const re = new RegExp('^' + s.replace(/\./g, '\\.') + '(?!\\d)');
+      let start = -1;
+      for (let i = 0; i < paras.length; i++) {
+        if (!topParaSet.has(i)) continue;
+        if (re.test(pc.text[i] || '')) start = i;
+      }
+      if (start >= 0) {
+        let end = paras.length;
+        for (let i = start + 1; i < paras.length; i++) {
+          if (!topParaSet.has(i)) continue;
+          if (/^\d+\.\d+\.\d+(?!\d)/.test(pc.text[i] || '')) { end = i; break; }
+        }
+        rg = [start, end];
+      }
+    }
+    topScopeCache[s] = rg;
+    return rg;
+  };
 
   (fills || []).forEach(function (f) {
     const kind = f.t || 'text';
+    if (kind === 'paraCheck' || kind === 'scoreCheck') {
+      /* 建筑类别标题自动勾选：
+         - paraCheck：按条文内的标题文字（住宅建筑 / 公共建筑）定位（评价要点里的标题段）
+         - scoreCheck：按它后面的得分表锚点定位最近的前置标题（得分自评里的标题段） */
+      let label = '', anchorPos = -1;
+      if (kind === 'paraCheck') {
+        label = String(f.label || f.old || '').replace(/[\s\u3000]/g, '');
+      } else {
+        if (f.l == null || !cells[f.l]) return;
+        const bt = (f.bt === 'r' || f.bt === 'p') ? f.bt : '';
+        if (!bt) return;
+        label = bt === 'r' ? '住宅建筑' : '公共建筑';
+        anchorPos = cells[f.l][0];
+      }
+      if (!label) return;
+      const rng = topScopeOf(f);
+      let idx = -1;
+      for (let i = rng[0]; i < rng[1]; i++) {
+        if (!topParaSet.has(i) || usedParas.has(i)) continue;
+        if (pc.text[i] !== label) continue;
+        if (kind === 'paraCheck') { idx = i; break; }
+        if (paras[i][1] <= anchorPos) idx = i;
+      }
+      if (idx < 0) { missPara.push({ scope: f.scope || '', old: label.slice(0, 40) }); return; }
+      usedParas.add(idx);
+      ops.push({ s: paras[idx][0], e: paras[idx][1], kind: 'paraCheck', on: !!f.on, label: label });
+      return;
+    }
     if (kind === 'text') {
       if (f.l == null || !cells[f.l]) return;
       if (!textGroups.has(f.l)) textGroups.set(f.l, []);
       textGroups.get(f.l).push(f);
+      return;
+    }
+    if (kind === 'sym') {
+      if (f.l == null || !cells[f.l]) return;
+      ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'sym', idx: f.idx || 0, ch: String(f.ch || '').toUpperCase() });
       return;
     }
     if (kind === 'img') {
@@ -1500,6 +2067,10 @@ async function fillTemplate(templatePath, fills, outPath) {
       if (f.l == null || !cells[f.l]) return;
       ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellAll', v: f.v, keepPPr: !!f.keepPPr, firstLine: !!f.firstLine, splitLines: !!f.splitLines });
     }
+    if (kind === 'cellChecks') {
+      if (f.l == null || !cells[f.l]) return;
+      ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellChecks', marks: f.marks || [], fallback: f.fallback || '' });
+    }
     if (kind === 'paraCtl') {
       /* 控制项「达标自评」：整段重写（会先清掉模板里的空复选框控件） */
       if (!f.old || !f.v) return;
@@ -1575,9 +2146,34 @@ async function fillTemplate(templatePath, fills, outPath) {
       return /<w:br[^>]*w:type="page"|<w:pageBreakBefore/.test(seg);
     };
     if (hasBrk(segP) || hasBrk(segPrev)) return;
-    /* 章节首条（前一段是「4.1 控制项」这类标题）本来就在新页，不再加 */
-    const prevTxt = (pc.text[si - 1] || '');
-    if (/控制项|评分项|一般规定/.test(prevTxt)) return;
+    const paraStyleId = function (idx) {
+      if (idx < 0 || !paras[idx]) return '';
+      const mm = /<w:pStyle\b[^>]*\bw:val="([^"]+)"/.exec(xml.slice(paras[idx][0], paras[idx][1]));
+      return mm ? mm[1] : '';
+    };
+    const isHeadingPara = function (idx) {
+      if (idx < 0 || !paras[idx]) return false;
+      const txt = (pc.text[idx] || '');
+      /* 条文本身也用标题样式（如三级标题），不能当章节标题回溯 */
+      if (/^\d+\.\d+\.\d+/.test(txt.replace(/^[\s\u3000]+/, ''))) return false;
+      const sid = paraStyleId(idx);
+      if (sid && headingStyleIds.has(sid)) return true;
+      return /控制项|评分项|一般规定|加分项/.test(txt) || /^[IVXⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[\s\u3000]*\S/.test(txt);
+    };
+    /* 条文紧跟章节/分组标题时，分页符必须加在标题之前（或命中标题已有的分页），
+       不能只给条文加 pageBreakBefore，否则标题会独留在上一页/形成整页只剩标题的空白页。 */
+    let top = si;
+    while (top - 1 >= 0 && isHeadingPara(top - 1)) top--;
+    if (top < si) {
+      let stackHasBrk = false;
+      for (let k = Math.max(0, top - 1); k < si; k++) {
+        const segK = xml.slice(paras[k][0], paras[k][1]);
+        if (hasBrk(segK)) { stackHasBrk = true; break; }
+      }
+      if (stackHasBrk) return;
+      ops.push({ s: paras[top][0], e: paras[top][1], kind: 'pageBreak' });
+      return;
+    }
     ops.push({ s: paras[si][0], e: paras[si][1], kind: 'pageBreak' });
   });
 
@@ -1600,7 +2196,7 @@ async function fillTemplate(templatePath, fills, outPath) {
     }
     if (!host) { ops.push(b); return; }                       /* 单独分页，作为普通操作处理 */
     if (host.kind === 'text') { ops.push(b); return; }        /* 交给下面的嵌套规则挂进单元格填充 */
-    if (host.kind === 'cellAll' || host.kind === 'img') { host.breakBefore = true; return; }
+    if (host.kind === 'cellAll' || host.kind === 'cellChecks' || host.kind === 'img') { host.breakBefore = true; return; }
     if (host.s === b.s && host.e === b.e && /^(paraText|paraAll|paraFill)$/.test(host.kind)) {
       host.breakBefore = true;
       return;
@@ -1628,7 +2224,7 @@ async function fillTemplate(templatePath, fills, outPath) {
     if (host.kind === 'text') {
       (host.innerOps = host.innerOps || []).push(o);
       hosted.add(o);
-    } else if (host.kind === 'cellAll' || host.kind === 'img') {
+    } else if (host.kind === 'cellAll' || host.kind === 'cellChecks' || host.kind === 'img') {
       conflicts.push({ kind: o.kind, why: '被整格改写覆盖', at: o.s });
       hosted.add(o);
     } else {
@@ -1655,7 +2251,7 @@ async function fillTemplate(templatePath, fills, outPath) {
       let any = seg !== origSeg;
       op.fs.forEach(function (f) {
         if ((f.v == null || f.v === '') && !hasRealText(seg)) return;
-        seg = setCellText(seg, f.v, { ph: f.ph, k: f.k, hanging: f.hanging, firstLine: !!f.firstLine, splitLines: !!f.splitLines, placeholderIds: op.placeholderIds });
+        seg = setCellText(seg, f.v, { ph: f.ph, k: f.k, hanging: f.hanging, firstLine: !!f.firstLine, splitLines: !!f.splitLines, align: f.align, vAlign: f.vAlign, placeholderIds: op.placeholderIds });
         any = true;
       });
       if (!any) { skipped++; return; }
@@ -1696,6 +2292,7 @@ async function fillTemplate(templatePath, fills, outPath) {
     newMedia.forEach(function (m) { zip.file(m.name, m.buf); });
   }
 
+  xml = clearResidualPlaceholders(xml);
   /* 模板里 5500+ 个「内容控件」sdt，很多还带 <w:showingPlcHdr/>（显示占位符状态）。
      这种状态在 Word 里显示成灰底、点击才进输入态，配合模板自带的窗体保护就完全改不动。
      这里把占位符状态去掉（有值的地方本来就已经写进控件内容里，不受影响）。 */

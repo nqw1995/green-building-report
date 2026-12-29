@@ -513,10 +513,16 @@
       base += tb.r.length;
     });
     /* 5.2.8：住宅一条 12 分与公建三条 4+4+4 分是两条评价路径，不能相加；
-       只填一张按该表，两张都填取平均值 */
-    if (SPECIAL[id] && SPECIAL[id].mode === 'btAvg' && (hasR || hasP)) {
-      if (hasR && hasP) return Math.round((sumR + sumP) / 2);
-      return __app.r1(hasR ? sumR : sumP);
+       用户手动选了评价类别（st.btPick）就只按所选类别计分；
+       未手动选时维持兼容口径：只填一张按该表，两张都填取平均值 */
+    if (SPECIAL[id] && SPECIAL[id].mode === 'btAvg') {
+      var pk528 = String(st.btPick || '');
+      if (pk528 === 'r') return __app.r1(sumR);
+      if (pk528 === 'p') return __app.r1(sumP);
+      if (hasR || hasP) {
+        if (hasR && hasP) return Math.round((sumR + sumP) / 2);
+        return __app.r1(hasR ? sumR : sumP);
+      }
     }
 
     var want = __app.btWant();

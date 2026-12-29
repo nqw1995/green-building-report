@@ -148,15 +148,15 @@
     h += '<div class="card"><div class="card-hd"><h2>证明材料</h2><span class="sub">' +
       __app.esc(c.mtT || '建议提交材料及技术要求：') + '</span></div><div class="card-bd">';
     if (c.mt && c.mt.length) {
-      /* 模板里同一「材料名称」占一个单元格、技术要求在该格里分多段（如 7.2.2 地下空间
-         开发利用计算书 3 段、4.2.9 建筑设计说明 4 段）：解析时被拆成多行，后几行名称
-         还会被截断（"地下空间开发利用计算"）。这里按模板并回去：名称与复选框都用
-         rowspan 跨行，技术要求按段分行显示；名称相同但技术要求都为空的是模板里真正的
-         两行（如 7.2.8 施工图设计说明 2 行），保持独立 */
-      var mtCont = [], mtSpan = [];
+      /* 模板里同一「材料名称」占一个纵向合并单元格（如 4.2.9 建筑设计说明 4 行、
+         7.2.2 地下空间开发利用计算书 3 行）：解析时被拆成多行，后几行名称还会被截断。
+         名称列按模板合并显示；但模板的「是否提供」列每一行都有独立复选框（4.2.9 共
+         9 个，不是一个材料组一个），所以复选框按 c.mt 的每个原始行分别渲染，
+         同一行里的多段技术要求共用该行的一个复选框。名称相同但技术要求都为空的是
+         模板里真正的两行（如 7.2.8 施工图设计说明 2 行），保持独立 */
+      var mtGroups = [];
       (function () {
         var i, k, q, hasTxt;
-        for (i = 0; i < c.mt.length; i++) { mtCont[i] = false; mtSpan[i] = 1; }
         i = 0;
         while (i < c.mt.length) {
           var nm0 = String(c.mt[i].n || '').trim();
@@ -170,40 +170,40 @@
           }
           hasTxt = false;
           for (q = i; q < k; q++) if (String(c.mt[q].r || '').trim()) { hasTxt = true; break; }
-          if (k - i > 1 && hasTxt) {
-            mtSpan[i] = k - i;
-            for (q = i + 1; q < k; q++) mtCont[q] = true;
-            i = k;
-          } else i = i + 1;
+          if (k - i > 1 && hasTxt) { mtGroups.push([i, k]); i = k; }
+          else { mtGroups.push([i, i + 1]); i = i + 1; }
         }
       })();
       h += '<p class="mat-tip">请核对技术要点，并在"是否提供"列勾选 √。</p>' +
         '<div class="scroll-x"><table class="tbl"><thead><tr>' +
         '<th style="width:32%">材料名称</th><th>技术要求</th><th class="num" style="width:92px">是否提供</th>' +
         '</tr></thead><tbody>';
-      c.mt.forEach(function (m, i) {
-        if (mtCont[i]) return;
-        var span = mtSpan[i] || 1;
-        var on = s.mt && s.mt[i];
-        /* 模板里一个材料占几行就是几个技术要点单元格：名称格与「是否提供」格纵向合并，
-           技术要点每行各自一格（8.2.6 环评报告两行、7.2.2 地下空间计算书三行） */
-        var segs = [];
-        for (var q = i; q < i + span; q++) {
+      mtGroups.forEach(function (grp) {
+        var gi = grp[0], gj = grp[1], nameRows = [];
+        for (var q = gi; q < gj; q++) {
+          var segs = [];
           String(c.mt[q].r || '').split('\n').forEach(function (pg) {
             var t2 = String(pg).trim();
             if (t2) segs.push(t2);
           });
+          if (!segs.length) segs.push('');
+          segs.forEach(function (pg, k) {
+            nameRows.push({ text: pg, mi: q, segK: k, segN: segs.length });
+          });
         }
-        if (!segs.length) segs.push('');
-        var rs = segs.length > 1 ? ' rowspan="' + segs.length + '"' : '';
-        segs.forEach(function (pg, k) {
-          h += '<tr>' +
-            (k === 0 ? '<td' + rs + '>' + __app.esc(m.n) + '</td>' : '') +
-            '<td style="font-size:12.5px;color:var(--ink-2)">' + __app.esc(pg) + '</td>' +
-            (k === 0 ? '<td class="num"' + rs + '><span class="cbx' + (on ? ' on' : '') + '" data-k="mt" data-i="' + i + '"' +
-              (segs.length > 1 ? ' data-span="' + span + '"' : '') +
-              (m.loc != null ? ' data-loc="' + __app.esc(m.loc) + '"' : '') + '></span></td>' : '') +
-            '</tr>';
+        var nameRs = nameRows.length > 1 ? ' rowspan="' + nameRows.length + '"' : '';
+        nameRows.forEach(function (row, rk) {
+          h += '<tr>';
+          if (rk === 0) h += '<td' + nameRs + '>' + __app.esc(c.mt[gi].n) + '</td>';
+          h += '<td style="font-size:12.5px;color:var(--ink-2)">' + __app.esc(row.text) + '</td>';
+          if (row.segK === 0) {
+            var m = c.mt[row.mi];
+            var on = s.mt && s.mt[row.mi];
+            var cRs = row.segN > 1 ? ' rowspan="' + row.segN + '"' : '';
+            h += '<td class="num"' + cRs + '><span class="cbx' + (on ? ' on' : '') + '" data-k="mt" data-i="' + row.mi + '"' +
+              (m.loc != null ? ' data-loc="' + __app.esc(m.loc) + '"' : '') + '></span></td>';
+          }
+          h += '</tr>';
         });
       });
       h += '</tbody></table></div>';

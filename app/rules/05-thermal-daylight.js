@@ -114,7 +114,7 @@
       if (dm) { addRow(); curDir = dm[1]; return; }
       if (/^\d{1,2}\s*[:：]\s*\d{2}/.test(s)) return;       /* 时刻，如 20:45 */
       if (/^(不满足|不符合|不通过|否|×)/.test(s)) { curPass = false; return; }
-      if (/^(满足|符合|通过|是|√)/.test(s)) { curPass = true; return; }
+      if (/^(满足|符合|通过|是|√|☑|✓)/.test(s)) { curPass = true; return; }
       var num = s.match(/-?\d+(?:\.\d+)?/);
       if (!num || !/^[-+]?\d+(?:\.\d+)?$/.test(s)) return;
       var v = parseFloat(num[0]);
@@ -626,7 +626,7 @@
       if (!nums.length) continue;
       var pass = null;
       if (/不符合|不满足|否/.test(t)) pass = false;
-      else if (/符合|满足|√|是/.test(t)) pass = true;
+      else if (/符合|满足|√|☑|✓|是/.test(t)) pass = true;
       out.push({
         position: last, condition: cond,
         maxTemp: nums[0], limit: nums.length > 1 ? nums[1] : null, pass: pass

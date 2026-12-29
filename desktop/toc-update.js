@@ -178,6 +178,7 @@ async function updateDocxTocPages(docxPath, opts) {
     return await runTocWorker({
       file: String(docxPath || ''),
       pages: opts.pages || null,
+      reuseFrom: opts.reuseFrom ? String(opts.reuseFrom) : '',
       timeoutMs: Number(opts.timeoutMs) || 60000
     }, {
       onTocStart: typeof opts.onTocStart === 'function' ? opts.onTocStart : null,

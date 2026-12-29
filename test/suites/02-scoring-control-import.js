@@ -574,7 +574,7 @@ module.exports = async function (ctx) {
     report('7.2.15 旧项目结构类型勾选迁移后界面与导出一致，取消勾选同步清旧键',
       !!(r28 && r28.cks && r28.cks.join(',') === 'true,true,false' &&
         r28.mig && r28.mig.bt0 && r28.mig.bt1 && r28.mig.leg &&
-        r28.fills && r28.fills.join('|') === '√混凝土结构|√钢结构|□混合结构' &&
+        r28.fills && r28.fills.join('|') === '☑混凝土结构|☑钢结构|□混合结构' &&
         r28.afterUn && r28.afterUn.bt0 === false && r28.afterUn.leg === true && r28.afterUn.on === false &&
         r28.fills2 && r28.fills2[0] === '□混凝土结构'), JSON.stringify(r28));
 
@@ -1085,7 +1085,7 @@ module.exports = async function (ctx) {
         const JSZip = require('../../desktop/lib/jszip.min.js');
         const zip = await JSZip.loadAsync(fs.readFileSync(e2eDocx));
         const xml = await zip.file('word/document.xml').async('string');
-        docXmlOk = srcHas(xml, "端到端导出测试项目") && srcRe(xml, /□ 达标|√ 达标/);
+        docXmlOk = srcHas(xml, "端到端导出测试项目") && srcRe(xml, /□ 达标|☑ 达标/);
       } catch (e) { docXmlOk = false; }
     }
     mocks.exportMock = null;

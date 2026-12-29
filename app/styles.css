@@ -1264,6 +1264,10 @@ html[data-std="gb50878-2013"] .nav{flex-wrap:wrap;overflow-x:visible;row-gap:5px
 .score-part .sp-h::before{
   content:'';width:3px;height:12px;border-radius:2px;background:var(--brand);
 }
+/* 5.2.8 特殊条文：住宅建筑 / 公共建筑标题可直接点击选择本条的评价类别 */
+.score-part .sp-h.bt528{cursor:pointer;user-select:none}
+.score-part .sp-h.bt528:hover{border-color:var(--brand);background:#e9f5ef}
+.score-part .sp-h.bt528:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 
 /* 章节表：明细已填时自动计算的得分（只读） */
 .auto-sc{

@@ -9,6 +9,7 @@
 */
 const { parentPort, workerData } = require('worker_threads');
 const fs = require('fs');
+const path = require('path');
 const zipSafe = require('./zip-safe.js');
 const { writeFileAtomicSync } = require('./atomic-write.js');
 const tocXml = require('./toc-xml.js');
@@ -78,15 +79,20 @@ async function loadZip(file) {
     }
     const ent = zip.file('word/document.xml');
     if (!ent) { done({ ok: false, error: '缺少 word/document.xml' }); return; }
-    const xml = await ent.async('string');
+    /* 目录 PAGEREF 书签若跨段（模板里有从上一段正文/空段开始的情况），先收紧到标题段落并落盘，
+       这样随后 WPS/Word 按实际分页读取的起始页，与用户打开/更新目录时 PAGEREF 的解释一致。 */
+    let xml = await ent.async('string');
+    const normBm = tocXml.normalizeTocBookmarksXml(xml);
+    if (normBm.moved > 0) {
+      xml = normBm.xml;
+      zip.file('word/document.xml', xml);
+      await writeZipAtomic(file, zip);
+    }
     const names = tocXml.collectTocBookmarks(xml);
     if (!names.length) {
       done({ ok: true, skipped: true, updated: 0, total: 0 });
       return;
     }
-    /* 只有确实存在目录 PAGEREF 域时才通知“正在刷新目录页码”，无目录域的文档仍直接跳过 */
-    try { parentPort.postMessage({ type: 'toc-start', total: names.length }); } catch (eStart) { }
-
     async function fallbackUpdateFields() {
       try {
         const f = await updateFieldsInZip(zip);
@@ -97,7 +103,34 @@ async function loadZip(file) {
     }
 
     let pages = wd.pages || null;
+    let reused = false;
+    /* 覆盖导出时如果目标文件正文/版式与本次完全相同（只差目录缓存页码），直接复用上次
+       成功写入的页码，跳过耗时的 WPS/Word 启动和逐书签读取。目标上次刷新失败（带
+       updateFields 兜底标记）或版式有变化时不复用，仍走 Office 实际分页。 */
+    if (!pages && wd.reuseFrom) {
+      try {
+        const rp = String(wd.reuseFrom || '');
+        if (rp && fs.existsSync(rp) && path.resolve(rp) !== path.resolve(file)) {
+          const rzip = await loadZip(rp);
+          const rsxEnt = rzip.file('word/settings.xml');
+          const rsx = rsxEnt ? await rsxEnt.async('string') : '';
+          const rdEnt = rzip.file('word/document.xml');
+          if (rdEnt && !/<w:updateFields\b/i.test(rsx)) {
+            const rxml = await rdEnt.async('string');
+            if (tocXml.tocLayoutSignature(rxml) === tocXml.tocLayoutSignature(xml)) {
+              const cand = tocXml.extractTocPagesXml(rxml);
+              if (names.every(function (n) { return /^\d+$/.test(String(cand[n] || '')); })) {
+                pages = cand;
+                reused = true;
+              }
+            }
+          }
+        }
+      } catch (eReuse) { pages = null; reused = false; }
+    }
     if (!pages) {
+      /* 只有确实存在目录 PAGEREF 域时才通知“正在刷新目录页码”，无目录域的文档仍直接跳过 */
+      try { parentPort.postMessage({ type: 'toc-start', total: names.length }); } catch (eStart) { }
       let r = null;
       try {
         const wait = waitPages();
@@ -117,6 +150,9 @@ async function loadZip(file) {
         return;
       }
       pages = r.pages || {};
+    } else if (!reused) {
+      /* 调用方直接传入页码（不经过 Office 分页）：保留进度通知语义 */
+      try { parentPort.postMessage({ type: 'toc-start', total: names.length }); } catch (eStart2) { }
     }
 
     const applied = tocXml.applyTocPagesXml(xml, pages);
@@ -140,7 +176,8 @@ async function loadZip(file) {
       updated: applied.updated,
       total: names.length,
       missing: applied.missing,
-      fallbackUpdateFields: fb
+      fallbackUpdateFields: fb,
+      reused: reused
     });
   } catch (e) {
     done({ ok: false, error: String((e && e.message) || e) });

@@ -29,6 +29,19 @@
     return !cell || !cell.bt || cell.bt === want;
   }
 
+  function btTicked(bt) {
+    var tp = String((getState().project && getState().project.type) || '');
+    if (!tp) return false;
+    if (bt === 'r') return tp.indexOf('住宅') >= 0;
+    if (bt === 'p') return /公共|公建/.test(tp);
+    return false;
+  }
+  /* 评价要点里的建筑类别标题段（模板里的「☐住宅建筑 / ☐公共建筑」） */
+  function btHeadingBlock(b) {
+    if (!b || b.t !== 'mix' || (b.bt !== 'r' && b.bt !== 'p')) return '';
+    var s = String(b.raw || b.v || '').replace(/[\s\u3000]/g, '');
+    return (s === '住宅建筑' || s === '公共建筑') ? s : '';
+  }
   /* 行序列：表头 + 模板行（可删） + 用户新增行（挂在某行之后）
      cid 必须由调用方传入本条 id：5.2.8 的双表豁免不能依赖当前页面 getCUR().id，
      否则从首页/其他条文页导入 5.2.8 时会按当前页建筑类型把另一张表过滤掉。 */
@@ -802,6 +815,12 @@
     var ev = st.ev || (st.ev = {}), out = '', lastNote = '';
     c.ev.forEach(function (b, bi) {
       if (b.bt && !btOK({ bt: b.bt }, c.id)) return;
+      var btHd = btHeadingBlock(b);
+      if (btHd) {
+        out += '<div class="ev-h ev-mix"><span class="bt-auto" title="按首页「项目基本信息 → 建筑类型」自动勾选">' +
+          (btTicked(b.bt) ? '☑ ' : '□ ') + esc(btHd) + '</span></div>';
+        return;
+      }
       /* 7.2.15：模板的「结构类型」勾选框在得分自评，这三块（□混凝土结构/□钢结构/□混合结构）不再放评价要点 */
       if (c.id === '7.2.15' && (bi === 0 || bi === 8 || bi === 13)) return;
       if (c.id === '7.2.7' && bi === 5) out += '<div class="imp-zone ev-727-zone-lux" data-imp-scope="lux">';
@@ -1007,8 +1026,12 @@
                 '<option value="是"' + (selV === '是' ? ' selected' : '') + '>是</option>' +
                 '<option value="否"' + (selV === '否' ? ' selected' : '') + '>否</option>' +
                 '</select></td>');
-            } else if (cell.v) tds.push('<td' + colspan + '>' + esc(cell.v) + '</td>');
-            else {
+            } else if (cell.v) {
+              var btLblE = !!(cell.bt && (cell.bt === 'r' || cell.bt === 'p') &&
+                /^(住宅建筑|公共建筑)$/.test(String(cell.v).replace(/[\s\u3000]/g, '')));
+              tds.push('<td' + colspan + (btLblE ? ' title="按首页「项目基本信息 → 建筑类型」自动勾选" style="white-space:nowrap"' : '') + '>' +
+                (btLblE ? (btTicked(cell.bt) ? '☑ ' : '□ ') : '') + esc(cell.v) + '</td>');
+            } else {
               tds.push('<td' + colspan + (fail711 ? ' class="t711-fail-cell" title="' + esc(fail711.text + '，不满足') + '"' : '') +
                 '><textarea class="fill ta-fill" rows="1" data-ek="' + keyAttr + '"' +
                 (cell.loc != null ? ' data-loc="' + esc(cell.loc) + '"' : '') +

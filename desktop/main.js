@@ -2150,6 +2150,7 @@ async function refreshExportToc(stage, opts) {
   let announced = false;
   try {
     return await TOC_UPDATE.updateDocxTocPages(stage, {
+      reuseFrom: opts.reuseFrom || '',
       onTocStart: function (d) {
         announced = true;
         sendExportProgress(opts.e, {
@@ -2178,7 +2179,7 @@ async function exportStagedSingle(e, target, writeStage) {
   try {
     sendExportProgress(e, { phase: 'file', active: true, index: 1, total: 1, name: base });
     const meta = await writeStage(stage) || {};
-    await refreshExportToc(stage, { e: e, index: 1, total: 1, name: base });
+    await refreshExportToc(stage, { e: e, index: 1, total: 1, name: base, reuseFrom: pre.target });
     const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(pre.target, function () { return fs.readFileSync(stage); }, {
       prompt: function (outPath, info) { return askOccupiedChoice(e, outPath, info, false); },
       write: function (outPath, buf) { writeFileAtomic(outPath, buf); }
@@ -2475,7 +2476,7 @@ async function handleExportIndAll(e, { items, dir: chosenDir, conflictMode: requ
             const stats = await runDocxWorker('fillTemplate', def.mod, [tplForThis, it.data || {}, stage]);
             meta = { template: tplInfo, stats: stats || {} };
           }
-          if (it.kind === 'self' || !ac.builtin) await refreshExportToc(stage, { e: e, index: pi + 1, total: plans.length, name: finalName });
+          if (it.kind === 'self' || !ac.builtin) await refreshExportToc(stage, { e: e, index: pi + 1, total: plans.length, name: finalName, reuseFrom: outPath });
           const existedBefore = fs.existsSync(outPath);
           const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(outPath, function () { return fs.readFileSync(stage); }, {
             prompt: function (op, info) { return askOccupiedChoice(e, op, info, true); },
@@ -2872,7 +2873,7 @@ async function handleExportAll(e, { items, dir: chosenDir, conflictMode: request
             const stats = await runDocxWorker('fillTemplate', def.mod, [tplForThis, it.data || {}, stage]);
             meta = { template: tplInfo, stats: stats || {} };
           }
-          if (it.kind === 'self' || !ac.builtin) await refreshExportToc(stage, { e: e, index: pi + 1, total: plans.length, name: finalName });
+          if (it.kind === 'self' || !ac.builtin) await refreshExportToc(stage, { e: e, index: pi + 1, total: plans.length, name: finalName, reuseFrom: outPath });
           const existedBefore = fs.existsSync(outPath);
           const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(outPath, function () { return fs.readFileSync(stage); }, {
             prompt: function (op, info) { return askOccupiedChoice(e, op, info, true); },

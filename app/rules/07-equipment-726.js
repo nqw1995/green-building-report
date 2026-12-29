@@ -634,7 +634,7 @@
         seg.forEach(function (x) { var v = t726Num(x); if (v != null) nums.push(v); });
         if (nums.length < 2) continue;
         var okEq = /不满足|不符合|不合格|否/.test(slim) ? false
-          : (/满足|符合|合格|是|√/.test(slim) ? true : null);
+          : (/满足|符合|合格|是|√|☑|✓/.test(slim) ? true : null);
         eqs.push({ type: type, design: nums[0], eval: nums[1], std: std, ok: okEq });
       }
     }

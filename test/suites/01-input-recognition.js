@@ -1203,7 +1203,7 @@ module.exports = async function (ctx) {
       fs.writeFileSync(tpl, await z.generateAsync({ type: 'nodebuffer' }));
       const out = await eng.fillTemplate(tpl, g715 && g715.fills || [], outFile);
       const back = await ext.readDocxText(outFile);
-      rt715Ok = !!(out && out.skipped === 0 && srcHas(back, "√混凝土结构") && srcHas(back, "√钢结构") && srcHas(back, "□混合结构"));
+      rt715Ok = !!(out && out.skipped === 0 && srcHas(back, "☑混凝土结构") && srcHas(back, "☑钢结构") && srcHas(back, "□混合结构"));
       rt715Detail = JSON.stringify({ skipped: out && out.skipped, back: String(back).slice(0, 120) });
       try { fs.unlinkSync(tpl); } catch (e) { }
       try { fs.unlinkSync(outFile); } catch (e) { }

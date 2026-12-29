@@ -1743,6 +1743,75 @@ module.exports = async function (ctx) {
     const collectOk = names78TOC.length === 38 && namesIndTOC.length === 15 &&
       names78TOC[0] === '_Toc17273230' && namesIndTOC[0] === '_Toc386053150';
 
+    /* 模板里有 2 个目录 PAGEREF 书签跨段（_Toc17273262 从 8.1.8 正文跨到 8.2 评分项标题，
+       _Toc17273257 从上一空段跨到 II节能与能源利用标题）：必须先收紧到标题段落，
+       否则 Word/WPS 取书签起始页，和实际标题页/缓存页码会对不上。 */
+    const tocXmlModTOC = require(path.join(ROOT, 'desktop', 'toc-xml.js'));
+    const tocSpanCount = function (xml) {
+      const refNames = new Set(tocXmlModTOC.collectTocBookmarks(xml));
+      const starts = new Map(), ends = new Map();
+      const ps = [...xml.matchAll(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g)].map(function (m) { return m[0]; });
+      ps.forEach(function (p, idx) {
+        let sm;
+        const sre = /<w:bookmarkStart\b[^>]*\/>/g;
+        while ((sm = sre.exec(p))) {
+          const id = (/\bw:id="([^"]+)"/.exec(sm[0]) || [])[1];
+          const nm = (/\bw:name="([^"]+)"/.exec(sm[0]) || [])[1];
+          if (id != null && nm) starts.set(id, { name: nm, idx: idx });
+        }
+        const ere = /<w:bookmarkEnd\b[^>]*\/>/g;
+        while ((sm = ere.exec(p))) {
+          const id = (/\bw:id="([^"]+)"/.exec(sm[0]) || [])[1];
+          if (id != null && !ends.has(id)) ends.set(id, idx);
+        }
+      });
+      let spans = 0;
+      starts.forEach(function (s, id) {
+        if (refNames.has(s.name) && ends.has(id) && ends.get(id) !== s.idx) spans++;
+      });
+      return spans;
+    };
+    const normToc = tocXmlModTOC.normalizeTocBookmarksXml(xml78TOC);
+    const normParas = [...normToc.xml.matchAll(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g)].map(function (m) { return m[0]; });
+    const p82Toc = normParas.filter(function (p) { return /8\.2 评分项/.test(p) && /<w:bookmarkStart\b[^>]*w:name="_Toc17273262"/.test(p); });
+    const p818Toc = normParas.filter(function (p) { return /8\.1\.8 环境宜居相关技术要求/.test(p); });
+    const normOk = tocSpanCount(xml78TOC) === 2 && normToc.moved === 2 && tocSpanCount(normToc.xml) === 0 &&
+      tocXmlModTOC.collectTocBookmarks(normToc.xml).length === 38 && p82Toc.length === 1 &&
+      p818Toc.length === 1 && !/<w:bookmarkStart\b[^>]*w:name="_Toc17273262"/.test(p818Toc[0]);
+    const tocNormCopy = path.join(PROFILE, 'toc-normalize-test.docx');
+    fs.copyFileSync(tpl78TOC, tocNormCopy);
+    const fakePages78 = {};
+    names78TOC.forEach(function (n, i) { fakePages78[n] = 200 + i; });
+    const rNormToc = await tocMod.updateDocxTocPages(tocNormCopy, { pages: fakePages78 });
+    const xmlNormAfter = await readXmlTOC(tocNormCopy);
+    const afterParasToc = [...xmlNormAfter.matchAll(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g)].map(function (m) { return m[0]; });
+    const normWorkerOk = !!(rNormToc && rNormToc.ok && rNormToc.updated === 38 && rNormToc.missing.length === 0 &&
+      tocSpanCount(xmlNormAfter) === 0 && /w:name="_Toc17273262"/.test(xmlNormAfter) &&
+      afterParasToc.filter(function (p) { return /8\.2 评分项/.test(p) && /<w:bookmarkStart\b[^>]*w:name="_Toc17273262"/.test(p); }).length === 1 &&
+      afterParasToc.filter(function (p) { return /8\.1\.8 环境宜居相关技术要求/.test(p) && /w:name="_Toc17273262"/.test(p); }).length === 0);
+
+    /* 覆盖导出与上次版式完全一致（仅目录缓存页码不同）时复用旧页码，跳过 WPS/Word 分页 */
+    const sigBase = tocXmlModTOC.tocLayoutSignature(normToc.xml);
+    const changedPageXml = normToc.xml.replace(/(PAGEREF\s+_Toc17273230[\s\S]*?<w:t(?:\s[^>]*)?>)(\d+)(<\/w:t>)/, '$1207$3');
+    const changedBodyXml = normToc.xml.replace('环境宜居相关技术要求应符合现行强制性工程建设规范', '环境宜居相关技术要求应符合现行强制性工程建设规范（改动）');
+    const sigToc = tocXmlModTOC.tocLayoutSignature(changedPageXml);
+    const sigBody = tocXmlModTOC.tocLayoutSignature(changedBodyXml);
+    const sigOk = sigBase === sigToc && sigBase !== sigBody &&
+      Object.keys(tocXmlModTOC.extractTocPagesXml(changedPageXml)).length === 38 &&
+      tocXmlModTOC.extractTocPagesXml(changedPageXml)['_Toc17273230'] === '207';
+    const reusePrev = path.join(PROFILE, 'toc-reuse-prev.docx');
+    const reuseNext = path.join(PROFILE, 'toc-reuse-next.docx');
+    fs.copyFileSync(tpl78TOC, reusePrev);
+    fs.copyFileSync(tpl78TOC, reuseNext);
+    const rReusePrev = await tocMod.updateDocxTocPages(reusePrev, { pages: fakePages78 });
+    const rReuse = await tocMod.updateDocxTocPages(reuseNext, { reuseFrom: reusePrev });
+    const xmlReuseAfter = await readXmlTOC(reuseNext);
+    const reusePages = tocXmlModTOC.extractTocPagesXml(xmlReuseAfter);
+    const reuseOk = !!(rReusePrev && rReusePrev.ok && rReuse && rReuse.ok && rReuse.reused === true &&
+      rReuse.updated === 38 && rReuse.missing.length === 0 &&
+      names78TOC.every(function (n) { return reusePages[n] === String(fakePages78[n]); }) &&
+      tocSpanCount(xmlReuseAfter) === 0);
+
     /* 用假页码验证只改 PAGEREF 域结果、保留原 run 属性，其他内容不动；不依赖本机是否装有 Office */
     const tocCopy = path.join(PROFILE, 'toc-refresh-test.docx');
     fs.copyFileSync(tplIndTOC, tocCopy);
@@ -1808,18 +1877,24 @@ module.exports = async function (ctx) {
     const workerTocOk = !srcHas(tocSrc, 'loadZipSafe') && !srcHas(tocSrc, 'generateAsync') &&
       srcHas(tocSrc, "new Worker(path.join(__dirname, 'toc-worker.js')") &&
       srcHas(tocSrc, 'fs.promises.copyFile(docxPath, probePath)') &&
+      srcHas(tocSrc, 'reuseFrom') &&
       srcHas(tocWorkerSrc, 'loadZipSafe') && srcHas(tocWorkerSrc, 'generateAsync') &&
       srcHas(tocWorkerSrc, "type: 'need-pages'") && srcHas(tocWorkerSrc, "m.type === 'pages-result'") &&
-      srcHas(tocWorkerSrc, 'fallbackUpdateFields') && srcHas(tocXmlSrc, 'collectTocBookmarks') &&
+      srcHas(tocWorkerSrc, 'fallbackUpdateFields') && srcHas(tocWorkerSrc, 'normalizeTocBookmarksXml') &&
+      srcHas(tocWorkerSrc, 'tocLayoutSignature') && srcHas(tocWorkerSrc, 'reuseFrom') &&
+      srcHas(tocXmlSrc, 'collectTocBookmarks') && srcHas(tocXmlSrc, 'normalizeTocBookmarksXml') &&
+      srcHas(tocXmlSrc, 'extractTocPagesXml') && srcHas(tocXmlSrc, 'tocLayoutSignature') &&
+      srcHas(mainTocSrc, 'reuseFrom: pre.target') &&
+      (srcMatch(mainTocSrc, /refreshExportToc\(stage, \{ e: e, index: pi \+ 1, total: plans\.length, name: finalName, reuseFrom: outPath \}\)/g) || []).length === 2 &&
       buildCheckToc.REQUIRED_ASAR.indexOf('toc-worker.js') >= 0 &&
       buildCheckToc.REQUIRED_ASAR.indexOf('toc-xml.js') >= 0;
     const psTocOk = srcRe(psTocSrc, /Bookmarks\.ShowHidden\s*=\s*\$true/) &&
-      srcHas(psTocSrc, "Bookmarks.Item($name).Range") && srcHas(psTocSrc, "Information(1)") &&
+      srcHas(psTocSrc, "Bookmarks.Item($name).Range") && srcRe(psTocSrc, /\$rg\.Collapse\(1\)[\s\S]{0,120}Information\(1\)/) &&
       srcHas(psTocSrc, "KWPS.Application") && srcHas(psTocSrc, "Word.Application") &&
       srcHas(tocSrc, "probePath");
-    report('导出 Word 目录页码刷新：50378(38 项)/50878(15 项) 目录域都能回写真实分页页码，仅改 PAGEREF 缓存、保留格式；失败有 updateFields 兜底；等待分页时有进度提示；解压/回写/压缩在 worker 线程执行',
-      !!(collectOk && pageWriteOk && partialOk && fbOk && partialWorkerOk && mainTocOk && tocProgressOk && psTocOk && workerTocOk),
-      JSON.stringify({ collectOk, rToc, pageWriteOk, partialOk, fbOk, partialWorkerOk, partRes, mainTocOk, tocProgressOk, tocStartInfo, psTocOk, workerTocOk }));
+    report('导出 Word 目录页码刷新：50378(38 项)/50878(15 项) 目录域都能回写真实分页页码，模板跨段目录书签先收紧到标题段，仅改 PAGEREF 缓存、保留格式；覆盖导出且版式未变时复用上次页码跳过 Office；失败有 updateFields 兜底；等待分页时有进度提示；解压/回写/压缩在 worker 线程执行',
+      !!(collectOk && normOk && normWorkerOk && sigOk && reuseOk && pageWriteOk && partialOk && fbOk && partialWorkerOk && mainTocOk && tocProgressOk && psTocOk && workerTocOk),
+      JSON.stringify({ collectOk, normOk, normWorkerOk, sigOk, reuseOk, rReuse, rToc, pageWriteOk, partialOk, fbOk, partialWorkerOk, partRes, mainTocOk, tocProgressOk, tocStartInfo, psTocOk, workerTocOk }));
   } catch (eTOC) {
     report('导出 Word 目录页码刷新回归', false, String(eTOC && eTOC.stack || eTOC));
   }

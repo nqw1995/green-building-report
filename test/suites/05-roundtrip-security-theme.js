@@ -1178,4 +1178,106 @@ module.exports = async function (ctx) {
         bm6: dm79.bm6, bm8: dm79.bm8, bm11: dm79.bm11, t627: dm79.t627, t814: dm79.t814 }));
   } catch (e) { report('设计图纸归类与格式一致性', false, String(e && e.stack || e)); }
 
+  /* 80. 证明材料与模板一致：同一材料名称跨行时名称列纵向合并，但「是否提供」按模板每行一个独立复选框（4.2.9 共 9 个）；勾选、汇总按行独立 */
+  try {
+    const mt80 = await run(`(async function(){
+      try {
+        var T = window.__gbTest; T.docNew();
+        function readClause(id){
+          location.hash = '#/c/' + id.charAt(0) + '/' + id;
+          return new Promise(function(res){ setTimeout(function(){
+            var cards = [].slice.call(document.querySelectorAll('#view .card'));
+            var card = cards.filter(function(c){ var h = c.querySelector('h2'); return h && h.textContent.trim() === '证明材料'; })[0];
+            var cbs = card ? [].slice.call(card.querySelectorAll('.cbx[data-k="mt"]')) : [];
+            res({
+              n: cbs.length,
+              idxs: cbs.map(function(x){ return x.getAttribute('data-i'); }),
+              spans: cbs.map(function(x){ return x.parentNode.getAttribute('rowspan') || ''; }),
+              rows: card ? card.querySelectorAll('tbody tr').length : 0,
+              nameSpans: card ? [].slice.call(card.querySelectorAll('tbody td[rowspan]')).map(function(td){ return td.getAttribute('rowspan') + ':' + td.textContent.trim(); }) : []
+            });
+          }, 320); });
+        }
+        var out = {};
+        out.a429 = await readClause('4.2.9');
+        var cb1 = document.querySelector('.cbx[data-k="mt"][data-i="1"]');
+        cb1.click();
+        var st = window.__gbSt('4.2.9');
+        out.afterClick = JSON.parse(JSON.stringify(st.mt || {}));
+        out.on1 = document.querySelector('.cbx[data-k="mt"][data-i="1"]').classList.contains('on');
+        out.on0 = document.querySelector('.cbx[data-k="mt"][data-i="0"]').classList.contains('on');
+        out.on2 = document.querySelector('.cbx[data-k="mt"][data-i="2"]').classList.contains('on');
+        out.summary = T.materialsData();
+        out.a426 = await readClause('4.2.6');
+        out.a722 = await readClause('7.2.2');
+        out.a826 = await readClause('8.2.6');
+        T.docNew();
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const a429 = mt80 && mt80.a429 || {};
+    const p9 = a429.idxs && a429.idxs.join(',') === '0,1,2,3,4,5,6,7,8' && a429.rows === 9 && a429.n === 9;
+    const ns9 = (a429.nameSpans || []).join('|') === '4:建筑设计说明|2:建筑立面图';
+    const clickOnly = mt80 && !mt80.__err && JSON.stringify(mt80.afterClick) === '{"1":true}' && mt80.on1 === true && mt80.on0 === false && mt80.on2 === false;
+    const sumM80 = mt80 && mt80.summary && mt80.summary.rows && mt80.summary.rows.filter(function(r){ return r.id === '4.2.9'; })[0];
+    const sumTxt80 = sumM80 ? sumM80.materials : '';
+    const sumOnlyChecked = mt80 && mt80.summary && mt80.summary.matCount === 1 && /建筑设计说明/.test(sumTxt80) &&
+      /应说明耐久性与建筑幕墙设计年限相匹配的饰面材料/.test(sumTxt80) &&
+      sumTxt80.indexOf('水性氟涂料') < 0 && sumTxt80.indexOf('防水和密封材料') < 0 && sumTxt80.indexOf('清水混凝') < 0;
+    const a426 = mt80 && mt80.a426 || {}, a722 = mt80 && mt80.a722 || {}, a826 = mt80 && mt80.a826 || {};
+    const multiOk80 = a426.n === 5 && a426.rows === 5 && (a426.nameSpans || []).indexOf('2:建筑设计说明') >= 0 &&
+      a722.n === 5 && a722.rows === 5 && (a722.nameSpans || []).indexOf('3:地下空间开发利用计算书') >= 0 &&
+      a826.n === 8 && a826.rows === 9 && (a826.nameSpans || []).indexOf('2:环评报告') >= 0 &&
+      a826.spans.filter(function(x){ return x === '2'; }).length === 1;
+    report('证明材料对齐模板：名称列按材料合并，但「是否提供」按模板每行独立复选框（4.2.9 共 9 个，4.2.6/7.2.2/8.2.6 同）；勾选与汇总只影响本行',
+      !!(p9 && ns9 && clickOnly && sumOnlyChecked && multiOk80),
+      JSON.stringify({ p9, ns9, clickOnly, sumOnlyChecked, multiOk80, afterClick: mt80 && mt80.afterClick,
+        sumTxt: sumTxt80, a429: a429, a426: a426, a722: a722, a826: a826, err: mt80 && mt80.__err }));
+  } catch (e) { report('证明材料对齐模板（按行独立复选框）', false, String(e && e.stack || e)); }
+
+  /* 81. 3.2.8 表 1 自评情况与证明路径两列导出：模板该两列左上对齐，导出统一改为水平居中 + 上下居中 */
+  try {
+    const ui81 = await run(`(async function(){
+      try {
+        var T = window.__gbTest; T.docNew();
+        location.hash = '#/';
+        await new Promise(function(r){ setTimeout(r, 320); });
+        function setTk(sel, val) {
+          var el = document.querySelector(sel); if (!el) return false;
+          el.value = val; el.dispatchEvent(new Event('input', { bubbles: true }));
+          return true;
+        }
+        var okA = setTk('[data-tk="0.a"]', '全部装修');
+        var okB = setTk('[data-tk="0.b"]', '02 建筑设计/绿色建筑自评报告');
+        var fills = window.__gbFills() || [];
+        function pick(loc) {
+          var f = fills.filter(function(x){ return x.t === 'text' && x.l === loc; })[0] || {};
+          return { l: f.l, v: f.v, align: f.align || '', vAlign: f.vAlign || '', ph: f.ph || '' };
+        }
+        var out = { okA: okA, okB: okB, f13: pick(13), f14: pick(14) };
+        T.docNew();
+        return out;
+      } catch (e) { return { __err: String(e && e.stack || e) }; }
+    })()`);
+    const eng81 = require('../../desktop/docx-engine.js');
+    const JSZip81 = require('../../desktop/lib/jszip.min.js');
+    const tpl81 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out81 = path.join(PROFILE, 'tech-align-328.docx');
+    const f81 = [Object.assign({ t: 'text', k: 0, ph: '点击填写' }, ui81.f13 || {}), Object.assign({ t: 'text', k: 0, ph: '点击填写' }, ui81.f14 || {})];
+    const fill81 = await eng81.fillTemplate(tpl81, f81, out81);
+    const z81 = await JSZip81.loadAsync(fs.readFileSync(out81));
+    const xml81 = await z81.file('word/document.xml').async('string');
+    const cells81 = eng81.indexCells(xml81);
+    const c13 = xml81.slice(cells81[13][0], cells81[13][1]);
+    const c14 = xml81.slice(cells81[14][0], cells81[14][1]);
+    const ok81 = !!(ui81 && !ui81.__err && ui81.okA && ui81.okB && fill81 && fill81.ok !== false &&
+      ui81.f13.l === 13 && ui81.f13.align === 'center' && ui81.f13.vAlign === 'center' &&
+      ui81.f14.l === 14 && ui81.f14.align === 'center' && ui81.f14.vAlign === 'center' &&
+      /全部装修/.test(c13) && /<w:jc w:val="center"\/>/.test(c13) && /<w:vAlign w:val="center"\/>/.test(c13) &&
+      /02 建筑设计\/绿色建筑自评报告/.test(c14) && /<w:jc w:val="center"\/>/.test(c14) && /<w:vAlign w:val="center"\/>/.test(c14));
+    report('3.2.8 表1导出对齐：自评情况列与证明路径列均水平居中且单元格上下居中',
+      ok81, JSON.stringify({ ok81, ui81: ui81 && { okA: ui81.okA, okB: ui81.okB, f13: ui81.f13, f14: ui81.f14, err: ui81.__err },
+        c13: c13.slice(0, 220), c14: c14.slice(0, 220) }));
+  } catch (e) { report('3.2.8 表1导出对齐', false, String(e && e.stack || e)); }
+
 };

@@ -509,6 +509,16 @@
         });
         __app.renderTopMid(); return;
       }
+      var box528 = t.closest('.bt528');
+      if (box528) {
+        /* 5.2.8 特殊情况：宿舍按公建立项、按住宅评价，评价类别由用户直接点选（不跟首页建筑类型） */
+        st.btPick = box528.getAttribute('data-bt') === 'p' ? 'p' : 'r';
+        st.ql = 's'; st.q = '';
+        __app.save();
+        var sy528 = window.scrollY;
+        if (__app.renderClauseIfCurrent('5.2.8')) window.scrollTo(0, sy528);
+        return;
+      }
       var box2 = t.closest('.cbx');
       if (box2) {
         var k = box2.dataset.k;
@@ -518,10 +528,9 @@
         if (k === 'mt') {
           st.mt = st.mt || {};
           var mi = parseInt(box2.dataset.i, 10) || 0;
-          var msp = parseInt(box2.dataset.span, 10) || 1;
           var mon = !st.mt[mi];
-          /* 模板里这一行是一格（名称跨多行、只有一处复选框），勾选要整组同步 */
-          for (var mq = 0; mq < msp; mq++) st.mt[mi + mq] = mon;
+          /* 模板每一行证明材料都有自己的复选框，按行独立勾选 */
+          st.mt[mi] = mon;
           box2.classList.toggle('on', mon);
           __app.save(); return;
         }

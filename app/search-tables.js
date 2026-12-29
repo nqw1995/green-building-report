@@ -288,6 +288,9 @@
       for (k = 0; k < pad; k++) c++;
       row.forEach(function (cell) {
         var sp = cell.s || 1, len = String(cell.v == null ? '' : cell.v).length / sp;
+        if (cell.bt && /^(住宅建筑|公共建筑)$/.test(String(cell.v || '').replace(/[\s\u3000]/g, ''))) {
+          len = Math.max(len, 9);          /* 留出「☑ 」方框位置，避免类别名被挤成竖排 */
+        }
         if (cell.items && cell.items.length) {          /* 含复选框的单元格按最长选项估宽 */
           len = Math.max.apply(null, cell.items.map(function (x) { return String(x).length; })) * 1.4;
         }
@@ -415,6 +418,32 @@
       esc(body) + '</div>';
   }
 
+  /* 5.2.7 建筑类别方框：与导出报告一致，按首页建筑类型自动显示勾选状态 */
+  function btBoxTicked(bt) {
+    var tp = String((getState().project && getState().project.type) || '');
+    if (!tp) return false;
+    if (bt === 'r') return tp.indexOf('住宅') >= 0;
+    if (bt === 'p') return /公共|公建/.test(tp);
+    return false;
+  }
+  /* 5.2.8 特殊情况（宿舍按公建立项、按住宅评价）：本条的评价类别由用户自己选，
+     不跟随首页建筑类型；未选过时先按首页建筑类型显示默认值。 */
+  function bt528On(bt) {
+    var st = cs('5.2.8') || {};
+    var pick = st.btPick;
+    if (pick === 'r' || pick === 'p') return pick === bt;
+    return btBoxTicked(bt);
+  }
+  /* 得分自评里住宅建筑 / 公共建筑分表标题（如 5.2.8 / 5.2.10 / 6.2.3 / 7.2.1 / 7.2.2 / 7.2.3 / 8.2.3） */
+  function btHeadHTML(bt, label, cid) {
+    if (cid === '5.2.8') {
+      var on528 = bt528On(bt);
+      return '<div class="sp-h bt528' + (on528 ? ' on' : '') + '" data-k="bt528" data-bt="' + bt +
+        '" title="5.2.8 为特殊情况（如宿舍按住宅评价）：点击直接选择本条按哪种建筑类别评价">' +
+        (on528 ? '☑ ' : '□ ') + esc(label) + '</div>';
+    }
+    return '<div class="sp-h">' + (btBoxTicked(bt) ? '☑ ' : '□ ') + esc(label) + '</div>';
+  }
   function scoreTableHTML(c, id) {
     var tabs = stTables(c), base = 0, out = [];
     /* 分住宅/公建两条路径的条文：说明当前按哪张表计分 */
@@ -441,16 +470,19 @@
         var kr = all.filter(function (i) { return allRows[i - base][0] && allRows[i - base][0].bt === 'r' && visOf(i); });
         var kp = all.filter(function (i) { return allRows[i - base][0] && allRows[i - base][0].bt === 'p' && visOf(i); });
         if (kr.length && kp.length) {
-          html = '<div class="score-part"><div class="sp-h">住宅建筑</div>' + scoreTableCore(c, id, kr, tb, base) + '</div>' +
-            '<div class="score-part"><div class="sp-h">公共建筑</div>' + scoreTableCore(c, id, kp, tb, base) + '</div>';
+          html = '<div class="score-part">' + btHeadHTML('r', '住宅建筑', c.id) + scoreTableCore(c, id, kr, tb, base) + '</div>' +
+            '<div class="score-part">' + btHeadHTML('p', '公共建筑', c.id) + scoreTableCore(c, id, kp, tb, base) + '</div>';
         } else {
-          html = '<div class="score-part">' + scoreTableCore(c, id, (kr.length ? kr : (kp.length ? kp : all)), tb, base) + '</div>';
+          var oneBt = kr.length ? 'r' : (kp.length ? 'p' : '');
+          var oneHead = (tb.btsplit && oneBt) ? btHeadHTML(oneBt, oneBt === 'r' ? '住宅建筑' : '公共建筑', c.id) : '';
+          html = '<div class="score-part">' + oneHead + scoreTableCore(c, id, (kr.length ? kr : (kp.length ? kp : all)), tb, base) + '</div>';
         }
       } else {
         if (tb.bt && !tb.noBtFilter && !btOK({ bt: tb.bt }, c.id)) { base += allRows.length; return; }
         var keep0 = all.filter(visOf);
         if (!keep0.length) keep0 = all;
         var ttl = tb.btLabel || (tb.bt ? (tb.bt === 'r' ? '住宅建筑' : '公共建筑') : '');
+        var btCk = (!tb.noBtFilter && (tb.bt === 'r' || tb.bt === 'p') && /^(住宅建筑|公共建筑)$/.test(String(ttl || ''))) ? (btBoxTicked(tb.bt) ? '☑ ' : '□ ') : '';
         var sub = tb.title || ((typeof tb.t === 'string' && tb.t) ? tb.t : '');
         /* 7.2.15：模板的「结构类型」勾选框在得分自评、每张得分表标题前 */
         var ck715 = '';
@@ -460,7 +492,7 @@
             '" title="勾选本项目采用的结构类型"></span>';
         }
         html = (ttl || tabs.length > 1 ? '<div class="score-part">' : '') +
-          (ttl ? '<div class="sp-h">' + ck715 + ttl + '</div>' : '') +
+          (ttl ? '<div class="sp-h">' + ck715 + btCk + ttl + '</div>' : '') +
           (sub && !ttl ? '<div class="hint" style="margin:0 0 6px">' + esc(sub) + '</div>' : '') +
           scoreTableCore(c, id, keep0, tb, base) + (ttl || tabs.length > 1 ? '</div>' : '');
       }
@@ -644,7 +676,10 @@
               : '<span class="emptyc">—</span>') + '</td>';
           }
         } else if (cl.c0 === 0 && col0Group) {          /* 分类 / 序号列 */
-          o += '<td class="grp"' + span + '>' + (cl.v ? esc(cl.v) : '') + '</td>';
+          var btLbl = !!(cl.raw && (cl.raw.bt === 'r' || cl.raw.bt === 'p') &&
+            /^(住宅建筑|公共建筑)$/.test(String(cl.v || '').replace(/[\s\u3000]/g, '')));
+          o += '<td class="grp"' + span + (btLbl ? ' title="按首页「项目基本信息 → 建筑类型」自动勾选" style="white-space:nowrap"' : '') + '>' +
+            (cl.v ? (btLbl ? (btBoxTicked(cl.raw.bt) ? '☑ ' : '□ ') : '') + esc(cl.v) : '') + '</td>';
         } else if (cl.raw && cl.raw.items && cl.raw.items.length) {
           /* 单元格内多选框（8.2.9 的「居建达30% / 公建达10%」是两口径择一，按单选渲染） */
           var rk = 's' + (cl.raw.loc != null ? cl.raw.loc : ri + '_' + cl.c0);

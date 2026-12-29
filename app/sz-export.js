@@ -46,7 +46,7 @@
       out = out.trim();
     } else if (cell.cb1) {
       var cv = ev[key];
-      if (cv && cv !== '0' && cv !== 'false') out = '√';
+      if (cv && cv !== '0' && cv !== 'false') out = '☑';
     } else if (cell.v == null || cell.v === '') {
       var v2 = ev[key];
       if (v2 != null) out = String(v2).trim();
@@ -94,7 +94,7 @@
       }
     }
     if (!has) return '';
-    var s = out.replace(/[√□]/g, '').replace(/[ \t\u3000]+/g, ' ')
+    var s = out.replace(/[√☑✓□☐]/g, '').replace(/[ \t\u3000]+/g, ' ')
       .replace(/（\s*）/g, '').replace(/\(\s*\)/g, '')
       .replace(/[；;，,、]\s*([。；;])/g, '$1')
       .replace(/_{2,}/g, '')

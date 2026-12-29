@@ -6,6 +6,12 @@
      - .gbr 项目文件序列化与解析（serializeOf / parseReport）
      由 app.js 传入运行上下文（状态、条文数据和界面回调）调用，不直接依赖 app.js 内部实现。 */
   function escRe(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  /* 导出统一使用带方框的勾选符号 ☑（未勾选仍为 □）；
+     导入端同时兼容旧报告的 √/☑/✓ 与 □/☐，避免历史报告回读失效。 */
+  var CHK_MARK = '☑';
+  var CHK_RE_SRC = '[√☑✓]';
+  var BOX_RE_SRC = '[√☑✓□☐]';
+  function isChkMark(ch) { return ch === '√' || ch === '☑' || ch === '✓'; }
   function spanSum(cells) { var n = 0; for (var i = 0; i < cells.length; i++) n += cells[i].s || 1; return n; }
   /* 报告得分格只接受干净的数值文本（可带「分」）；-5、5/20、520 这类非法文本或越界数字不猜着修 */
   function parseScoreNum(raw) {
@@ -34,10 +40,11 @@
       row.forEach(function (cell) {
         var sp = cell.s || 1, col = pos;
         pos += sp;
-        /* "选择一项。" 是 Word 下拉控件的占位文字，本身可填，导出时要跟着写 */
+        /* "选择一项。" 是 Word 下拉占位（6.2.3 是否免费列），导出按原占位替换成 是/否 或清空；
+           其余空格按普通填写格处理 */
         var phOnly = /^选择一项[。.]?$/.test(String(cell.v || ''));
         if ((!cell.v || phOnly) && !cell.items && !cell.cb1 && !cell.parts && !cell.hid && cell.loc != null)
-          out.push({ key: 't' + bi + '_' + ri + '_' + col + '_' + sp, loc: cell.loc, ri: ri });
+          out.push({ key: 't' + bi + '_' + ri + '_' + col + '_' + sp, loc: cell.loc, ri: ri, ph: phOnly ? '选择一项。' : '点击填写' });
       });
     });
     return out;
@@ -57,13 +64,58 @@
       t728BldKey = ctx.t728BldKey, t728PctKey = ctx.t728PctKey, t728ExportRows = ctx.t728ExportRows;
     var F = [], L = D.meta.loc || {};
     var expScore = typeof clauseExportScore === 'function' ? clauseExportScore : clauseScore;
-    function txt(loc, v, ph, k, hanging, firstLine, splitLines) {
+    function txt(loc, v, ph, k, hanging, firstLine, splitLines, fmt) {
       if (loc == null) return;
       var item = { t: 'text', l: loc, v: v == null ? '' : String(v), ph: ph || null, k: k || 0,
         hanging: hanging || 0 };
       if (firstLine) item.firstLine = true;
       if (splitLines) item.splitLines = true;
+      if (fmt && fmt.align) item.align = fmt.align;
+      if (fmt && fmt.vAlign) item.vAlign = fmt.vAlign;
       F.push(item);
+    }
+    /* 国标 5.2.7 模板在「住宅建筑 / 公共建筑」前内置了 Wingdings 方框，界面无法点击；
+       导出时按首页「项目基本信息 → 建筑类型」自动勾选对应类别：
+       单选住宅/公建只勾对应一侧，混合项目两侧都勾，未选则保持空框。 */
+    function btLabelCell(cell) {
+      if (!cell || cell.loc == null || (cell.bt !== 'r' && cell.bt !== 'p')) return false;
+      var s = String(cell.v == null ? '' : cell.v).replace(/[\s\u3000]/g, '');
+      return s === '住宅建筑' || s === '公共建筑';
+    }
+    function btLabelTicked(bt, cid) {
+      /* 5.2.8 特殊情况（宿舍按公建立项、按住宅评价）：导出按用户在本条手动选的类别，
+         未手动选过时仍按首页建筑类型（保持历史兼容） */
+      if (cid === '5.2.8') {
+        var st528 = cs('5.2.8') || {};
+        var pk528 = st528.btPick;
+        if (pk528 === 'r' || pk528 === 'p') return pk528 === bt;
+      }
+      var tp = String((S.project && S.project.type) || '');
+      if (!tp) return false;
+      if (bt === 'r') return tp.indexOf('住宅') >= 0;
+      if (bt === 'p') return /公共|公建/.test(tp);
+      return false;
+    }
+    /* 5.2.8 得分自评行：有手动类别选择时只导出所选类别那张表，另一张表的分/合计清空 */
+    function scoreBtOK(cell, cid) {
+      if (cid === '5.2.8') {
+        var st528 = cs('5.2.8') || {};
+        var pk528 = st528.btPick;
+        if (pk528 === 'r' || pk528 === 'p') return !cell || !cell.bt || cell.bt === pk528;
+        return true;
+      }
+      return btOK(cell, cid);
+    }
+    function btSym(loc, bt, cid) {
+      if (loc == null) return;
+      F.push({ t: 'sym', l: loc, idx: 0, ch: btLabelTicked(bt, cid) ? 'F0FE' : '00A8' });
+    }
+    /* 评价要点里的建筑类别标题段（5.2.10 / 6.2.3 / 7.2.1 / 7.2.2 / 7.2.3 / 7.2.14 /
+       8.1.1 / 8.1.3 / 8.2.3）：模板里是 ActiveX 或 Wingdings 方框，按建筑类型自动勾选 */
+    function btHeadLabel(b) {
+      if (!b || b.t !== 'mix' || (b.bt !== 'r' && b.bt !== 'p')) return '';
+      var s = String(b.raw || b.v || '').replace(/[\s\u3000]/g, '');
+      return (s === '住宅建筑' || s === '公共建筑') ? s : '';
     }
 
     /* 封面：按占位符替换，保留「项目名称：」等标签 */
@@ -81,11 +133,11 @@
       txt(f.loc, v, f.ph, f.k, hang);
     });
 
-    /* 表 1 */
+    /* 表 1：自评情况与证明路径两列统一水平居中 + 单元格上下居中；模板该两列是左上对齐 */
     (L.tech || []).forEach(function (pair, ri) {
       var st = (S.tech || {})[ri] || {};
-      txt(pair[0], st.a || '', '点击填写');
-      txt(pair[1], st.b || '', '点击填写');
+      txt(pair[0], st.a || '', '点击填写', 0, 0, false, false, { align: 'center', vAlign: 'center' });
+      txt(pair[1], st.b || '', '点击填写', 0, 0, false, false, { align: 'center', vAlign: 'center' });
     });
 
     /* 表 2：总分与星级按导出实际明细口径汇总（手选分仅明细为空时兜底） */
@@ -106,16 +158,31 @@
     CS.forEach(function (c) {
       var st = cs(c.id);
       if (c.tloc != null) {
-        if (c.type === 'control') txt(c.tloc, ctlVal(c.id) === 'y' ? '√' : '□', '√');
+        if (c.type === 'control') txt(c.tloc, ctlVal(c.id) === 'y' ? CHK_MARK : '□', '√');
         else if (c.type !== 'note') txt(c.tloc, c.preNo ? '—' : r1(expScore(c.id)), '输入');
       }
       if (c.st) {
         var tabs2 = stTables(c), base2 = 0;
+        /* 得分自评里住宅建筑 / 公共建筑两张表前的标题方框：按建筑类型自动勾选。
+           5.2.8 / 5.2.10 / 7.2.3 / 8.2.3 用 tlocs 定位两张表；6.2.3 / 7.2.1 / 7.2.2 用 st.bt + st.more[].bt */
+        if (c.st.tlocs) {
+          ['r', 'p'].forEach(function (kb) {
+            if (c.st.tlocs[kb] != null) F.push({ t: 'scoreCheck', l: c.st.tlocs[kb], bt: kb, on: btLabelTicked(kb, c.id), scope: c.id });
+          });
+        }
+        tabs2.forEach(function (tbSc) {
+          if (!tbSc.noBtFilter && (tbSc.bt === 'r' || tbSc.bt === 'p') && tbSc.tloc != null &&
+            !(c.st.tlocs && c.st.tlocs[tbSc.bt] === tbSc.tloc)) {
+            F.push({ t: 'scoreCheck', l: tbSc.tloc, bt: tbSc.bt, on: btLabelTicked(tbSc.bt, c.id), scope: c.id });
+          }
+        });
         tabs2.forEach(function (tb2, tk) {
           tb2.r.forEach(function (row, ri) {
             var fi = base2 + ri;
+            /* 建筑类别单元格前的方框（5.2.7 住宅建筑 / 公共建筑）按总览建筑类型自动勾选 */
+            if (row[0] && btLabelCell(row[0])) btSym(row[0].loc, row[0].bt, c.id);
             var cell = row[row.length - 1];
-            if (cell && cell.loc != null && btOK(row[0], c.id)) {
+            if (cell && cell.loc != null && scoreBtOK(row[0], c.id)) {
               if (cell.hid) {
                 /* 同一款内的高标准档（如 5.2.7 楼板撞击声 4 分档）不单独计分：
                    导出时清空该自评得分格的「点击填写」占位，避免报告里出现多余方框 */
@@ -130,14 +197,18 @@
                   }
                 }
                 /* 未填的得分格保持空白：补 0 会被回读当作用户实际填了 0，
-                   导致取最小值/平均值类条文的得分被拉低或清零 */
-                txt(cell.loc, (v == null || v === '') ? '' : v, '点击填写');
+                   导致取最小值/平均值类条文的得分被拉低或清零；
+                   自评得分列与模板「评价分值」列一致居中显示，去掉窗体域下划线 */
+                txt(cell.loc, (v == null || v === '') ? '' : v, '点击填写', 0, 0, false, false, { align: 'center', vAlign: 'center' });
               }
+            } else if (cell && cell.loc != null) {
+              /* 按建筑类型过滤掉的行不参与评分：导出时清空该格模板占位，不能留下「点击填写」 */
+              txt(cell.loc, '', '点击填写', 0, 0, false, false, { align: 'center', vAlign: 'center' });
             }
             /* 评价分值列：模板里个别分值写错（如 5.2.7 公建「楼板上下房间之间」应为 2，
                已在 data.js 源数据中修正），导出时用修正后的值覆盖模板里的静态数字 */
             var vcell = row[row.length - 2];
-            if (vcell && vcell.loc != null && !vcell.vm && /^\d+(\.\d+)?$/.test(String(vcell.v == null ? '' : vcell.v).trim()) && btOK(row[0], c.id)) {
+            if (vcell && vcell.loc != null && !vcell.vm && /^\d+(\.\d+)?$/.test(String(vcell.v == null ? '' : vcell.v).trim()) && scoreBtOK(row[0], c.id)) {
               txt(vcell.loc, vcell.v, null);
             }
             /* 得分表里含复选框/填空的单元格 */
@@ -145,14 +216,20 @@
               if (cl2.loc == null) return;
               var evs = st.ev || {}, rk2 = 's' + cl2.loc;
               if (cl2.items && cl2.items.length) {
-                var ci3 = 0, s4 = '';
+                var ci3 = 0, s4 = '', marks4 = [];
                 (cl2.parts || []).forEach(function (pt) {
-                  if (pt.cb) s4 += (evs[rk2 + '_' + (ci3++)] ? '√' : '□');
-                  else if (pt.v != null) s4 += pt.v;
+                  if (pt.cb) {
+                    var mk4 = evs[rk2 + '_' + (ci3++)] ? CHK_MARK : '□';
+                    s4 += mk4;
+                    marks4.push(mk4);
+                  } else if (pt.v != null) s4 += pt.v;
                 });
-                F.push({ t: 'cellAll', l: cl2.loc, v: s4.trim() });
+                /* 模板里的勾选项是 ActiveX 方框（5.2.1 的 10%/20% 等各占一行）：
+                   按控件原位替换为 ☑/□，保留模板原有分行与对齐；无控件时再整格重写 */
+                F.push({ t: 'cellChecks', l: cl2.loc, marks: marks4, fallback: s4.trim() });
               } else if (cl2.cb1) {
-                F.push({ t: 'cellAll', l: cl2.loc, v: evs[rk2] ? '√' : '□' });
+                var mkCb = evs[rk2] ? CHK_MARK : '□';
+                F.push({ t: 'cellChecks', l: cl2.loc, marks: [mkCb], fallback: mkCb });
               } else if (cl2.parts && cl2.parts.length) {
                 var xi2 = 0, s5 = '';
                 cl2.parts.forEach(function (pt) {
@@ -178,7 +255,7 @@
               if (cap2 > 0) tsum = Math.min(tsum, cap2);
               v2 = r1(tsum);
             }
-            txt(totLoc2, v2, '点击填写');
+            txt(totLoc2, v2, '点击填写', 0, 0, false, false, { align: 'center', vAlign: 'center' });
           }
           base2 += tb2.r.length;
         });
@@ -193,16 +270,16 @@
             sumBt[k0] = isEx2 ? Math.max(sumBt[k0], sv2) : (sumBt[k0] + sv2);
           });
           Object.keys(c.st.tlocs).forEach(function (k0) {
-            var show = btOK({ bt: k0 }, c.id);
+            var show = scoreBtOK({ bt: k0 }, c.id);
             var sv3 = sumBt[k0] || 0;
             if (cap3 > 0) sv3 = Math.min(sv3, cap3);
-            txt(c.st.tlocs[k0], show ? r1(sv3) : '', '点击填写');
+            txt(c.st.tlocs[k0], show ? r1(sv3) : '', '点击填写', 0, 0, false, false, { align: 'center', vAlign: 'center' });
           });
         }
       }
       var lastP = '';
       /* 控制项：模板正文「达标自评」后面是两个空的 ActiveX 方框（没有文字），
-         导出时把这一段重写成「√达标 / □不达标」，否则报告里永远不打勾 */
+         导出时把这一段重写成「☑达标 / □不达标」，否则报告里永远不打勾 */
       if (c.type === 'control') {
         var cvC = ctlVal(c.id);
         F.push({
@@ -210,18 +287,27 @@
           /* 显式给正文格式：不加粗、12pt，与模板里「☐ 达标　☐ 不达标」那一行一致；
              待确认状态两个框都不勾，避免把未确认误导出成不达标。 */
           rpr: '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>',
-          v: cvC === 'y' ? '√ 达标　□ 不达标' : (cvC === 'n' ? '□ 达标　√ 不达标' : '□ 达标　□ 不达标')
+          v: cvC === 'y' ? CHK_MARK + ' 达标　□ 不达标' : (cvC === 'n' ? '□ 达标　' + CHK_MARK + ' 不达标' : '□ 达标　□ 不达标')
         });
       }
       (c.ev || []).forEach(function (b, bi) {
         if (b.t === 'p' && typeof b.v === 'string') lastP = b.v;   /* 记住最近的题干，供 opts 段落定位 */
+        var btHd = btHeadLabel(b);
+        if (btHd) {
+          F.push({ t: 'paraCheck', old: btHd, label: btHd, scope: c.id, on: btLabelTicked(b.bt, c.id), bt: b.bt });
+          return;
+        }
         if (b.t === 'in') txt(b.loc, (st.ev || {})['n' + bi] || '', '单击或点击此处输入文字。', 0, 0, false, true);
         else if (b.t === 'tb') {
+          /* 评价要点表里的建筑类别方框（5.2.7）同样按总览建筑类型自动勾选 */
+          (b.r || []).forEach(function (trow) {
+            if (trow && trow[0] && btLabelCell(trow[0])) btSym(trow[0].loc, trow[0].bt, c.id);
+          });
           var delMap = (st.del && st.del[bi]) || {};
           evCellKeys(b, bi, spanSum).forEach(function (it) {
             if (delMap[it.ri]) return;
             if (c.id === '5.2.2' && /^t\d+_\d+_0_1$/.test(it.key)) return;  /* 序号由行序自动生成，导出时不取手填值 */
-            txt(it.loc, (st.ev || {})[it.key] || '', '点击填写');
+            txt(it.loc, (st.ev || {})[it.key] || '', it.ph || '点击填写');
           });
           /* 7.2.4 负荷表的「单位」列是模板静态文字（kW 写错了），导出时按 patchData 后的值覆盖 */
           if (c.id === '7.2.4' && bi === 3) {
@@ -293,15 +379,19 @@
               var evo = st.ev || {};
               if (cell.items && cell.items.length) {
                 if (isDelRow) { F.push({ t: 'cellAll', l: cell.loc, v: '' }); return; }
-                var cbI = 0, s2 = '';
+                var cbI = 0, s2 = '', marks2 = [];
                 (cell.parts || []).forEach(function (pt) {
-                  if (pt.cb) { s2 += (evo[key2 + '_' + (cbI++)] ? '√' : '□'); }
-                  else if (pt.v != null) s2 += pt.v;
+                  if (pt.cb) {
+                    var mk2 = evo[key2 + '_' + (cbI++)] ? CHK_MARK : '□';
+                    s2 += mk2;
+                    marks2.push(mk2);
+                  } else if (pt.v != null) s2 += pt.v;
                 });
-                F.push({ t: 'cellAll', l: cell.loc, v: s2.trim() });
+                F.push({ t: 'cellChecks', l: cell.loc, marks: marks2, fallback: s2.trim() });
               } else if (cell.cb1) {
                 if (isDelRow) { F.push({ t: 'cellAll', l: cell.loc, v: '' }); return; }
-                F.push({ t: 'cellAll', l: cell.loc, v: evo[key2] ? '√' : '□' });
+                var mkCb2 = evo[key2] ? CHK_MARK : '□';
+                F.push({ t: 'cellChecks', l: cell.loc, marks: [mkCb2], fallback: mkCb2 });
               } else if (cell.parts && cell.parts.length) {
                 if (isDelRow) { F.push({ t: 'cellAll', l: cell.loc, v: '' }); return; }
                 var xi = 0, s3 = '';
@@ -410,28 +500,28 @@
                     return;
                   }
                   if (cell.items) {
-                    /* 新增行沿用模板单元格的 parts，按用户勾选拼出「√项目 □项目」；
+                    /* 新增行沿用模板单元格的 parts，按用户勾选拼出「☑项目 □项目」；
                        旧数据没有 parts 时按 items 顺序兜底。 */
                     var cbI2 = 0, itemTxt = '';
                     (cell.parts || []).forEach(function (pt) {
                       if (!pt) return;
-                      if (pt.cb) itemTxt += (evm[key3 + '_' + (cbI2++)] ? '√' : '□');
+                      if (pt.cb) itemTxt += (evm[key3 + '_' + (cbI2++)] ? CHK_MARK : '□');
                       else if (pt.v != null) itemTxt += pt.v;
                     });
                     if (!cell.parts || !cell.parts.length) {
                       cell.items.forEach(function (it, ii) {
-                        itemTxt += (evm[key3 + '_' + ii] ? '√' : '□') + it;
+                        itemTxt += (evm[key3 + '_' + ii] ? CHK_MARK : '□') + it;
                       });
                     } else if (cbI2 < cell.items.length) {
                       for (var ii2 = cbI2; ii2 < cell.items.length; ii2++) {
-                        itemTxt += (evm[key3 + '_' + ii2] ? '√' : '□') + cell.items[ii2];
+                        itemTxt += (evm[key3 + '_' + ii2] ? CHK_MARK : '□') + cell.items[ii2];
                       }
                     }
                     rv.push(itemTxt.trim());
                     ra.push(true);
                     return;
                   }
-                  if (cell.cb1) { rv.push(evm[key3] ? '√' : '□'); ra.push(true); return; }
+                  if (cell.cb1) { rv.push(evm[key3] ? CHK_MARK : '□'); ra.push(true); return; }
                   if (cell.parts && cell.parts.length) {
                     var xs = 0, buf = '';
                     cell.parts.forEach(function (pt) {
@@ -469,24 +559,24 @@
             return;
           }
           /* 7.2.15：模板里「□混凝土结构 / □钢结构 / □混合结构」三个勾选框就是三张得分表的标题段（带 ActiveX 控件），
-             界面上已移到得分自评标题前（bt715_0/1/2），导出按勾选状态重写成「√/□ + 结构名」 */
+             界面上已移到得分自评标题前（bt715_0/1/2），导出按勾选状态重写成「☑/□ + 结构名」 */
           if (c.id === '7.2.15' && (bi === 0 || bi === 8 || bi === 13)) {
             var k715 = bi === 0 ? 0 : (bi === 8 ? 1 : 2);
             var lbl715 = b.parts.map(function (x) { return x.v != null ? x.v : ''; }).join('');
             var on715 = t715On(msel, k715);
-            F.push({ t: 'paraByText', old: lbl715, v: (on715 ? '√' : '□') + lbl715, scope: c.id });
+            F.push({ t: 'paraByText', old: lbl715, v: (on715 ? CHK_MARK : '□') + lbl715, scope: c.id });
             return;
           }
           var hasCb2 = b.parts.some(function (x) { return x.cb; });
           if (hasCb2) {
-            /* 段落内带方框：整段重写成「√/□ + 文字」 */
+            /* 段落内带方框：整段重写成「☑/□ + 文字」 */
             var ci4 = 0, mk2 = 0, cbOn = false, valOn = false, outTxt = '', keyTxt = '';
             b.parts.forEach(function (pt) {
               if (pt.br) { outTxt += '\n'; return; }   /* 段内换行：导出时换成 Word 的换行符 */
               if (pt.cb) {
                 var o2 = !!msel['mc' + bi + '_' + (ci4++)];
                 if (o2) cbOn = true;
-                outTxt += (o2 ? '√' : '□');
+                outTxt += (o2 ? CHK_MARK : '□');
               } else if (pt.v != null) { outTxt += pt.v; keyTxt += pt.v; }
               else {
                 var fv = msel['m' + bi + '_' + (mk2++)] || '';
@@ -520,7 +610,7 @@
               var tv = sel['o' + bi + '_' + ii + '_t'] || '';
               if (tv) { extra = '：' + tv; if (!on) { on = true; anySel = true; } }
             }
-            return (on ? '√' : '□') + it + extra;   /* 未选的也显式给 □，和模板复选框样式一致 */
+            return (on ? CHK_MARK : '□') + it + extra;   /* 未选的也显式给 □，和模板复选框样式一致 */
           });
           if (anySel) {
             /* 模板段落是「题干 + 选项」，parts2 只有选项；无论 b.raw 是否含题干，
@@ -532,7 +622,7 @@
         }
       });
       (c.mt || []).forEach(function (m, i) {
-        txt(m.loc, (st.mt && st.mt[i]) ? '√' : '□', null);
+        txt(m.loc, (st.mt && st.mt[i]) ? CHK_MARK : '□', null);
       });
       (c.att || []).forEach(function (rowLocs, ri) {
         (rowLocs || []).forEach(function (loc, ci) {
@@ -672,9 +762,9 @@
       (cell.parts || []).forEach(function (pt) {
         if (!pt) return;
         if (pt.cb) {
-          var m = /[√□]/.exec(text.slice(p));
+          var m = /[√☑✓□☐]/.exec(text.slice(p));
           if (m) {
-            if (m[0] === '√') got.ev[key + '_' + cbI] = true;
+            if (isChkMark(m[0])) got.ev[key + '_' + cbI] = true;
             p += m.index + m[0].length;
           }
           cbI++;
@@ -689,13 +779,13 @@
       if (!cell.parts || !cell.parts.length) {
         cell.items.forEach(function (it, ii) {
           var lit2 = String(it).replace(/[\s\u3000]/g, '');
-          if (lit2 && new RegExp('√' + escRe(lit2) + '(?:$|[、，,√□:：])').test(text)) got.ev[key + '_' + ii] = true;
+          if (lit2 && new RegExp(CHK_RE_SRC + escRe(lit2) + '(?:$|[、，,√☑✓□☐:：])').test(text)) got.ev[key + '_' + ii] = true;
         });
       }
       return;
     }
     if (cell.cb1) {
-      if (text.indexOf('√') >= 0) got.ev[key] = true;
+      if (/[√☑✓]/.test(text)) got.ev[key] = true;
       return;
     }
     if (cell.parts && cell.parts.length) {
@@ -760,6 +850,16 @@
     var allTcs = [], tcEnd = -1;
     allTcsRaw.forEach(function (tc) { if (tc[0] >= tcEnd) { allTcs.push(tc); tcEnd = tc[1]; } });
     var ps = scanRanges(xml, /<w:p(?=[\s>])|<\/w:p>/g);
+    /* 标记表格单元格内的段落：评价要点的 mix/opts 段落只应从正文段落匹配，
+       不能误吃表格里被保留的多段选项文字（如 6.2.3 步行距离表）。 */
+    var pInTc = new Array(ps.length);
+    (function () {
+      var ti = 0;
+      for (var pi0 = 0; pi0 < ps.length; pi0++) {
+        while (ti < allTcs.length && allTcs[ti][1] <= ps[pi0][0]) ti++;
+        if (ti < allTcs.length && allTcs[ti][0] <= ps[pi0][0] && ps[pi0][1] <= allTcs[ti][1]) pInTc[pi0] = true;
+      }
+    })();
     var tcs = allTcs;
     /* 第一重校准：克隆出来的新增行（<!--gb_dup-->）、克隆整表（<!--gb_dup_tbl-->
        或 tblPr 里的 gb_tbl 替代文字 / _gb_tbl_ 隐藏书签）里的 <w:tc> 全部剔除，
@@ -1321,7 +1421,7 @@
     out.valid = true;
     out.struct = { clauses: structHits, total: CS.length, sigs: sigHits };
     /* 控制项明细段落（达标自评后面的复选框）：旧版汇总表把待确认和不达标都写成 □，
-       优先按正文的「√达标 / √不达标 / 两格都空」判定，汇总表仅作兜底 */
+       优先按正文的「√/☑达标 / √/☑不达标 / 两格都空」判定，汇总表仅作兜底 */
     var ctlParaState = function (cid) {
       var rg0 = rangeOf[cid];
       if (!rg0) return null;
@@ -1342,8 +1442,8 @@
       if (c.type === 'control') {
         var ctlP = ctlParaState(c.id);
         if (ctlP !== null) got.v = ctlP;
-        else if (t.indexOf('√') >= 0) got.v = 'y';
-        else if (t.indexOf('□') >= 0) got.v = 'n';
+        else if (/[√☑✓]/.test(t)) got.v = 'y';
+        else if (/[□☐]/.test(t)) got.v = 'n';
       } else if (c.type !== 'note' && c.tloc != null) {
         var totN = parseScoreNum(t);
         if (totN != null) got.tot = totN;
@@ -1389,7 +1489,7 @@
       (c.mt || []).forEach(function (m2, i) {
         if (m2.loc == null) return;
         var t2 = tcText(m2.loc);
-        if (t2.indexOf('√') >= 0) mtGot[i] = true;
+        if (/[√☑✓]/.test(t2)) mtGot[i] = true;
       });
       if (Object.keys(mtGot).length) got.mt = mtGot;
       var attGot = (c.att && c.att.length) ? readAttRows(c) : [];
@@ -1425,6 +1525,7 @@
           [[0, '混凝土结构'], [8, '钢结构'], [13, '混合结构']].forEach(function (hp) {
             var keyH = 'mc' + hp[0] + '_0';
             for (var ph = rg[0]; ph < rg[1]; ph++) {
+              if (pInTc[ph]) continue;
               var mh = /^([√☑✓□☐])\s*(.+)$/.exec(pText[ph] || '');
               if (!mh || mh[2] !== hp[1]) continue;
               delete got.ev[keyH];
@@ -1447,6 +1548,7 @@
             if (!lits.length) return;
             var hitIdx = -1;
             for (var km = cur; km < rg[1]; km++) {
+              if (pInTc[km]) continue;
               var txm = pText[km];
               if (!txm) continue;
               if (txm.indexOf(lits[0]) < 0) continue;
@@ -1488,12 +1590,12 @@
               var pt = b.parts[pi];
               if (!pt || pt.br) return parseM(pi + 1, pos, acc);
               if (pt.cb) {
-                var mcM = /[√□]/.exec(rawM.slice(pos));
+                var mcM = /[√☑✓□☐]/.exec(rawM.slice(pos));
                 var naM = {};
                 Object.keys(acc).forEach(function (k) { naM[k] = acc[k]; });
                 var nposM = pos;
                 if (mcM) {
-                  if (mcM[0] === '√') naM['mc' + bi + '_' + cbAtM[pi]] = true;
+                  if (isChkMark(mcM[0])) naM['mc' + bi + '_' + cbAtM[pi]] = true;
                   nposM = pos + mcM.index + 1;
                 }
                 return parseM(pi + 1, nposM, naM);
@@ -1514,7 +1616,7 @@
               if (nkM.k === 'in') return parseM(pi + 1, pos, acc);
               var candsM = [];
               if (nkM.k === 'cb') {
-                var reC = /[√□]/g; reC.lastIndex = pos; var mmC;
+                var reC = /[√☑✓□☐]/g; reC.lastIndex = pos; var mmC;
                 while ((mmC = reC.exec(rawM)) !== null) candsM.push(mmC.index);
               } else {
                 candsM = findAllLitRaw(rawM, nkM.v, pos).map(function (h) { return h[0]; });
@@ -1541,9 +1643,9 @@
             b.parts.forEach(function (pt, pi) {
               if (!pt || pt.br) return;
               if (pt.cb) {
-                var mc = /[√□]/.exec(rawM.slice(pm));
+                var mc = /[√☑✓□☐]/.exec(rawM.slice(pm));
                 if (mc) {
-                  if (mc[0] === '√') got.ev['mc' + bi + '_' + ci4] = true;
+                  if (isChkMark(mc[0])) got.ev['mc' + bi + '_' + ci4] = true;
                   pm += mc.index + mc[0].length;
                 }
                 ci4++;
@@ -1560,7 +1662,7 @@
                 }
                 var endm = rawM.length;
                 if (nxtL === '__CB__') {
-                  var mcb = /[√□]/.exec(rawM.slice(pm));
+                  var mcb = /[√☑✓□☐]/.exec(rawM.slice(pm));
                   if (mcb) endm = pm + mcb.index;
                 } else if (nxtL) {
                   var hn = findLitRaw(rawM, nxtL, pm);
@@ -1576,21 +1678,22 @@
           if (b.t !== 'opts' || !b.items || !b.items.length) return;
           var itemsN = b.items.map(evNorm);
           var first = itemsN[0] || '';
-          /* 选项段必须按自己的题干定位，且整段只能由「√/□+选项」组成；
+          /* 选项段必须按自己的题干定位，且整段只能由「√/☑/□+选项」组成；
              否则前面未勾选的「是/否」会误吃后面同样选项文本的 mix / opts 段。
              Word 模板导出时把题干写在选项段开头（b.q 或最近的 p 段）。 */
           var stemN = evNorm(b.q || lastEvP || '');
           var shapeRe = new RegExp('^[、，,；;。:：\\s]*' +
             itemsN.map(function (nit) {
               var tailOpt = /^其他/.test(nit) ? '(?:[:：][\\s\\S]*)?' : '';
-              return '[√□]' + escRe(nit) + tailOpt;
+              return BOX_RE_SRC + escRe(nit) + tailOpt;
             }).join('[、，,；;]*') + '[。；;\\s]*$');
           var hit = '', hitRaw = '';
           for (var k2 = cur; k2 < rg[1]; k2++) {
+            if (pInTc[k2]) continue;
             var tx = pText[k2];
             if (!tx) continue;
             if (first && tx.indexOf(first) < 0) continue;
-            if (tx.indexOf('√') < 0 && tx.indexOf('□') < 0) continue;
+            if (!/[√☑✓□☐]/.test(tx)) continue;
             var candOpts = tx;
             if (stemN) {
               var sIdxOpts = tx.indexOf(stemN);
@@ -1603,12 +1706,12 @@
           b.items.forEach(function (it, ii) {
             var nit = String(it).replace(/[\s\u3000]/g, '');
             if (!nit) return;
-            var reOpt = new RegExp('√' + escRe(nit) + '(?:$|[、，,√□:：])');
+            var reOpt = new RegExp(CHK_RE_SRC + escRe(nit) + '(?:$|[、，,√☑✓□☐:：])');
             if (reOpt.test(hit)) {
               got.ev['o' + bi + '_' + ii] = true;
               if (/^其他/.test(nit)) {
-                var mo = new RegExp('√' + escRe(String(it).trim()) + '\\s*[:：]\\s*([^√□、，,]*)').exec(hitRaw)
-                  || new RegExp('√' + escRe(nit) + '[:：]([^√□、，,]*)').exec(hit);
+                var mo = new RegExp(CHK_RE_SRC + escRe(String(it).trim()) + '\\s*[:：]\\s*([^√☑✓□☐、，,]*)').exec(hitRaw)
+                  || new RegExp(CHK_RE_SRC + escRe(nit) + '[:：]([^√☑✓□☐、，,]*)').exec(hit);
                 if (mo && mo[1] && mo[1].trim()) got.ev['o' + bi + '_' + ii + '_t'] = mo[1].trim();
               }
             }
@@ -1676,7 +1779,7 @@
       pdfRange[id] = [pdfStart[id], k + 1 < pdfIds.length ? pdfStart[pdfIds[k + 1]] : flat2.length];
     });
 
-    var reCtl = /([√□])达标[、，,]?([√□])不达标/g;
+    var reCtl = /([√☑✓□☐])达标[、，,]?([√☑✓□☐])不达标/g;
     var ctlCur = 0;
     var cur = 0;
 
@@ -1702,8 +1805,8 @@
           var mc0 = reCtl.exec(seg);
           if (mc0) {
             got.__hit.ctl = true;
-            if (mc0[1] === '√') got.v = 'y';
-            else if (mc0[2] === '√') got.v = 'n';
+            if (isChkMark(mc0[1])) got.v = 'y';
+            else if (isChkMark(mc0[2])) got.v = 'n';
             ctlCur = Math.max(ctlCur, rg[1]);
           }
         } else {
@@ -1713,8 +1816,8 @@
           var mc = reCtl.exec(ctlHay);
           if (mc) {
             got.__hit.ctl = true;
-            if (mc[1] === '√') got.v = 'y';
-            else if (mc[2] === '√') got.v = 'n';
+            if (isChkMark(mc[1])) got.v = 'y';
+            else if (isChkMark(mc[2])) got.v = 'n';
             ctlCur = ctlCur + mc.index + mc[0].length;
           }
         }
@@ -1730,21 +1833,21 @@
       (c.ev || []).forEach(function (b, bi) {
         if (b.t !== 'opts' || !b.items || !b.items.length) return;
         var its = b.items.map(function (x) { return String(x).replace(/[\s\u3000]/g, ''); });
-        /* 每项前必须是 √ 或 □，否则题干里的「是否」会把游标带偏 */
-        var body = its.map(function (x) { return '[√□]' + escRe(x); }).join('[、，,]?');
+        /* 每项前必须是 √/☑/□，否则题干里的「是否」会把游标带偏 */
+        var body = its.map(function (x) { return BOX_RE_SRC + escRe(x); }).join('[、，,]?');
         var re = new RegExp(body, 'g');
         re.lastIndex = locCur;
         var m = re.exec(hay);
         if (!m) {
           /* 组内某项被改写（如「其他：xxx」）时退一步：只按第一项定位再取一段窗口 */
-          var re1 = new RegExp('[√□]' + escRe(its[0]), 'g');
+          var re1 = new RegExp(BOX_RE_SRC + escRe(its[0]), 'g');
           re1.lastIndex = locCur;
           var m1 = re1.exec(hay);
           if (!m1) return;
           got.__hit.groups[bi] = true;
           var win = hay.slice(m1.index, m1.index + its.join('').length * 2 + 40);
           its.forEach(function (x, ii) {
-            if (x && new RegExp('√' + escRe(x) + '(?:$|[、，,√□:：])').test(win)) got.ev['o' + bi + '_' + ii] = true;
+            if (x && new RegExp(CHK_RE_SRC + escRe(x) + '(?:$|[、，,√☑✓□☐:：])').test(win)) got.ev['o' + bi + '_' + ii] = true;
           });
           locCur = m1.index + 1;
           cur = curBase + locCur;
@@ -1753,7 +1856,7 @@
         got.__hit.groups[bi] = true;
         var piece = m[0];
         its.forEach(function (x, ii) {
-          if (x && new RegExp('√' + escRe(x) + '(?:$|[、，,√□:：])').test(piece)) got.ev['o' + bi + '_' + ii] = true;
+          if (x && new RegExp(CHK_RE_SRC + escRe(x) + '(?:$|[、，,√☑✓□☐:：])').test(piece)) got.ev['o' + bi + '_' + ii] = true;
         });
         locCur = m.index + m[0].length;
         cur = curBase + locCur;

@@ -432,7 +432,8 @@
       toast('导出体检清单失败：' + ((e && e.message) || e));
     });
   }
-  /* 证明材料汇总：按条文号汇总 st.mt 已勾选的材料（合并模板里同一材料的跨行技术要求）与 st.att 非空附件行 */
+  /* 证明材料汇总：按条文号汇总 st.mt 已勾选的材料（模板同一材料跨行时合并成一条，
+     只列已勾选行的技术要求）与 st.att 非空附件行 */
   function collectMaterialsSummary() {
     var rows = [], matCount = 0, attCount = 0;
     (ORDER || []).forEach(function (id) {
@@ -454,15 +455,15 @@
         var hasTxt = false;
         for (var q = i; q < k; q++) if (String(mt[q] && mt[q].r || '').trim()) { hasTxt = true; break; }
         var span = (k - i > 1 && hasTxt) ? (k - i) : 1;
-        var checked = false;
-        for (var q2 = i; q2 < i + span; q2++) if (mtSel[q2]) { checked = true; break; }
+        var checked = false, reqs = [];
+        for (var q2 = i; q2 < i + span; q2++) {
+          if (!mtSel[q2]) continue;
+          checked = true;
+          String(mt[q2] && mt[q2].r || '').split('\n').forEach(function (seg) {
+            seg = String(seg || '').trim(); if (seg) reqs.push(seg);
+          });
+        }
         if (checked) {
-          var reqs = [];
-          for (var q3 = i; q3 < i + span; q3++) {
-            String(mt[q3] && mt[q3].r || '').split('\n').forEach(function (seg) {
-              seg = String(seg || '').trim(); if (seg) reqs.push(seg);
-            });
-          }
           var line = '• ' + (nm0 || '未命名材料');
           if (reqs.length) line += '\n技术要求：' + reqs.join('\n');
           mats.push(line);

@@ -99,6 +99,7 @@ function Try-ReadPages([string]$progId, [string]$engineName) {
             $rg = $null
             try {
                 $rg = $doc.Bookmarks.Item($name).Range
+                $rg.Collapse(1)
                 $pg = [int]$rg.Information(1)
                 if ($pg -gt 0) { $map[$name] = $pg; $found++ }
             } catch { }

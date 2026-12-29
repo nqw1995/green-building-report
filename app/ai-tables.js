@@ -207,7 +207,7 @@
       vals.forEach(function (vv) {
         var vn = aiFormNorm(vv);
         if (!vn) return;
-        if (/^(是|有|满足|√|true|yes)$/i.test(vn)) vn = '是';
+        if (/^(是|有|满足|√|☑|✓|true|yes)$/i.test(vn)) vn = '是';
         if (/^(否|无|不满足|×|false|no)$/i.test(vn)) vn = '否';
         g.items.forEach(function (it, ii) {
           var inn = aiFormNorm(it);

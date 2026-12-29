@@ -5,9 +5,9 @@
   if (document.documentElement && document.documentElement.hasAttribute('data-gb-a11y')) return;
   if (document.documentElement) document.documentElement.setAttribute('data-gb-a11y', '1');
 
-  var SEL = '.seg-i,.opt-i,.pc-opt,.opt-chip,.cbx,.rc-add,.rc-del,.att-row-add,.att-row-del,.mf-btn,.tb-add,.tb724-add,.tb724-del,.tb728-add,.tb728-del,.ind-att-add,.ind-att-del';
+  var SEL = '.seg-i,.opt-i,.pc-opt,.opt-chip,.cbx,.bt528,.rc-add,.rc-del,.att-row-add,.att-row-del,.mf-btn,.tb-add,.tb724-add,.tb724-del,.tb728-add,.tb728-del,.ind-att-add,.ind-att-del';
   var RADIO_SEL = '.seg-i';
-  var CHECK_SEL = '.opt-i,.pc-opt,.opt-chip,.cbx';
+  var CHECK_SEL = '.opt-i,.pc-opt,.opt-chip,.cbx,.bt528';
   var NATIVE_SEL = 'button,input,select,textarea,a[href]';
 
   function isHidden(el) {
