@@ -6,6 +6,7 @@
 */
 const fs = require('fs');
 const path = require('path');
+const TEXT_ENCODING = require('./text-encoding.js');
 
 let _lib = null;
 let _libP = null;
@@ -887,13 +888,22 @@ function elevTables(items) {
 }
 
 /* GBK/GB18030 编码的 ASCII DXF：AutoCAD 中文版旧图纸常把中文写成 GBK 字节，
-   而解析库按 UTF-8 读，中文会乱码或丢字。是合法 UTF-8 就原样用；不是则按 GB18030 转 UTF-8。 */
+   而解析库按 UTF-8 读，中文会乱码或丢字。与文本抽取共用编码评分：
+   短 GBK 恰好也是合法 UTF-8（如“水平”）时也能正确转成 UTF-8，而不是原样返回乱码。 */
 function dxfBytesToUtf8(buf) {
-  try {
-    const TD = require('util').TextDecoder;
-    try { new TD('utf-8', { fatal: true }).decode(buf); return buf; } catch (e) { }
-    try { return Buffer.from(new TD('gb18030').decode(buf), 'utf8'); } catch (e2) { return buf; }
-  } catch (e) { return buf; }
+  try { return TEXT_ENCODING.decodeToUtf8Buffer(buf); }
+  catch (e) { return buf; }
+}
+
+/* libredwg-web 接受 ArrayBuffer 时会直接建 Uint8Array 视图；传 Uint8Array 则内部还会再复制一次。
+   优先返回覆盖整段数据的 ArrayBuffer，避免大图纸多份整文件复制；只有 Buffer 来自共享池或带偏移时才切片。 */
+function toArrayBufferExact(buf) {
+  if (buf instanceof ArrayBuffer) return buf;
+  if (buf && typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(buf)) {
+    if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) return buf.buffer;
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  }
+  return buf;
 }
 
 async function loadDwg(file) {
@@ -901,9 +911,9 @@ async function loadDwg(file) {
     const L = await lib();
     const mod = (await import('@mlightcad/libredwg-web')).Dwg_File_Type;
     const ext = path.extname(file).toLowerCase();
-    let buf = fs.readFileSync(file);
+    let buf = await fs.promises.readFile(file);
     if (ext === '.dxf') buf = dxfBytesToUtf8(buf);
-    const dwg = L.dwg_read_data(new Uint8Array(buf), ext === '.dxf' ? mod.DXF : mod.DWG);
+    const dwg = L.dwg_read_data(toArrayBufferExact(buf), ext === '.dxf' ? mod.DXF : mod.DWG);
     if (!dwg) throw new Error('这个 DWG 读不出来（文件损坏或版本过旧，请另存为 2018 版后重试）');
     let db;
     try { db = L.convert(dwg); }
@@ -1045,7 +1055,7 @@ async function readDwg(file) {
 }
 
 module.exports = { readDwg: readDwg, cleanText: cleanText, loadDwg: loadDwg, dxfBytesToUtf8: dxfBytesToUtf8, equipTables: equipTables, _collect: collect,
-  _rowTol: rowTol, _toRows: toRows, _lightingTables: lightingTables, _elevTables: elevTables, _hvacItemTable: hvacItemTable, _buildHvacRows: buildHvacRows };
+  _toArrayBufferExact: toArrayBufferExact, _rowTol: rowTol, _toRows: toRows, _lightingTables: lightingTables, _elevTables: elevTables, _hvacItemTable: hvacItemTable, _buildHvacRows: buildHvacRows };
 
 
 

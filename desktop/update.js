@@ -14,8 +14,9 @@ const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const netGuard = require('./net-guard.js');
 
-/* 更新包内置验签公钥（Ed25519 SPKI DER base64）。私钥只放在项目根目录 update-signing-key.pem，
-   不随安装包分发；客户端只认这把公钥签出的清单/更新包签名。 */
+/* 更新包内置验签公钥（Ed25519 SPKI DER base64）。私钥不再放在项目/仓库根目录：
+   从环境变量、CI secret 或用户目录 ~/.green-building/update-signing-key.pem 读取，不随安装包分发；
+   客户端只认这把公钥签出的清单/更新包签名。 */
 const UPDATE_PUBLIC_KEY = 'MCowBQYDK2VwAyEA8cYmGbaaDabcIzzX10LlAKQHwAfSqHP19RaGu2eeGFY=';
 function safeAssetNameForSig(meta, urlFallback) { return safeAssetName(meta && meta.assetName, urlFallback); }
 function updateSignatureMessage(meta) {
@@ -29,29 +30,34 @@ function signUpdateMeta(meta, privateKeyPem) {
   const key = crypto.createPrivateKey(privateKeyPem);
   return crypto.sign(null, Buffer.from(updateSignatureMessage(meta), 'utf8'), key).toString('base64');
 }
-function verifyUpdateSignature(meta) {
+function verifyUpdateSignature(meta, publicKey) {
   const sigText = String((meta && (meta.sig || meta.signature)) || '').trim();
   if (!sigText) throw new Error('更新包缺少数字签名，已拒绝这次更新');
   if (!sha256Text(meta && meta.sha256)) throw new Error('更新包缺少 sha256 校验值，已拒绝这次更新');
   let ok = false;
   try {
-    const pub = crypto.createPublicKey({ key: Buffer.from(UPDATE_PUBLIC_KEY, 'base64'), format: 'der', type: 'spki' });
+    const pubText = publicKey ? String(publicKey) : UPDATE_PUBLIC_KEY;
+    const pub = pubText.indexOf('BEGIN PUBLIC KEY') >= 0
+      ? crypto.createPublicKey(pubText)
+      : crypto.createPublicKey({ key: Buffer.from(pubText, 'base64'), format: 'der', type: 'spki' });
     ok = crypto.verify(null, Buffer.from(updateSignatureMessage(meta), 'utf8'), pub, Buffer.from(sigText, 'base64'));
   } catch (e) { ok = false; }
   if (!ok) throw new Error('更新包数字签名校验失败，安装包可能被篡改，已拒绝这次更新');
   return true;
+}
+function defaultSigningKeyPath() {
+  return path.join(os.homedir(), '.green-building', 'update-signing-key.pem');
 }
 function signingKeyFromCfg(cfg) {
   if (cfg && cfg.signingKey) return String(cfg.signingKey);
   if (process.env.GBR_UPDATE_SIGNING_KEY) return String(process.env.GBR_UPDATE_SIGNING_KEY);
   const cands = [];
   if (process.env.GBR_UPDATE_SIGNING_KEY_FILE) cands.push(process.env.GBR_UPDATE_SIGNING_KEY_FILE);
-  cands.push(path.join(__dirname, '..', 'update-signing-key.pem'));
-  cands.push(path.join(process.cwd(), 'update-signing-key.pem'));
+  cands.push(defaultSigningKeyPath());
   for (const p of cands) {
     try { if (p && fs.existsSync(p)) return fs.readFileSync(p, 'utf8'); } catch (e) { }
   }
-  throw new Error('缺少更新签名私钥：请把 update-signing-key.pem 放在项目根目录后再发布更新');
+  throw new Error('缺少更新签名私钥：请通过 GBR_UPDATE_SIGNING_KEY(_FILE) 或放在 ' + defaultSigningKeyPath() + ' 后再发布更新');
 }
 
 const DEFAULT_CFG = {
@@ -124,29 +130,68 @@ const FETCH_TIMEOUT = 30000;
 const UPLOAD_TIMEOUT = 30 * 60 * 1000;
 const DOWNLOAD_IDLE_TIMEOUT = 60000;
 const DOWNLOAD_MAX_TIMEOUT = 30 * 60 * 1000;
+const MAX_TEXT_RESPONSE_BYTES = 4 * 1024 * 1024;
 function timeoutError(sec) {
   const e = new Error(`请求超时（${sec} 秒）`);
   e.code = 'ETIMEDOUT';
   return e;
+}
+async function assertPublicUpdateUrl(rawUrl) {
+  const u = parseHttpUrl(rawUrl);
+  if (!u) throw new Error('请求地址必须是公网 https 链接');
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  await netGuard.resolvePublicHost(host, '更新');
+  return u;
+}
+async function readResponseTextLimited(res, maxBytes) {
+  const limit = Math.max(1, Number(maxBytes) || MAX_TEXT_RESPONSE_BYTES);
+  const body = res && res.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const b = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      total += b.length;
+      if (total > limit) {
+        try { await reader.cancel(); } catch (eCancel) { }
+        const err = new Error('更新响应内容过大（超过 ' + Math.round(limit / 1024) + ' KB），已中止');
+        err.code = 'RESPONSE_TOO_LARGE';
+        throw err;
+      }
+      chunks.push(b);
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  }
+  const text = await res.text();
+  if (Buffer.byteLength(String(text || ''), 'utf8') > limit) {
+    const err = new Error('更新响应内容过大（超过 ' + Math.round(limit / 1024) + ' KB），已中止');
+    err.code = 'RESPONSE_TOO_LARGE';
+    throw err;
+  }
+  return text;
 }
 async function fetchTextWithTimeout(url, opts, timeoutMs) {
   const ms = timeoutMs || FETCH_TIMEOUT;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), ms);
   const baseOpts = Object.assign({}, opts || {});
+  const maxTextBytes = Number(baseOpts.maxTextBytes) > 0 ? Number(baseOpts.maxTextBytes) : MAX_TEXT_RESPONSE_BYTES;
+  delete baseOpts.maxTextBytes;
   const hasBody = baseOpts.body != null;
   let cur = String(url), redirects = 0;
   try {
     while (true) {
-      const u = parseHttpUrl(cur);
-      if (!u) throw new Error('请求地址必须是公网 https 链接');
+      const u = await assertPublicUpdateUrl(cur);
       const curOpts = Object.assign({}, baseOpts);
       const res = await fetch(cur, Object.assign({}, curOpts, { redirect: 'manual', signal: ac.signal }));
       const st = (res && typeof res.status === 'number') ? res.status : 200;
       if (st >= 300 && st < 400) {
         let loc = '';
         try { loc = (res.headers && res.headers.get) ? (res.headers.get('location') || '') : ''; } catch (eL) { loc = ''; }
-        if (!loc) { const text = await res.text(); return { res, text, url: cur }; }
+        if (!loc) { const text = await readResponseTextLimited(res, maxTextBytes); return { res, text, url: cur }; }
         if (hasBody) throw new Error('更新请求不允许携带请求体重定向，已拒绝');
         if (redirects++ >= 4) throw new Error('更新请求重定向次数过多，已中止');
         const nx = new URL(loc, cur);
@@ -164,7 +209,7 @@ async function fetchTextWithTimeout(url, opts, timeoutMs) {
         cur = nx.href;
         continue;
       }
-      const text = await res.text();
+      const text = await readResponseTextLimited(res, maxTextBytes);
       return { res, text, url: cur };
     }
   } catch (e) {
@@ -266,11 +311,13 @@ function pickSidecar(assets, assetName) {
   const want = String(assetName || '').toLowerCase();
   const exact = list.find(a => {
     const n = String(a.name || '').toLowerCase();
-    return want && (n === want + '.sha256' || n === want + '.sha256.txt' || n === want + '.sha256sum');
+    return want && (n === want + '.sha256' || n === want + '.sha256.txt' ||
+      n === want + '.sha256sum' || n === want + '.sha256sum.txt' ||
+      n === want + '.sha256sums' || n === want + '.sha256sums.txt');
   });
   if (exact) return exact;
-  /* 兼容把所有哈希写在一个 SHA256SUMS 里的发布方式 */
-  return list.find(a => /(^|[._-])sha256(sum)?(\.txt)?$/i.test(a.name || '')) || null;
+  /* 兼容把所有哈希写在一个 SHA256SUMS / SHA256SUMS.txt 里的发布方式 */
+  return list.find(a => /(^|[._-])sha256(?:sums?)?(?:\.txt)?$/i.test(a.name || '')) || null;
 }
 
 function pickSignature(assets, assetName) {
@@ -298,7 +345,8 @@ async function fetchText(url, cfg) {
   return text;
 }
 
-async function checkUpdate(cfg, currentVersion) {
+async function checkUpdate(cfg, currentVersion, opts) {
+  const verifyPub = opts && opts.publicKey ? String(opts.publicKey) : '';
   if (cfg.mode === 'url') {
     if (!cfg.manifestUrl) throw new Error('尚未配置更新地址');
     const m = await getJson(cfg.manifestUrl, cfg);
@@ -311,7 +359,7 @@ async function checkUpdate(cfg, currentVersion) {
     const sig = String(m.sig || m.signature || '').trim();
     if (hasUpdate) {
       if (!sha) throw new Error('更新清单缺少 sha256 校验值，已拒绝这次更新');
-      verifyUpdateSignature({ version: m.version, assetName: assetName, size: size, sha256: sha, sig: sig });
+      verifyUpdateSignature({ version: m.version, assetName: assetName, size: size, sha256: sha, sig: sig }, verifyPub);
     }
     return {
       hasUpdate,
@@ -345,7 +393,7 @@ async function checkUpdate(cfg, currentVersion) {
     const sigAsset = pickSignature(rel.assets || [], asset.name);
     if (!sigAsset) throw new Error('该版本缺少更新包数字签名（.sig），已拒绝这次更新');
     sig = String(await fetchText(assetUrl(cfg, sigAsset), cfg)).trim();
-    verifyUpdateSignature({ version: ver, assetName: asset.name, size: Number(asset.size) || 0, sha256: sha, sig: sig });
+    verifyUpdateSignature({ version: ver, assetName: asset.name, size: Number(asset.size) || 0, sha256: sha, sig: sig }, verifyPub);
   }
   /* GitHub 私有仓库下载需通过资产 API URL + Accept: application/octet-stream */
   const dlUrl = assetUrl(cfg, asset);
@@ -365,7 +413,9 @@ async function checkUpdate(cfg, currentVersion) {
 async function downloadUpdate(info, destDir, onProgress, cfg) {
   if (!info || !info.url) throw new Error('该版本没有可下载的安装包');
   if (!parseHttpUrl(info.url)) throw new Error('下载地址不是有效的 https 公网链接');
+  await assertPublicUpdateUrl(info.url);
   const expectSha = sha256Text(info.sha256);
+  const expectSize = Number(info.size || 0);
   if (!expectSha) throw new Error('更新包缺少 sha256 校验值，已拒绝下载');
   /* 下载前再次验签：即使渲染层或中间文件被篡改，也换不掉已签名的版本/摘要 */
   verifyUpdateSignature({ version: info.version, assetName: info.assetName, size: info.size, sha256: expectSha, sig: info.sig });
@@ -413,8 +463,7 @@ async function downloadUpdate(info, destDir, onProgress, cfg) {
     /* 手动跟随重定向：逐跳要求 https 公网地址、限定可跳转域名，跨域立即去掉令牌头 */
     let res = null, redirects = 0;
     while (true) {
-      const curU = parseHttpUrl(dlUrl);
-      if (!curU) throw new Error('下载地址必须是公网 https 链接');
+      const curU = await assertPublicUpdateUrl(dlUrl);
       const curHeaders = Object.assign({}, dlHeaders);
       res = await fetch(dlUrl, { headers: curHeaders, redirect: 'manual', signal: ac.signal });
       const st = Number(res.status) || 0;
@@ -437,7 +486,12 @@ async function downloadUpdate(info, destDir, onProgress, cfg) {
       break;
     }
     if (!res.ok) throw new Error(`下载失败 ${res.status}`);
-    const total = Number(res.headers.get('content-length') || info.size || 0);
+    const rawLen = (res.headers && typeof res.headers.get === 'function') ? res.headers.get('content-length') : '';
+    const headerLen = Number(rawLen || 0);
+    if (expectSize > 0 && headerLen > expectSize) {
+      throw new Error(`校验失败：下载响应声明大小超过已签名大小（期望 ${expectSize} 字节，声明 ${headerLen} 字节），已中止`);
+    }
+    const total = Number(rawLen || info.size || 0);
     const hash = crypto.createHash('sha256');
     const body = res.body;
     if (!body) throw new Error('下载响应为空');
@@ -448,6 +502,9 @@ async function downloadUpdate(info, destDir, onProgress, cfg) {
       armIdle();
       if (writeErr) throw writeErr;
       done += chunk.length;
+      if (expectSize > 0 && done > expectSize) {
+        throw new Error(`校验失败：下载内容超过已签名大小（期望 ${expectSize} 字节，已接收 ${done} 字节），已中止`);
+      }
       hash.update(chunk);
       if (!out.write(chunk)) {
         await new Promise((resolve, reject) => {
@@ -463,7 +520,6 @@ async function downloadUpdate(info, destDir, onProgress, cfg) {
     await new Promise((res2, rej) => out.end(err => err ? rej(err) : res2()));
     out = null;
     const digest = hash.digest('hex');
-    const expectSize = Number(info.size || 0);
     if (expectSize && done !== expectSize) {
       try { fs.unlinkSync(file); } catch (e) { }
       throw new Error(`校验失败：文件大小不一致（期望 ${expectSize} 字节，实际 ${done} 字节）`);
@@ -484,7 +540,24 @@ async function downloadUpdate(info, destDir, onProgress, cfg) {
 }
 
 /* 安装：写一个纯 ASCII 的批处理，等程序退出后解压覆盖并重启。
-   覆盖前先完整备份旧安装目录；覆盖失败自动回滚，避免更新失败后软件打不开。 */
+   覆盖前先完整备份旧安装目录；覆盖失败自动回滚；并用 pending-update journal + 标记文件
+   让应用下次启动时能识别中断的半更新并恢复旧版本，避免留下半安装。 */
+const UPDATE_JOURNAL_NAME = 'pending-update.json';
+function updateJournalPath(backupRoot) {
+  return path.join(backupRoot || path.join(os.tmpdir(), 'gb-update-backups'), UPDATE_JOURNAL_NAME);
+}
+function updateMarkerPath(journalPath, name) { return String(journalPath) + '.' + name; }
+function writeUpdateJournal(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp-' + process.pid + '-' + Date.now();
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+}
+function clearUpdateMarkers(journalPath) {
+  for (const name of ['backup-complete', 'done', 'rolled-back']) {
+    try { fs.unlinkSync(updateMarkerPath(journalPath, name)); } catch (e) { }
+  }
+}
 function pruneBackups(root, keep) {
   try {
     const dirs = fs.readdirSync(root, { withFileTypes: true })
@@ -503,9 +576,11 @@ function applyUpdate(zipPath, installDir, opts) {
   const backupRoot = opts.backupRoot || path.join(os.tmpdir(), 'gb-update-backups');
   const backup = path.join(backupRoot, stamp + '-' + path.basename(installDir));
   const tmp = path.join(os.tmpdir(), 'gb-update-' + Date.now());
+  const journal = opts.journalPath || updateJournalPath(backupRoot);
   fs.mkdirSync(tmp, { recursive: true });
   fs.mkdirSync(backupRoot, { recursive: true });
   pruneBackups(backupRoot, 2);
+  clearUpdateMarkers(journal);
   const bat = path.join(os.tmpdir(), 'gb-apply-' + Date.now() + '.bat');
   const log = path.join(os.tmpdir(), 'gb-update-error.log');
   const startLine = opts.noStart ? 'rem start disabled (test/quiet update)' : 'if defined APPEXE start "" "%APPEXE%"';
@@ -518,6 +593,7 @@ function applyUpdate(zipPath, installDir, opts) {
     'set "BAK=%~4"',
     'set "WAITPID=%~5"',
     'set "ORIGEXE=%~6"',
+    'set "JOURNAL=%~7"',
     'set "LOG=%TEMP%\\gb-update-error.log"',
     /* detached + stdio:ignore 没有控制台输入，timeout /t 直接报错退出；改为轮询主进程 PID 是否退出（最多 30 秒） */
     'if defined WAITPID powershell -NoProfile -ExecutionPolicy Bypass -Command "$id=%WAITPID%; $sw=[System.Diagnostics.Stopwatch]::StartNew(); while($sw.ElapsedMilliseconds -lt 30000){ try{ $null=[System.Diagnostics.Process]::GetProcessById($id) } catch { break }; Start-Sleep -Milliseconds 250 }" >nul 2>&1',
@@ -541,8 +617,11 @@ function applyUpdate(zipPath, installDir, opts) {
     'if errorlevel 1 goto :bad',
     'robocopy "%DST%" "%BAK%" /E /R:3 /W:1 /NFL /NDL /NJH /NJS',
     'if errorlevel 8 goto :bad',
+    'echo ok> "%JOURNAL%.backup-complete"',
     'robocopy "%SRC%" "%DST%" /E /R:8 /W:2 /NFL /NDL /NJH /NJS',
     'if errorlevel 8 goto :rollback',
+    'echo ok> "%JOURNAL%.done"',
+    'del /q "%JOURNAL%" 2>nul',
     'del /q "%ZIP%" 2>nul',
     'goto :restart',
     ':rollback',
@@ -550,9 +629,13 @@ function applyUpdate(zipPath, installDir, opts) {
     'robocopy "%BAK%" "%DST%" /MIR /R:8 /W:2 /NFL /NDL /NJH /NJS',
     'if errorlevel 8 echo [%date% %time%] rollback FAILED >> "%LOG%"',
     'if errorlevel 8 goto :cleanup',
+    'echo ok> "%JOURNAL%.rolled-back"',
+    'del /q "%JOURNAL%" 2>nul',
     'goto :restart',
     ':bad',
-    'echo [%date% %time%] update aborted before replacing install dir >> "%LOG%"',
+    'echo [%date% %time%] update aborted before replacing install dir > "%LOG%"',
+    'del /q "%JOURNAL%" 2>nul',
+    'goto :cleanup',
     ':restart',
     'set "APPEXE="',
     'if defined ORIGEXE if exist "%DST%\\%ORIGEXE%" set "APPEXE=%DST%\\%ORIGEXE%"',
@@ -563,17 +646,91 @@ function applyUpdate(zipPath, installDir, opts) {
     'del "%~f0"'
   ];
   fs.writeFileSync(bat, lines.join('\r\n') + '\r\n', 'latin1');
-  if (opts.dryRun) return { bat, tmp, backup, dryRun: true };
+  if (opts.dryRun) return { bat, tmp, backup, journal, dryRun: true };
+  writeUpdateJournal(journal, {
+    version: 1, state: 'installing', installDir, backup, tmp, bat,
+    zipPath, startedAt: Date.now()
+  });
   const qArg = s => '"' + String(s == null ? '' : s).replace(/"/g, '') + '"';
-  const batArgs = [bat, zipPath, tmp, installDir, backup, opts.waitPid ? String(opts.waitPid) : ''];
-  if (opts.exeName) batArgs.push(path.basename(String(opts.exeName)));
+  /* 第 7 个参数固定传 journal；exeName 仍放第 6 个，和批处理里的 %~6 / %~7 对齐 */
+  const batArgs = [bat, zipPath, tmp, installDir, backup, opts.waitPid ? String(opts.waitPid) : '', opts.exeName ? path.basename(String(opts.exeName)) : '', journal];
   /* Windows cmd.exe /d /s /c 显式剥离最外层引号，避免路径含空格时多参数引号被错误剥离 */
+  const cmdLine = '"' + batArgs.map(qArg).join(' ') + '"';
+  let child;
+  try {
+    child = spawn('cmd.exe', ['/d', '/s', '/c', cmdLine], {
+      detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true
+    });
+  } catch (e) {
+    try { fs.unlinkSync(journal); } catch (e2) { }
+    throw e;
+  }
+  child.unref();
+  return { bat, tmp, backup, journal };
+}
+
+/* 启动恢复：上次更新在复制/回滚途中被打断（journal 仍在且备份完整、未标记 done/rolled-back），
+   在创建窗口前拉起恢复批处理：等当前进程退出 → 用备份覆盖回安装目录 → 重启旧版本。 */
+function recoverPendingUpdate(opts) {
+  opts = (opts && typeof opts === 'object') ? opts : {};
+  const backupRoot = opts.backupRoot || path.join(os.tmpdir(), 'gb-update-backups');
+  const journal = opts.journalPath || updateJournalPath(backupRoot);
+  if (!fs.existsSync(journal)) { clearUpdateMarkers(journal); return { found: false }; }
+  let j = null;
+  try { j = JSON.parse(fs.readFileSync(journal, 'utf8')); }
+  catch (e) { return { found: true, error: '更新恢复日志损坏，无法自动恢复', journal }; }
+  const backup = String((j && j.backup) || '');
+  const installDir = String((j && j.installDir) || '');
+  const done = fs.existsSync(updateMarkerPath(journal, 'done'));
+  const rolled = fs.existsSync(updateMarkerPath(journal, 'rolled-back'));
+  const backupComplete = fs.existsSync(updateMarkerPath(journal, 'backup-complete'));
+  if (done || rolled || !backupComplete) {
+    try { fs.unlinkSync(journal); } catch (e) { }
+    clearUpdateMarkers(journal);
+    pruneBackups(backupRoot, 2);
+    return { found: true, recovered: false, state: done ? 'done' : (rolled ? 'rolled-back' : 'incomplete-backup'), backup };
+  }
+  if (!backup || !installDir || !fs.existsSync(backup) || !fs.existsSync(installDir)) {
+    return { found: true, error: '更新备份或安装目录缺失，无法自动恢复', journal, backup, installDir };
+  }
+  const stamp = new Date().toISOString().replace(/[-:T\.Z]/g, '').slice(0, 14);
+  const bat = path.join(os.tmpdir(), 'gb-recover-' + stamp + '-' + process.pid + '.bat');
+  const log = path.join(os.tmpdir(), 'gb-update-recover.log');
+  const startLine = opts.noStart ? 'rem start disabled (test/quiet recovery)' : 'if defined APPEXE start "" "%APPEXE%"';
+  const lines = [
+    '@echo off',
+    'setlocal',
+    'set "DST=%~1"',
+    'set "BAK=%~2"',
+    'set "JOURNAL=%~3"',
+    'set "WAITPID=%~4"',
+    'set "ORIGEXE=%~5"',
+    'if defined WAITPID powershell -NoProfile -ExecutionPolicy Bypass -Command "$id=%WAITPID%; $sw=[System.Diagnostics.Stopwatch]::StartNew(); while($sw.ElapsedMilliseconds -lt 30000){ try{ $null=[System.Diagnostics.Process]::GetProcessById($id) } catch { break }; Start-Sleep -Milliseconds 250 }" >nul 2>&1',
+    'ping -n 2 127.0.0.1 >nul',
+    'robocopy "%BAK%" "%DST%" /MIR /R:8 /W:2 /NFL /NDL /NJH /NJS',
+    'if errorlevel 8 (',
+    '  echo [%date% %time%] startup recovery rollback FAILED > "' + log.replace(/"/g, '') + '"',
+    '  goto :cleanup',
+    ')',
+    'echo ok> "%JOURNAL%.rolled-back"',
+    'del /q "%JOURNAL%" 2>nul',
+    'set "APPEXE="',
+    'if defined ORIGEXE if exist "%DST%\\%ORIGEXE%" set "APPEXE=%DST%\\%ORIGEXE%"',
+    'for %%f in ("%DST%\\*.exe") do if not defined APPEXE set "APPEXE=%%~ff"',
+    startLine,
+    ':cleanup',
+    'del "%~f0"'
+  ];
+  fs.writeFileSync(bat, lines.join('\r\n') + '\r\n', 'latin1');
+  if (opts.dryRun) return { found: true, recovered: true, dryRun: true, journal, backup, bat };
+  const qArg = s => '"' + String(s == null ? '' : s).replace(/"/g, '') + '"';
+  const batArgs = [bat, installDir, backup, journal, opts.waitPid ? String(opts.waitPid) : '', opts.exeName ? path.basename(String(opts.exeName)) : ''];
   const cmdLine = '"' + batArgs.map(qArg).join(' ') + '"';
   const child = spawn('cmd.exe', ['/d', '/s', '/c', cmdLine], {
     detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true
   });
   child.unref();
-  return { bat, tmp, backup };
+  return { found: true, recovered: true, journal, backup, bat };
 }
 
 /* ---------- 发布端 ---------- */
@@ -633,6 +790,10 @@ function multipartFileStream(filePath, fieldName, fileName) {
 async function publishUpdate(cfg, opt, onLog) {
   const log = s => onLog && onLog(String(s).replace(/\s+$/, ''));
   let dir = opt.dir;
+  /* 跳过打包时直接复用现有 dist 目录，不能等打包分支再赋值，否则必报“找不到打包目录：undefined” */
+  if (opt.skipBuild && !dir) {
+    dir = path.join(path.dirname(opt.desktopDir), 'dist', opt.distName || '绿色建筑自评估报告-win32-x64');
+  }
   /* 打包前会把 package.json 的版本号改成本次发布版本；发布失败要还原，
      否则源码版本号被改成“发布失败的那个版本”，下次打包会带着错版本号出去。 */
   let pkgBackup = null;
@@ -809,8 +970,9 @@ function saveBundledSource(cfg) {
 }
 
 module.exports = {
-  DEFAULT_CFG, loadConfig, saveConfig, cmpVer, checkUpdate, downloadUpdate, applyUpdate, publishUpdate, zipDir, sha256File,
-  fetchTextWithTimeout, multipartFileStream, _pickAsset: pickAsset,
+  DEFAULT_CFG, loadConfig, saveConfig, cmpVer, checkUpdate, downloadUpdate, applyUpdate, recoverPendingUpdate, publishUpdate, zipDir, sha256File,
+  fetchTextWithTimeout, multipartFileStream, _pickAsset: pickAsset, _pickSidecar: pickSidecar,
   signUpdateMeta, verifyUpdateSignature, _signUpdateMeta: signUpdateMeta, _verifyUpdateSignature: verifyUpdateSignature,
-  _parseHttpUrl: parseHttpUrl
+  _parseHttpUrl: parseHttpUrl, _updateJournalPath: updateJournalPath, _updateMarkerPath: updateMarkerPath,
+  _MAX_TEXT_RESPONSE_BYTES: MAX_TEXT_RESPONSE_BYTES, _defaultSigningKeyPath: defaultSigningKeyPath
 };

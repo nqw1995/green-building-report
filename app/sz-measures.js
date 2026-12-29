@@ -121,13 +121,6 @@
   }
   function isNum(v) { return /^\s*-?\d+(\.\d+)?\s*$/.test(clean(v)); }
   function plain(v) { return clean(v).replace(/\s*[%％]\s*$/, ''); }
-  function joinVals(vals, sep) {
-    return vals.filter(function (x) { return clean(x) !== ''; }).map(clean).join(sep || '、');
-  }
-  function normSentence(out, c, bi, fallback) {
-    var labs = optLabels(c, bi, (c._st || {}));
-    return labs;
-  }
 
   var SPECS = {};
 
@@ -433,7 +426,6 @@
   };
   SPECS['5.2.10'] = function (c, st, ev, H) {
     var out = [];
-    var tables = (c.ev || []).filter(function (b) { return b.t === 'tb'; });
     (c.ev || []).forEach(function (b, bi) {
       if (b.t !== 'tb') return;
       addLines(out, tlines(c, st, bi, H));

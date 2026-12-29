@@ -1,6 +1,5 @@
 /* docx 引擎：在原模板 document.xml 中按「单元格/段落全局序号」写入内容，保留全部格式 */
 const fs = require('fs');
-const JSZip = require('./lib/jszip.min.js');
 const zipSafe = require('./zip-safe.js');
 
 const RE_TC = /<w:tc(?=[\s>])|<\/w:tc>/g;
@@ -195,6 +194,98 @@ function pprEnsureInPara(seg, frags) {
   return open + '<w:pPr>' + inner + '</w:pPr>' + (selfClose ? '</w:p>' : '') + seg.slice(pm[1].length);
 }
 
+/* OOXML CT_RPr 子元素顺序（ECMA-376）：把段落标记的格式并入占位 run 时要按顺序插，避免 Word 报文件损坏 */
+const RPR_ORDER = {
+  rStyle: 0, rFonts: 1, b: 2, bCs: 3, i: 4, iCs: 5, caps: 6, smallCaps: 7, strike: 8, dstrike: 9,
+  outline: 10, shadow: 11, emboss: 12, imprint: 13, noProof: 14, snapToGrid: 15, vanish: 16,
+  webHidden: 17, color: 18, spacing: 19, w: 20, kern: 21, position: 22, sz: 23, szCs: 24,
+  highlight: 25, u: 26, effect: 27, bdr: 28, shd: 29, fitText: 30, vertAlign: 31, rtl: 32,
+  cs: 33, em: 34, lang: 35, eastAsianLayout: 36, specVanish: 37, oMath: 38
+};
+function rprInsertInner(inner, frag) {
+  const tag = pprTagOf(frag);
+  const rank = tag && RPR_ORDER[tag] != null ? RPR_ORDER[tag] : 99;
+  const re = /<(\/?)(w:[A-Za-z0-9_]+)\b[^>]*?(\/?)>/g;
+  let depth = 0, insertAt = inner.length, m;
+  while ((m = re.exec(inner)) !== null) {
+    const closing = m[1] === '/', self = m[3] === '/';
+    if (!closing && depth === 0) {
+      const r = RPR_ORDER[m[2].slice(2)] != null ? RPR_ORDER[m[2].slice(2)] : 99;
+      if (r > rank) { insertAt = m.index; break; }
+    }
+    if (closing) depth = Math.max(0, depth - 1);
+    else if (!self) depth++;
+  }
+  return inner.slice(0, insertAt) + frag + inner.slice(insertAt);
+}
+function rprTopFrags(inner) {
+  const re = /<(\/?)(w:[A-Za-z0-9_]+)\b[^>]*?(\/?)>/g;
+  const out = [];
+  let depth = 0, start = -1, m;
+  while ((m = re.exec(inner)) !== null) {
+    const closing = m[1] === '/', self = m[3] === '/';
+    if (self) {
+      if (depth === 0) out.push(inner.slice(m.index, re.lastIndex));
+      continue;
+    }
+    if (!closing) {
+      if (depth === 0) start = m.index;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0) out.push(inner.slice(start, re.lastIndex));
+    }
+  }
+  return out;
+}
+function mergeRFontsFrags(runFrag, markFrag) {
+  const attrs = [];
+  const seen = Object.create(null);
+  const add = function (src, override) {
+    const re = /\b(w:[A-Za-z0-9]+)="([^"]*)"/g;
+    let m;
+    while ((m = re.exec(src || '')) !== null) {
+      if (override || !seen[m[1]]) {
+        if (!seen[m[1]]) attrs.push(m[1]);
+        seen[m[1]] = m[2];
+      }
+    }
+  };
+  add(markFrag, false);
+  add(runFrag, true);
+  return '<w:rFonts' + (attrs.length ? ' ' + attrs.map(function (k) { return k + '="' + seen[k] + '"'; }).join(' ') : '') + '/>';
+}
+/* 模板占位 run 的字符样式（如「Placeholder Text」afa / 37）只表示“这是占位字”，
+   写进真实内容后要去掉，否则 Word 仍按占位样式渲染成灰色；同时补上段落标记
+   rPr 里的字号/字体等直接格式（模板分数格的字号通常就写在段落标记上）。 */
+function normalizePlaceholderRun(run, placeholderIds, markRpr) {
+  const rm = run.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
+  if (!rm) return run;
+  let inner = rm[1];
+  const sm = /<w:rStyle\b[^>]*\bw:val="([^"]+)"[^>]*\/>/.exec(inner);
+  if (!sm) return run;
+  const ids = placeholderIds || new Set(['afa', '37']);
+  if (!ids.has(sm[1])) return run;
+  inner = inner.replace(/<w:rStyle\b[^>]*\/>/g, '');
+  if (markRpr) {
+    const mm = markRpr.match(/^<w:rPr>([\s\S]*?)<\/w:rPr>$/);
+    if (mm) {
+      rprTopFrags(mm[1]).forEach(function (frag) {
+        const tag = pprTagOf(frag);
+        if (!tag || tag === 'rStyle') return;
+        if (tag === 'rFonts') {
+          const rf = /<w:rFonts\b[^>]*\/>/.exec(inner);
+          if (rf) inner = inner.replace(rf[0], mergeRFontsFrags(rf[0], frag));
+          else inner = rprInsertInner(inner, frag);
+          return;
+        }
+        if (!new RegExp('<w:' + tag + '\\b').test(inner)) inner = rprInsertInner(inner, frag);
+      });
+    }
+  }
+  return run.replace(rm[0], '<w:rPr>' + inner + '</w:rPr>');
+}
+
 /* 替换单元格内匹配 ph 的第 k 个文本节点；无 ph 时替换第 0 个；无文本节点时插入 run */
 /* 单元格里第一个「加粗」run 的 rPr —— 用来给占位文字（小字样式）套上标签的格式。
    封面「建筑类型：____」这类格子：标签是加粗 14pt，占位文字用的是 rStyle 小字，
@@ -226,6 +317,21 @@ function applyHanging(seg, tw) {
   });
 }
 
+/* 给段落 <w:pPr> 注入标准 Word 首行缩进 2 字符（firstLineChars="200"）；
+   若该行本身已手敲空格/全角空格缩进或为空行，则不重复叠加缩进。 */
+function ensureFirstLinePPr(ppr, line) {
+  const s = String(line == null ? '' : line);
+  if (!s.trim() || /^[\s\u3000]/.test(s)) return ppr;
+  const indFrag = '<w:ind w:firstLineChars="200" w:firstLine="420"/>';
+  if (ppr && /<w:ind\b[^>]*\/>/.test(ppr)) {
+    return ppr.replace(/<w:ind\b([^>]*)\/>/, function (all, attrs) {
+      const a = attrs.replace(/\s*w:(?:firstLine|firstLineChars|hanging|hangingChars)="[^"]*"/g, '');
+      return '<w:ind' + a + ' w:firstLineChars="200" w:firstLine="420"/>';
+    });
+  }
+  return ppr ? pprAddElement(ppr, indFrag) : '<w:pPr>' + indFrag + '</w:pPr>';
+}
+
 function setCellText(seg, value, opt) {
   seg = stripCtlBox(seg);
   const raw = String(value == null ? '' : value);
@@ -234,6 +340,46 @@ function setCellText(seg, value, opt) {
   const v = escLinesXml(raw);
   const ph = opt && opt.ph;
   const k = (opt && opt.k) || 0;
+  const firstLine = !!(opt && opt.firstLine && !isCbx);
+  const splitLines = !!(opt && opt.splitLines && !isCbx);
+
+  /* 多行文本拆成多个独立 <w:p>：firstLine=首行缩进 2 字符（项目简要说明），
+     splitLines=仅拆段不缩进（评价要点）；同时保留单元格内其余提示段落不动。 */
+  if ((firstLine || splitLines) && ph) {
+    let seenP = 0, doneP = false;
+    const outP = seg.replace(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g, function (pSeg) {
+      if (doneP) return pSeg;
+      let hitHere = false;
+      pSeg.replace(RE_WT, function (all, open, inner) {
+        if (inner === ph) {
+          if (seenP === k) hitHere = true;
+          seenP++;
+        }
+        return all;
+      });
+      if (!hitHere) return pSeg;
+      /* 仅当该段落本身就是纯占位段（不含其他前缀标签文字）时按段拆写，避免误删同行前缀 */
+      const plain = (pSeg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
+        .map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('').trim();
+      if (plain !== ph) return pSeg;
+      doneP = true;
+      const pm2 = pSeg.match(/^<w:p(?:\s[^>]*)?>\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/);
+      const basePPr = pm2 ? pm2[1] : '<w:pPr><w:jc w:val="left"/></w:pPr>';
+      const rm2 = pSeg.match(/<w:r(?:\s[^>]*)?>\s*(<w:rPr>[\s\S]*?<\/w:rPr>)/);
+      let baseRPr = '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
+      if (rm2) {
+        let kept2 = rm2[1].replace(/<w:rStyle\b[^>]*?\/>/g, '');
+        if (!/<w:rFonts\b/.test(kept2)) kept2 = kept2.replace('<w:rPr>', '<w:rPr><w:rFonts w:hint="eastAsia"/>');
+        baseRPr = kept2;
+      }
+      const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+      return lines.map(function (line) {
+        const pprLine = firstLine ? ensureFirstLinePPr(basePPr, line) : basePPr;
+        return '<w:p>' + pprLine + '<w:r>' + baseRPr + '<w:t xml:space="preserve">' + escXml(line) + '</w:t></w:r></w:p>';
+      }).join('');
+    });
+    if (doneP) return applyHanging(outP, opt && opt.hanging);
+  }
 
   /* 替换模板里的默认文字（「单击或点击此处输入文字」「一星级」这类）时，
      统一套用同格内标签的加粗字号，避免封面值比标签小一号、还不变粗。
@@ -258,17 +404,34 @@ function setCellText(seg, value, opt) {
   }
 
   let cnt = 0, hit = false;
-  const out = seg.replace(RE_WT, function (all, open, inner, close) {
-    if (hit) return all;
-    if (ph) {
-      if (inner === ph) {
-        if (cnt === k) { hit = true; return open + v + close; }
-        cnt++;
+  function replaceRun(run, markRpr) {
+    if (hit) return run;
+    let changed = false;
+    const r2 = run.replace(RE_WT, function (all, open, inner, close) {
+      if (hit) return all;
+      if (ph) {
+        if (inner === ph) {
+          if (cnt === k) { hit = true; changed = true; return open + v + close; }
+          cnt++;
+        }
+        return all;
       }
-      return all;
+      hit = true;
+      changed = true;
+      return open + v + close;
+    });
+    if (!changed) return run;
+    return normalizePlaceholderRun(r2, opt && opt.placeholderIds, markRpr);
+  }
+  const out = seg.replace(/<w:p(?![^>]*\/>)[^>]*>[\s\S]*?<\/w:p>/g, function (pSeg) {
+    if (hit) return pSeg;
+    const pm0 = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(pSeg);
+    let markRpr = '';
+    if (pm0) {
+      const mm0 = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(pm0[0]);
+      if (mm0) markRpr = mm0[0];
     }
-    hit = true;
-    return open + v + close;
+    return pSeg.replace(RE_RUN, function (run) { return replaceRun(run, markRpr); });
   });
   if (hit) return applyHanging(out, opt && opt.hanging);
 
@@ -308,7 +471,7 @@ function fillParaFields(seg, vals) {
 /* 新增表格行：按行内顶层 <w:tc> 顺序逐格回填，避免纵向合并占位格 / hid 格 / 嵌套表格造成错位。
    vals[i] === null 表示跳过该格（如纵向合并占位格或 hid 格），若其为合并首行（restart）则转为续接格；
    alls[i] 为 true 时整格替换为文本，否则仅替换本单元格内的「点击填写」。 */
-function fillRowFields(seg, vals, alls, keepPPr) {
+function fillRowFields(seg, vals, alls, keepPPr, fallbackPPr) {
   const allTcs = scan(seg, new RegExp(RE_TC.source, 'g'));
   /* 仅保留顶层 <w:tc>（排除嵌套表格里的内层 <w:tc>），按文档顺序排列 */
   allTcs.sort(function (a, b) { return a[0] - b[0]; });
@@ -328,12 +491,12 @@ function fillRowFields(seg, vals, alls, keepPPr) {
       /* 克隆行里的纵向合并首行（restart）转为续接格并清空文字，避免拆断合并 */
       if (/<w:vMerge\s+w:val="restart"\s*\/>/.test(cell)) {
         const c2 = cell.replace(/<w:vMerge\s+w:val="restart"\s*\/>/, '<w:vMerge/>');
-        out.push(cellAllText(c2, '', keepPPr));
+        out.push(cellAllText(c2, '', keepPPr, false, false, fallbackPPr));
       } else {
         out.push(cell);
       }
     } else if (alls && alls[k]) {
-      out.push(cellAllText(cell, vals[k] == null ? '' : vals[k], keepPPr));
+      out.push(cellAllText(cell, vals[k] == null ? '' : vals[k], keepPPr, false, false, fallbackPPr));
     } else {
       out.push(fillParaFields(cell, [vals[k]]));
     }
@@ -357,7 +520,7 @@ function fillTableRows(tableXml, rows) {
     out.push(tableXml.slice(prev, r[0]));
     let seg = tableXml.slice(r[0], r[1]);
     const spec = rows[i];
-    if (spec) seg = fillRowFields(seg, spec.vals, spec.alls, true);
+    if (spec) seg = fillRowFields(seg, spec.vals, spec.alls, true, '<w:pPr><w:jc w:val="center"/></w:pPr>');
     out.push(seg);
     prev = r[1];
   });
@@ -376,18 +539,37 @@ function findTableRange(xml, pos) {
 }
 
 /* 单元格内容整体换成文本（用于含复选框/多段填空的单元格）
-   keepPPr=true 时保留原单元格第一段的段落格式（7.2.4 复制负荷表时保持居中） */
-function cellAllText(seg, value, keepPPr) {
+   keepPPr=true 时保留原单元格第一段的段落格式，并沿用第一段首个 run 的字号/字体等直接格式
+   （7.2.4 复制负荷表保持居中；50878 封面第 1/3/5 格保持 14 磅字号）。
+   模板首段没有 pPr 时默认左对齐；复制表格行需居中时由 fallbackPPr 显式传入。
+   模板占位 run 的 rStyle（如“Placeholder Text”afa）不带入导出文本，避免正文显示占位灰色。 */
+function cellAllText(seg, value, keepPPr, firstLine, splitLines, fallbackPPr) {
   const m = seg.match(/^<w:tc(?:\s[^>]*)?>\s*<w:tcPr>[\s\S]*?<\/w:tcPr>/);
   const head = m ? m[0] : (seg.match(/^<w:tc(?:\s[^>]*)?>/) || ['<w:tc>'])[0];
   let ppr = '<w:pPr><w:jc w:val="left"/></w:pPr>';
+  let rpr = '<w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr>';
   if (keepPPr) {
     const rest = seg.slice(head.length);
     const pm = rest.match(/^\s*<w:p(?:\s[^>]*)?>\s*(<w:pPr>[\s\S]*?<\/w:pPr>)/);
-    ppr = pm ? pm[1] : '<w:pPr><w:jc w:val="center"/></w:pPr>';
+    ppr = pm ? pm[1] : (fallbackPPr || '<w:pPr><w:jc w:val="left"/></w:pPr>');
+    const afterP = pm ? rest.slice(pm[0].length) : rest;
+    const rm = afterP.match(/<w:r(?:\s[^>]*)?>\s*(<w:rPr>[\s\S]*?<\/w:rPr>)/);
+    if (rm) {
+      let kept = rm[1].replace(/<w:rStyle\b[^>]*?\/>/g, '');
+      if (!/<w:rFonts\b/.test(kept)) kept = kept.replace('<w:rPr>', '<w:rPr><w:rFonts w:hint="eastAsia"/>');
+      rpr = kept;
+    }
+  }
+  if (firstLine || splitLines) {
+    const lines = String(value == null ? '' : value).replace(/\r\n?/g, '\n').split('\n');
+    const parasXml = lines.map(function (line) {
+      const pprLine = firstLine ? ensureFirstLinePPr(ppr, line) : ppr;
+      return '<w:p>' + pprLine + '<w:r>' + rpr + '<w:t xml:space="preserve">' + escXml(line) + '</w:t></w:r></w:p>';
+    }).join('');
+    return head + parasXml + '</w:tc>';
   }
   return head + '<w:p>' + ppr
-    + '<w:r><w:rPr><w:rFonts w:hint="eastAsia"/></w:rPr><w:t xml:space="preserve">'
+    + '<w:r>' + rpr + '<w:t xml:space="preserve">'
     + escLinesXml(value) + '</w:t></w:r></w:p></w:tc>';
 }
 
@@ -586,17 +768,20 @@ function buildParaCache(xml, paras) {
   return { text: text, norm: text.map(normPara) };
 }
 
-/* 条文段落范围：段落以「条文号开头」为界（取最后一次出现，避开目录页） */
+/* 条文段落范围：扫描模板全部条文号起始段建立自然边界（取最后一次出现以避开目录页），
+   再按 scopeIds 过滤输出，避免未填条文被跳过后搜索区间跨条文串位 */
 function buildScopeRanges(textArr, scopeIds) {
   const start = {};
   for (let i = 0; i < textArr.length; i++) {
     const m = /^(\d+\.\d+(?:\.\d+)?)(?![\d.])/.exec(textArr[i]);
-    if (m && scopeIds.has(m[1])) start[m[1]] = i;
+    if (m) start[m[1]] = i;
   }
-  const ids = Object.keys(start).sort(function (a, b) { return start[a] - start[b]; });
+  const allIds = Object.keys(start).sort(function (a, b) { return start[a] - start[b]; });
   const range = {};
-  ids.forEach(function (id, k) {
-    range[id] = [start[id], k + 1 < ids.length ? start[ids[k + 1]] : textArr.length];
+  allIds.forEach(function (id, k) {
+    if (!scopeIds || scopeIds.has(id)) {
+      range[id] = [start[id], k + 1 < allIds.length ? start[allIds[k + 1]] : textArr.length];
+    }
   });
   return range;
 }
@@ -662,7 +847,6 @@ function unwrapSdt(xml) {
    做法：协会行改成「页面级固定框架段落」（framePr vAnchor=page），钉在距页顶 712.5pt 处
    （与模板实测文字顶 716.5pt 一致）；表格后的 4 段空行压到最小，避免把分页符顶到下一页。 */
 const EMU_CM = 360000;
-const TW_PER_CM = 567;
 const COVER_ROWS = 3;        /* 封面里会被单位名称撑高的行：项目名称 / 建设单位 / 参与单位 */
 
 function cellPlain(seg) {
@@ -941,7 +1125,7 @@ function renderTableDup(op) {
 }
 
 /* 把内层操作应用到外层片段里（坐标按外层片段起点折算）；嵌套操作不再被当重叠丢弃 */
-function applyNestedOps(xml, base, innerOps, fullXml) {
+function applyNestedOps(xml, base, innerOps, fullXml, placeholderIds) {
   if (!innerOps || !innerOps.length) return xml;
   innerOps.sort(function (a, b) { return (a.s - b.s) || (a.e - b.e); });
   let out = '', prev = 0;
@@ -949,6 +1133,7 @@ function applyNestedOps(xml, base, innerOps, fullXml) {
     const ls = o.s - base, le = o.e - base;
     if (ls < prev || le > xml.length) return;
     out += xml.slice(prev, ls);
+    if (placeholderIds && !o.placeholderIds) o.placeholderIds = placeholderIds;
     out += applyOpSegment(xml.slice(ls, le), o, fullXml);
     prev = le;
   });
@@ -960,10 +1145,10 @@ function applyNestedOps(xml, base, innerOps, fullXml) {
 function applyOpSegment(seg, op, fullXml) {
   let out = seg;
   if (op.kind === 'text') {
-    if (op.innerOps && op.innerOps.length) out = applyNestedOps(out, op.s, op.innerOps, fullXml);
+    if (op.innerOps && op.innerOps.length) out = applyNestedOps(out, op.s, op.innerOps, fullXml, op.placeholderIds);
     op.fs.forEach(function (f) {
       if ((f.v == null || f.v === '') && !hasRealText(out)) return;
-      out = setCellText(out, f.v, { ph: f.ph, k: f.k, hanging: f.hanging });
+      out = setCellText(out, f.v, { ph: f.ph, k: f.k, hanging: f.hanging, firstLine: !!f.firstLine, splitLines: !!f.splitLines, placeholderIds: op.placeholderIds });
     });
     return out;
   }
@@ -983,7 +1168,7 @@ function applyOpSegment(seg, op, fullXml) {
     return op.breakBefore ? addPageBreakBefore(out) : out;
   }
   if (op.kind === 'cellAll') {
-    out = cellAllText(out, op.v || '');
+    out = cellAllText(out, op.v || '', op.keepPPr, op.firstLine, op.splitLines);
     return op.breakBefore ? addPageBreakBefore(out) : out;
   }
   if (op.kind === 'img') {
@@ -1085,11 +1270,13 @@ async function verifyDocx(buf, opts) {
 }
 
 /* 从导出的自评估报告 .docx 中取回封面后的两张效果图（img1 第 80 格 / img2 第 81 格）。
-   模板对应格子里原本嵌着占位图 media/image6.png，没上传效果图时它还在；只有换成
-   其他图片（导出写入的 image_gb_*）才算用户的效果图，占位图一律跳过。 */
+   50378 模板对应格子里原本嵌着占位图 media/image6.png，没上传效果图时它还在；只有换成
+   其他图片（导出写入的 image_gb_*）才算用户的效果图，占位图默认跳过。
+   其他规范（如 50878）模板占位图不是该文件时传 skipPlaceholder:false，避免误跳过用户同名图片。 */
 async function extractReportImages(xml, zip, opts) {
   opts = opts || {};
   const locs = opts.locs || { img1: 80, img2: 81 };
+  const skipPlaceholderRe = opts.skipPlaceholder === false ? null : /(^|\/)image6\.(png|jpe?g)$/i;
   const out = {};
   const relFile = zip.file('word/_rels/document.xml.rels');
   if (!relFile) return out;
@@ -1127,8 +1314,8 @@ async function extractReportImages(xml, zip, opts) {
       const target = relMap[rid];
       if (!target) continue;
       const cleanTarget = target.replace(/&amp;/g, '&');
-      /* 跳过模板自带的占位效果图（默认效果图格里的 image6.png） */
-      if (/(^|\/)image6\.(png|jpe?g)$/i.test(cleanTarget)) continue;
+      /* 跳过 50378 模板自带的占位效果图（默认效果图格里的 image6.png）；50878 显式关闭该跳过规则 */
+      if (skipPlaceholderRe && skipPlaceholderRe.test(cleanTarget)) continue;
       const full = _resolveRelTarget('word/_rels/document.xml.rels', cleanTarget);
       const mf = full && zip.file(full);
       if (!mf) continue;
@@ -1157,6 +1344,22 @@ async function fillTemplate(templatePath, fills, outPath) {
   const xmlOrig = xml;
   let rels = await zip.file('word/_rels/document.xml.rels').async('string');
   let ct = await zip.file('[Content_Types].xml').async('string');
+
+  /* 识别模板里的「Placeholder Text」字符样式（不同 Word 生成的 styleId 不一样：
+     50378 模板是 37、50878 模板是 afa）；写入真实内容时不能保留该灰字样式。 */
+  let placeholderIds = null;
+  try {
+    const stylesXml = await zip.file('word/styles.xml').async('string');
+    if (stylesXml) {
+      placeholderIds = new Set();
+      const sre = /<w:style\b[^>]*\bw:styleId="([^"]+)"[^>]*>[\s\S]*?<\/w:style>/g;
+      let sm;
+      while ((sm = sre.exec(stylesXml)) !== null) {
+        if (/<w:name\b[^>]*\bw:val="Placeholder Text"/i.test(sm[0])) placeholderIds.add(sm[1]);
+      }
+    }
+  } catch (eSt) { }
+  if (!placeholderIds) placeholderIds = new Set(['afa', '37']);
 
   const cells = indexCells(xml);
   const paras = indexParas(xml);
@@ -1295,7 +1498,7 @@ async function fillTemplate(templatePath, fills, outPath) {
     }
     if (kind === 'cellAll') {
       if (f.l == null || !cells[f.l]) return;
-      ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellAll', v: f.v });
+      ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellAll', v: f.v, keepPPr: !!f.keepPPr, firstLine: !!f.firstLine, splitLines: !!f.splitLines });
     }
     if (kind === 'paraCtl') {
       /* 控制项「达标自评」：整段重写（会先清掉模板里的空复选框控件） */
@@ -1353,7 +1556,7 @@ async function fillTemplate(templatePath, fills, outPath) {
   textGroups.forEach(function (fs, loc) {
     // 从后往前替换：先处理 k 大的，避免前面的替换影响后面的序号
     fs.sort(function (a, b) { return (b.k || 0) - (a.k || 0); });
-    ops.push({ s: cells[loc][0], e: cells[loc][1], kind: 'text', fs: fs });
+    ops.push({ s: cells[loc][0], e: cells[loc][1], kind: 'text', fs: fs, placeholderIds: placeholderIds });
   });
 
   /* 每条条文强制从新页开始：模板里少数条文（如 4.1.5）前后都没有分页符，
@@ -1448,11 +1651,11 @@ async function fillTemplate(templatePath, fills, outPath) {
     if (op.kind === 'text') {
       const origSeg = xml.slice(op.s, op.e);
       let seg = origSeg;
-      if (op.innerOps && op.innerOps.length) seg = applyNestedOps(seg, op.s, op.innerOps, xml);
+      if (op.innerOps && op.innerOps.length) seg = applyNestedOps(seg, op.s, op.innerOps, xml, op.placeholderIds);
       let any = seg !== origSeg;
       op.fs.forEach(function (f) {
         if ((f.v == null || f.v === '') && !hasRealText(seg)) return;
-        seg = setCellText(seg, f.v, { ph: f.ph, k: f.k, hanging: f.hanging });
+        seg = setCellText(seg, f.v, { ph: f.ph, k: f.k, hanging: f.hanging, firstLine: !!f.firstLine, splitLines: !!f.splitLines, placeholderIds: op.placeholderIds });
         any = true;
       });
       if (!any) { skipped++; return; }
@@ -1513,7 +1716,8 @@ async function fillTemplate(templatePath, fills, outPath) {
     const stFile = zip.file('word/settings.xml');
     if (stFile) {
       const sx = await stFile.async('string');
-      const nx = sx.replace(/<w:documentProtection[^>]*\/?>/g, '').replace(/<\/w:documentProtection>/g, '');
+      const nx = sx.replace(/<w:documentProtection[^>]*\/?>/g, '').replace(/<\/w:documentProtection>/g, '')
+        .replace(/<w:trackRevisions\b[^>]*\/>/gi, '').replace(/<w:trackRevisions\b[^>]*>[\s\S]*?<\/w:trackRevisions>/gi, '');
       if (nx !== sx) zip.file('word/settings.xml', nx);
     }
   } catch (e2) { }

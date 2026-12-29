@@ -16,14 +16,23 @@
         <div class="logo">绿</div>
         <div class="brand-txt">
           <h1>绿色建筑自评估报告</h1>
-          <p id="stdName">GB/T 50378-2019（2024年版）· 预评价 <span class="ver-badge" id="verBadge" hidden></span></p>
+          <button type="button" id="stdName" class="std-name-pick" title="切换规范：在当前窗口直接切换" aria-haspopup="menu" aria-expanded="false">
+            <span id="stdNameText">GB/T 50378-2019（2024年版）· 预评价</span>
+            <span class="ver-badge" id="verBadge" hidden></span>
+            <span class="std-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="std-menu" id="stdMenu" role="menu" hidden></div>
         </div>
       </div>
       <div class="topbar-actions">
         <span class="save-tag" id="saveTag">已保存</span>
         <button class="btn ghost" id="btnSearch" title="搜索全部规范条文（Ctrl+F）">🔍 搜索</button>
         <span class="tb-sep"></span>
-        <button class="btn ghost" id="btnNew" title="新建空白报告">新建</button>
+        <div class="new-wrap">
+          <button class="btn ghost" id="btnNew" title="新建空白报告">新建</button>
+          <button class="btn ghost new-pick" id="btnNewPick" type="button" title="新建报告：同规范新建标签，其他规范新开窗口" aria-haspopup="menu" aria-expanded="false"><span class="new-caret" aria-hidden="true">▾</span></button>
+          <div class="new-menu" id="newMenu" role="menu" hidden></div>
+        </div>
         <button class="btn ghost" id="btnOpen" title="打开 .gbr 项目文件（Ctrl+O）">打开</button>
         <button class="btn ghost" id="btnSave" title="保存到当前文件（Ctrl+S）">保存</button>
         <span class="tb-sep"></span>
@@ -41,7 +50,7 @@
           </div>
         </div>
         <button class="btn ghost" id="btnHelp" title="使用说明、免责声明与自动备份恢复">说明</button>
-        <button class="btn ghost" id="btnTheme" type="button" title="切换到夜间模式" aria-pressed="false">🌙 夜间</button>
+        <button class="btn ghost" id="btnTheme" type="button" title="切换到夜间模式" aria-label="切换到夜间模式" aria-pressed="false">🌙</button>
         <button class="btn ghost" id="btnUpdate" title="联网检查更新（Ctrl+U）">⟳ 更新</button>
         <input type="file" id="fileImport" accept=".gbr,.json" hidden>
       </div>
@@ -79,6 +88,7 @@
     </div>
     <div class="cls-btns">
       <button class="btn primary" id="clsSave">保存并退出</button>
+      <button class="btn ghost" id="clsNewWin" hidden>新开独立窗口</button>
       <button class="btn ghost" id="clsNo">不保存</button>
       <button class="btn ghost" id="clsCancel">取消</button>
     </div>
@@ -273,6 +283,7 @@
     <div class="pre-body exp-done-body" id="expDoneBody"></div>
     <div class="pre-ft">
       <span class="pre-tip" id="expDoneTip"></span>
+      <button class="btn ghost" id="expDoneCopy" type="button">复制导出路径</button>
       <button class="btn ghost" id="expDoneClose" type="button">关闭</button>
       <button class="btn primary" id="expDoneDir" type="button">打开文件夹</button>
     </div>
@@ -326,11 +337,11 @@
         </section>
         <section class="help-sec">
           <h4>④ 自动备份与恢复</h4>
-          <p>覆盖保存 <b>.gbr</b> 前会自动保留上一版（每个项目单独一个子文件夹，最多 3 份；内容未变不重复备份）。下方只列每个文件的最近一份，「打开文件夹」可查看该项目全部备份；「恢复为副本」会另存并在新标签打开，不覆盖原文件或当前报告。</p>
+          <p>覆盖保存 <b>.gbr</b> 前会自动保留上一版（每个项目单独一个子文件夹，最多 3 份；内容未变不重复备份）。下方只列每个文件的最近一份，「打开文件夹」可查看该项目全部备份；「恢复为副本」会另存并在新标签打开，不覆盖原文件或当前报告；打开当前报告对应的备份时可用「对比上一份」只读查看条文、得分、材料变化。</p>
         </section>
         <section class="help-sec">
           <h4>⑤ 出错时怎么排查</h4>
-          <p>程序内部错误写入用户数据目录的 <b>logs\main-error.log</b>（超过 2MB 轮转，保留最近 3 份）。反馈时请附日志和操作步骤；已保存的 .gbr 不会因程序崩溃丢失。</p>
+          <p>程序内部错误写入用户数据目录的 <b>logs\main-error.log</b>（超过 2MB 轮转，保留最近 3 份）；已保存的 .gbr 不会因程序崩溃丢失。</p>
         </section>
         <section class="help-sec">
           <h4>⑥ 版权与使用条款</h4>
@@ -353,9 +364,21 @@
   </div>
 </div>
 
-<script src="data.js"></script>
-<script src="rules.js"></script>
-<script src="report-io.js"></script>
-<script src="sz-measures.js"></script>
-<script src="app.js"></script>
+<!-- 当前报告 vs 上一份自动备份：只读对比 -->
+<div class="pre bak-diff" id="bakDiff" hidden>
+  <div class="pre-box bd-box">
+    <div class="pre-hd">
+      <b>与上一份自动备份对比</b>
+      <span class="pre-sum" id="bakDiffSum"></span>
+      <button class="btn sm ghost" id="bakDiffX" type="button">关闭</button>
+    </div>
+    <div class="pre-body bd-body" id="bakDiffBody"></div>
+    <div class="pre-ft">
+      <span class="pre-tip">只读对比，不修改当前报告或备份文件。</span>
+      <button class="btn primary" id="bakDiffOk" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script src="boot.js"></script>
 </body></html>

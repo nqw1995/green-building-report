@@ -8,7 +8,6 @@
    不生成、不改写模板里的固定文字、格式、封面图片和未识别的区域。 */
 
 const fs = require('fs');
-const JSZip = require('./lib/jszip.min.js');
 const zipSafe = require('./zip-safe.js');
 const { writeFileAtomicSync } = require('./atomic-write.js');
 
@@ -113,6 +112,81 @@ function textToT(text) {
 function makeRun(rPr, text) {
   return '<w:r>' + (rPr || '') + textToT(text) + '</w:r>';
 }
+/* 按 <w:t> 文本节点切分段落：替换文字时只改命中的文本节点，保留其余 run 格式、
+   书签、域、超链接、制表符和换行等结构，避免把整段重建成「一个段落 + 一个 run」。 */
+function textNodeRanges(pRaw) {
+  const nodes = [];
+  const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
+  let m, pos = 0;
+  while ((m = re.exec(pRaw))) {
+    const openEnd = m.index + m[0].indexOf('>') + 1;
+    const innerEnd = openEnd + m[1].length;
+    const text = decXml(m[1]);
+    nodes.push({
+      rawStart: openEnd, rawEnd: innerEnd,
+      text: text, newText: text,
+      start: pos, end: pos + text.length
+    });
+    pos += text.length;
+  }
+  return nodes;
+}
+function applySingleTextEdit(nodes, start, end, value) {
+  const v = String(value == null ? '' : value).replace(/\r\n?/g, '\n');
+  const total = nodes.length ? nodes[nodes.length - 1].end : 0;
+  start = Math.max(0, Math.min(total, start));
+  end = Math.max(start, Math.min(total, end));
+  let inserted = false;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const oStart = Math.max(start, n.start);
+    const oEnd = Math.min(end, n.end);
+    if (oStart < oEnd) {
+      const lo = oStart - n.start, hi = oEnd - n.start;
+      let ins = '';
+      if (!inserted && start >= n.start && start < n.end) { ins = v; inserted = true; }
+      n.newText = n.newText.slice(0, lo) + ins + n.newText.slice(hi);
+    }
+  }
+  if (!inserted && nodes.length) {
+    if (start === end) {
+      let placed = false;
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (start >= n.start && start <= n.end) {
+          const local = start - n.start;
+          n.newText = n.newText.slice(0, local) + v + n.newText.slice(local);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) nodes[nodes.length - 1].newText += v;
+    } else {
+      nodes[nodes.length - 1].newText += v;
+    }
+  }
+}
+function applyTextNodeEdits(pRaw, nodes) {
+  const changes = [];
+  nodes.forEach(function (n) {
+    if (n.newText === n.text) return;
+    const inner = String(n.newText).split('\n').map(escXml).join('</w:t><w:br/><w:t xml:space="preserve">');
+    changes.push({ start: n.rawStart, end: n.rawEnd, text: inner });
+  });
+  if (!changes.length) return pRaw;
+  changes.sort(function (a, b) { return b.start - a.start; });
+  let out = pRaw;
+  changes.forEach(function (c) {
+    out = out.slice(0, c.start) + c.text + out.slice(c.end);
+  });
+  return out;
+}
+function replaceTextRange(pRaw, start, end, value) {
+  const nodes = textNodeRanges(pRaw);
+  if (!nodes.length) return setParaText(pRaw, value);
+  applySingleTextEdit(nodes, start, end, value);
+  return applyTextNodeEdits(pRaw, nodes);
+}
 /* 含文本框 / 图形 / OLE 对象的段落或单元格不能按「只保留一个段落 + 一个 run」重建，
    否则会把图形、文本框和嵌套内容一起丢掉；命中也只能明确报错，不能静默改坏模板。 */
 function hasRichObject(raw) {
@@ -122,8 +196,17 @@ const MSG_RICH_PARA = '当前模板在文本框或图形内包含待填充内容
 const MSG_CELL_RICH = '当前模板的表格单元格含图形、文本框或嵌套表格，暂不能安全填充。请改为普通文字单元格后再导出。';
 function setParaText(pRaw, text) {
   if (hasRichObject(pRaw)) throw new Error(MSG_RICH_PARA);
-  const open = (/^<w:p\b[^>]*>/.exec(pRaw) || ['<w:p>'])[0];
-  return open + paraPPr(pRaw) + makeRun(paraFirstRPr(pRaw), text) + '</w:p>';
+  const nodes = textNodeRanges(pRaw);
+  if (nodes.length) {
+    const fullLen = nodes[nodes.length - 1].end;
+    applySingleTextEdit(nodes, 0, fullLen, text);
+    return applyTextNodeEdits(pRaw, nodes);
+  }
+  const run = makeRun(paraFirstRPr(pRaw), text);
+  if (/^<w:p\b[^>]*\/\s*>$/.test(pRaw)) return pRaw.replace(/\/\s*>$/, '>') + run + '</w:p>';
+  const idx = pRaw.lastIndexOf('</w:p>');
+  if (idx >= 0) return pRaw.slice(0, idx) + run + pRaw.slice(idx);
+  return pRaw + run;
 }
 function rowRanges(tblRaw) {
   const rows = [];
@@ -192,17 +275,22 @@ function applyTableEdits(tblRaw, edits) {
   return out;
 }
 function replaceTokensInPara(pRaw, values) {
-  const full = segText(pRaw);
+  const nodes = textNodeRanges(pRaw);
+  const full = nodes.map(function (n) { return n.text; }).join('');
   if (full.indexOf('{{') < 0) return { raw: pRaw, hits: 0 };
-  let hits = 0;
-  const nt = full.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, function (all, key) {
-    const v = resolveToken(key, values);
-    if (v == null) return all;
-    hits++;
-    return v;
-  });
-  if (!hits) return { raw: pRaw, hits: 0 };
-  return { raw: setParaText(pRaw, nt), hits: hits };
+  const hitsList = [];
+  const re = /\{\{\s*([^{}]+?)\s*\}\}/g;
+  let m;
+  while ((m = re.exec(full))) {
+    const v = resolveToken(m[1], values);
+    if (v == null) continue;
+    hitsList.push({ start: m.index, end: m.index + m[0].length, value: String(v) });
+  }
+  if (!hitsList.length) return { raw: pRaw, hits: 0 };
+  for (let i = hitsList.length - 1; i >= 0; i--) {
+    applySingleTextEdit(nodes, hitsList[i].start, hitsList[i].end, hitsList[i].value);
+  }
+  return { raw: applyTextNodeEdits(pRaw, nodes), hits: hitsList.length };
 }
 function replaceTokensInCell(tcRaw, values) {
   let hits = 0;
@@ -452,7 +540,14 @@ function makeValues(kind, semantic) {
   if (!starLabel && s.finalStar) starLabel = ['', '一星级', '二星级', '三星级'][+s.finalStar] || '';
   V['summary.star'] = starLabel;
   V.star = starLabel;
-  if (!V.level) V.level = starLabel;
+  /* 自定义模板里 level / star / project.level 是同义等级字段，统一成同一个最终值，
+     避免申报等级与核算等级在模板不同占位符上写出两个口径 */
+  if (starLabel) {
+    V.level = starLabel;
+    V['project.level'] = starLabel;
+  } else if (!V.level) {
+    V.level = starLabel;
+  }
   V.date = clean(s.date || s.dateLabel || '') || currentMonth();
   V['summary.date'] = V.date;
   V.stage = clean(s.stage || s.stageLabel || '') ||
@@ -470,9 +565,9 @@ function mappedValue(values, key) {
   return '';
 }
 function applyMappedPara(pRaw, val) {
-  const full = segText(pRaw);
+  const full = textNodeRanges(pRaw).map(function (n) { return n.text; }).join('');
   const idx = full.search(/[：:]/);
-  if (idx >= 2 && idx <= 30) return setParaText(pRaw, full.slice(0, idx + 1) + val);
+  if (idx >= 2 && idx <= 30) return replaceTextRange(pRaw, idx + 1, full.length, val);
   return setParaText(pRaw, val);
 }
 
@@ -523,6 +618,14 @@ function labelValue(values, key) {
 }
 
 /* ---------- 段落 / 表格字段自动识别 ---------- */
+/* 只有空白、下划线或明确占位提示才允许自动填写；已有真实短文本（例如模板里预填的
+   「住宅建筑」「张三」）属于模板固定内容，自动字段不能覆盖。 */
+function isFillPlaceholder(text) {
+  const t = clean(String(text == null ? '' : text));
+  if (!t) return true;
+  if (/^[_＿\s\-—－·.…]+$/.test(t)) return true;
+  return /^(?:点击填写|单击填写|单击|请填写|填写|输入|点击此处填写|单击此处填写|单击此处输入文字[。.]?|单击或点击此处输入文字[。.]?)$/.test(t);
+}
 function fillLabelPrefix(full) {
   if (!full || full.indexOf('{{') >= 0) return null;
   const idx = full.search(/[：:]/);
@@ -531,20 +634,19 @@ function fillLabelPrefix(full) {
   if (/[。；;]/.test(label)) return null;
   const key = fieldByLabel(label);
   if (!key) return null;
-  const tail = clean(full.slice(idx + 1));
-  if (tail) {
-    if (tail.length > 40 || tail.indexOf('：') >= 0 || tail.indexOf(':') >= 0) return null;
-    if (/[。；;]/.test(tail)) return null;
-  }
+  const tail = full.slice(idx + 1);
+  if (!isFillPlaceholder(tail)) return null;
   return { key: key, idx: idx };
 }
 function fillLabelPara(pRaw, values) {
-  const full = segText(pRaw);
+  const full = textNodeRanges(pRaw).map(function (n) { return n.text; }).join('');
   const hit = fillLabelPrefix(full);
   if (!hit) return null;
   const val = labelValue(values, hit.key);
   if (!val) return null;
-  return setParaText(pRaw, full.slice(0, hit.idx + 1) + val);
+  const tail = full.slice(hit.idx + 1);
+  if (!isFillPlaceholder(tail)) return null;
+  return replaceTextRange(pRaw, hit.idx + 1, full.length, val);
 }
 
 function fillInlineCellLabel(tcRaw, key, values) {
@@ -552,13 +654,13 @@ function fillInlineCellLabel(tcRaw, key, values) {
   if (!val) return null;
   const pMatch = /<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/.exec(tcRaw);
   if (!pMatch) return null;
-  const full = segText(pMatch[0]);
+  const full = textNodeRanges(pMatch[0]).map(function (n) { return n.text; }).join('');
   if (full.indexOf('{{') >= 0) return null;
   const idx = full.search(/[：:]/);
-  if (idx < 2) return null;
-  const tail = clean(full.slice(idx + 1));
-  if (tail && (tail.length > 30 || /[。；;]/.test(tail))) return null;
-  const np = setParaText(pMatch[0], full.slice(0, idx + 1) + val);
+  if (idx < 1) return null;
+  const tail = full.slice(idx + 1);
+  if (!isFillPlaceholder(tail)) return null;
+  const np = replaceTextRange(pMatch[0], idx + 1, full.length, val);
   return tcRaw.slice(0, pMatch.index) + np + tcRaw.slice(pMatch.index + pMatch[0].length);
 }
 
@@ -601,26 +703,18 @@ function editLabelTable(tblRaw, values, stats) {
       if (!key) continue;
       const val = labelValue(values, key);
       if (!val) continue;
-      const tail = hasColon ? clean(txt.slice(txt.search(/[：:]/) + 1)) : '';
+      const tail = hasColon ? txt.slice(txt.search(/[：:]/) + 1) : '';
+      /* 标签后面已经有真实短文本：属于模板固定内容，不能当空字段覆盖，也不再往右侧格子重复填 */
+      if (hasColon && !isFillPlaceholder(tail)) continue;
       const nextTxt = ci + 1 < cells.length ? clean(segText(cells[ci + 1].raw)) : '';
-      const nextFillable = ci + 1 < cells.length && (function () {
-        if (!nextTxt) return true;
-        if (/[：:]/.test(nextTxt) || fieldByLabel(nextTxt)) return false;
-        if (/^[_＿\s\-—－]+$/.test(nextTxt)) return true;
-        if (/^(点击填写|单击|请填写|填写|输入|选择一项[。.]?)$/.test(nextTxt)) return true;
-        return nextTxt.length <= 24 && !/[。；;]/.test(nextTxt);
-      })();
-      /* 标签格本身带冒号：后面已有实际值/下划线则填在本格；若本格是空标签，优先填右侧值格 */
-      if (hasColon && tail && !/^[_＿\s\-—－]+$/.test(tail) && tail.length <= 30 && !/[。；;]/.test(tail)) {
+      const nextFillable = ci + 1 < cells.length && isFillPlaceholder(nextTxt);
+      /* 标签格本身带冒号且右侧没有可填位置：填在本格冒号后，保留下划线所在 run 的格式 */
+      if (hasColon && !nextFillable) {
         const same = fillInlineCellLabel(cells[ci].raw, key, values);
         if (same) { edits.push({ ci: ci, raw: same }); stats.fields++; }
         continue;
       }
-      if (hasColon && /^[_＿\s\-—－]+$/.test(tail) && !nextFillable) {
-        const same = fillInlineCellLabel(cells[ci].raw, key, values);
-        if (same) { edits.push({ ci: ci, raw: same }); stats.fields++; }
-        continue;
-      }
+      /* 右侧格为空、下划线或占位提示时才填；已有真实文本不覆盖 */
       if (!nextFillable) continue;
       edits.push({ ci: ci + 1, raw: setCellText(cells[ci + 1].raw, val) });
       stats.fields++;
@@ -808,14 +902,15 @@ function applyAiCellFields(tblRaw, list, values, stats, localGrid) {
     /* 本地规则已经写过的单元格，不让模型覆盖（比较本地处理前的原始单元格） */
     if (localGrid && localGrid[f.row] && localGrid[f.row][f.col] != null &&
       clean(localGrid[f.row][f.col]) !== cur) return;
-    /* 单元格自身写成「本工程名称：____」时保留冒号前的标签文字 */
+    /* 单元格自身写成「本工程名称：____」时保留冒号前的标签文字；已有真实短文本不覆盖 */
     let text = v;
     const ci = cur.search(/[：:]/);
     if (ci >= 1 && ci <= 30) {
-      const tail = clean(cur.slice(ci + 1));
-      if (!tail || /^[_＿\s\-—－]+$/.test(tail) || (tail.length <= 30 && !/[。；;]/.test(tail))) {
-        text = cur.slice(0, ci + 1) + v;
-      }
+      const tail = cur.slice(ci + 1);
+      if (!isFillPlaceholder(tail)) return;
+      text = cur.slice(0, ci + 1) + v;
+    } else if (!isFillPlaceholder(cur)) {
+      return;
     }
     edits.push({ r: f.row, c: f.col, text: text });
   });
@@ -1027,7 +1122,8 @@ async function fillBuffer(templateBuf, kind, semantic, extras) {
     const stFile = zip.file('word/settings.xml');
     if (stFile) {
       const sx = await stFile.async('string');
-      const nx = sx.replace(/<w:documentProtection[^>]*\/?>/g, '').replace(/<\/w:documentProtection>/g, '');
+      const nx = sx.replace(/<w:documentProtection[^>]*\/?>/g, '').replace(/<\/w:documentProtection>/g, '')
+        .replace(/<w:trackRevisions\b[^>]*\/>/gi, '').replace(/<w:trackRevisions\b[^>]*>[\s\S]*?<\/w:trackRevisions>/gi, '');
       if (nx !== sx) zip.file('word/settings.xml', nx);
     }
   } catch (e) { }
@@ -1078,7 +1174,6 @@ async function analyzeBuffer(buf) {
     let m;
     while ((m = re.exec(text))) addPh(m[1]);
   }
-  const clauseRe = /\b([4-9]\.\d\.\d+)\b/g;
   blocks.forEach(function (b) {
     if (b.type === 'p') {
       out.paragraphs++;

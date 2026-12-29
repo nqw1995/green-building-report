@@ -13,6 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const TEXT_ENCODING = require('./text-encoding.js');
 
 const ROOT = __dirname;
 const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -68,64 +69,17 @@ function runPs(args, opts, cancelCheck) {
   });
 }
 
-/* 中文 txt/csv 很多是 GBK/GB18030；先按 BOM/UTF-8 严格解码，失败再退 GB18030。
-   直接 readFileSync('utf8') 会把“绿色建筑”读成乱码，模型也跟着学错。 */
+/* 中文 txt/csv 很多是 GBK/GB18030，Big5 也可能出现；统一交给共享识别器做多候选评分，
+   避免短 GBK 恰好是合法 UTF-8 时被直接当成 UTF-8 解成乱码。 */
 function decodeTextBuffer(buf) {
-  if (!buf || !buf.length) return '';
-  if (buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) return buf.slice(3).toString('utf8');
-  if (buf[0] === 0xFF && buf[1] === 0xFE) return buf.slice(2).toString('utf16le');
-  if (buf[0] === 0xFE && buf[1] === 0xFF) {
-    var be = Buffer.from(buf.slice(2));
-    for (var i = 0; i + 1 < be.length; i += 2) { var t = be[i]; be[i] = be[i + 1]; be[i + 1] = t; }
-    return be.toString('utf16le');
-  }
-  var TD = require('util').TextDecoder;
-  try { return new TD('utf-8', { fatal: true }).decode(buf); }
-  catch (e) {
-    var gbText = '';
-    try { gbText = new TD('gb18030').decode(buf); }
-    catch (e2) { return buf.toString('utf8'); }
-    /* GB18030 能把任意字节解成汉字，Big5 文件会被解成一片生僻字。
-       用常用字命中率做一个保守判断：只有 Big5 明显更像正常中文时才换。 */
-    try {
-      var big5Text = new TD('big5', { fatal: true }).decode(buf);
-      var cjkB = (big5Text.match(/[\u4e00-\u9fff]/g) || []).length;
-      if (cjkB >= 2) {
-        var common = '的一是在不了有和人這中大為上個國我以要他時來用們生到作地於出就分對成會可主發年動同工也能下過子說產種面而方後多定行學法所民得經十三之進著等部度家電力裡如水化高自二理起小物現實加量都兩體制機當使點從業本去把性好應開它合還因由其些然前外天政四日那社義事平形相全表間樣與關各重新線內數正心反你明看原又麼利比或但質氣第向道命此變條只沒結解問意建月公無系軍很情者最立代想已通並提直題黨程展五果料象員革位入常文總次品式活設及管特件長求老頭基資邊流路級少圖山統接知較將組見計別她手角期根論運農指幾九區強放決西被做必戰先回則任取據處隊南給色光門即保治北造百規熱領七海口東導器壓志世金增爭濟階油思術極交受聯什認六共權收證改清己美再採轉更單風切打白教速花帶安場身車例真務具萬每目至達走積示議聲報完類八離華名確才科張信馬節話米整空元況今集溫傳土許步群廣石記需段研界拉林律叫且究觀越織裝影算低持音眾書布復容兒須際商非驗連斷深難近礦千周委素技備半辦青省列習響約支般史感勞便團往酸歷市克何除消構府稱太準精值號率族維劃選標寫存候毛親快效斯院查江型眼王按格養易置派層片始卻專狀育廠京識適屬圓包火住調滿縣局照參紅細引聽該鐵價嚴龍飛';
-        var set = {}; for (var ci = 0; ci < common.length; ci++) set[common[ci]] = 1;
-        var scoreB = 0, scoreG = 0;
-        for (var bi = 0; bi < big5Text.length; bi++) if (set[big5Text[bi]]) scoreB++;
-        for (var gi = 0; gi < gbText.length; gi++) if (set[gbText[gi]]) scoreG++;
-        if (scoreB >= 6 && scoreB > scoreG * 2) return big5Text;
-      }
-    } catch (e3) { }
-    return gbText;
-  }
+  return TEXT_ENCODING.decodeBuffer(buf);
 }
 
-/* CSV：按引号规则解析，统一转成制表符分隔，避免“含逗号的单元格”把列冲散 */
-function csvToTsv(text) {
-  var s = String(text || '').replace(/\r\n?/g, '\n');
-  var first = s.split('\n').slice(0, 5).join('\n');
-  var counts = { ',': 0, '\t': 0, ';': 0 };
-  var q = false;
-  for (var i = 0; i < first.length; i++) {
-    var ch = first[i];
-    /* 字段中间的引号（如 4"管、DN20"）是普通字符，不是引号字段的起点 */
-    if (ch === '"') {
-      if (q) {
-        if (first[i + 1] === '"') { i++; continue; }
-        q = false;
-      } else if (i === 0 || /[\n,;\t]/.test(first[i - 1])) {
-        q = true;
-      }
-      continue;
-    }
-    if (!q && counts[ch] != null) counts[ch]++;
-  }
-  var d = '\t';
-  if (counts[','] >= counts['\t'] && counts[','] >= counts[';']) d = ',';
-  else if (counts[';'] > counts['\t']) d = ';';
+/* CSV：按引号规则解析，统一转成制表符分隔，避免“含逗号的单元格”把列冲散。
+   分隔符不再按前 5 行字符数投票（分号 CSV 里小数逗号会让逗号平票/反超），
+   而是分别按候选分隔符解析记录，比较列数一致性与多列覆盖率；
+   引号内换行/制表符在输出时压成空格，避免一条记录变成物理多行或冲散列。 */
+function parseCsvRows(s, delim) {
   var rows = [], row = [], cell = '', inQ = false;
   for (var j = 0; j < s.length; j++) {
     var c = s[j];
@@ -135,14 +89,47 @@ function csvToTsv(text) {
         else inQ = false;
       } else cell += c;
     } else if (c === '"' && cell === '') inQ = true;
-    else if (c === d) { row.push(cell); cell = ''; }
+    else if (c === delim) { row.push(cell); cell = ''; }
     else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
     else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+function detectCsvDelimiter(s) {
+  var sample = s.length > 65536 ? s.slice(0, 65536) : s;
+  var cands = ['\t', ';', ','];
+  var best = { d: '\t', score: -Infinity };
+  for (var k = 0; k < cands.length; k++) {
+    var d = cands[k];
+    var rows = parseCsvRows(sample, d).map(function (r) {
+      while (r.length && r[r.length - 1] === '') r.pop();
+      return r.length;
+    }).filter(function (n) { return n > 0; });
+    if (!rows.length) continue;
+    var freq = {}, modal = 1, modalCount = 0;
+    rows.forEach(function (n) {
+      freq[n] = (freq[n] || 0) + 1;
+      if (freq[n] > modalCount || (freq[n] === modalCount && n > modal)) { modal = n; modalCount = freq[n]; }
+    });
+    var consistent = modalCount / rows.length;
+    var multiRatio = rows.filter(function (n) { return n >= 2; }).length / rows.length;
+    /* 列数一致最重要；真正拆出多列其次；同列数时分隔符多的列优先（最多加到 20） */
+    var score = consistent * 40 + multiRatio * 50 + (modal > 1 ? 10 + Math.min(modal, 20) : 0);
+    if (score > best.score) best = { d: d, score: score };
+  }
+  return best.d;
+}
+function csvToTsv(text) {
+  var s = String(text || '').replace(/\r\n?/g, '\n');
+  var d = detectCsvDelimiter(s);
+  var rows = parseCsvRows(s, d);
   return rows.map(function (r) {
     while (r.length && r[r.length - 1] === '') r.pop();
-    return r.join('\t');
+    return r.map(function (cell) {
+      /* 引号内的换行/制表符不能让 TSV 一行变多行或多列 */
+      return String(cell == null ? '' : cell).replace(/[\r\n\t]+/g, ' ');
+    }).join('\t');
   }).filter(function (l) { return l.trim(); }).join('\n');
 }
 
@@ -178,7 +165,8 @@ function naturalPathSort(a, b) {
 async function loadZipFile(file, preZip) {
   if (preZip) return preZip;
   const zipSafe = require(path.join(__dirname, 'zip-safe.js'));
-  return zipSafe.loadZipSafe(fs.readFileSync(file), zipSafe.LIMITS.EXTRACT);
+  const buf = await fs.promises.readFile(file);
+  return zipSafe.loadZipSafe(buf, zipSafe.LIMITS.EXTRACT);
 }
 /* 大文件阈值：200MB 硬上限；PDF/Office/zip 类超过 80MB 给出明确提示，便于用户决定是否拆分 */
 const EXTRACT_MAX_BYTES = 200 * 1024 * 1024;
@@ -256,9 +244,23 @@ function wordExtractorLib() {
 async function readDocNative(file) {
   const WordExtractor = wordExtractorLib();
   const doc = await new WordExtractor().extract(file);
-  const body = doc.getBody();
-  if (!String(body || '').trim()) throw new Error('这个 .doc 里没读到正文（可能是加密文档或只有图片）');
-  return String(body);
+  const parts = [];
+  const add = function (label, val) {
+    const t = String(val || '').trim();
+    if (t) parts.push(label ? label + t : t);
+  };
+  /* 与 .docx 保持一致：正文之外，页眉、页脚、脚注、尾注、批注、文本框里的
+     项目名/说明/补充信息也要保留；getTextboxes() 同时覆盖正文与页眉页脚文本框，
+     这些区域在 OLE 文本流中彼此独立，不会和 getBody/getHeaders 重复。 */
+  add('', doc.getBody());
+  add('【文本框】', typeof doc.getTextboxes === 'function' ? doc.getTextboxes() : '');
+  add('【页眉】', typeof doc.getHeaders === 'function' ? doc.getHeaders({ includeFooters: false }) : '');
+  add('【页脚】', typeof doc.getFooters === 'function' ? doc.getFooters() : '');
+  add('【脚注】', typeof doc.getFootnotes === 'function' ? doc.getFootnotes() : '');
+  add('【尾注】', typeof doc.getEndnotes === 'function' ? doc.getEndnotes() : '');
+  add('【批注】', typeof doc.getAnnotations === 'function' ? doc.getAnnotations() : '');
+  if (!parts.length) throw new Error('这个 .doc 里没读到正文（可能是加密文档或只有图片）');
+  return parts.join('\n\n');
 }
 
 /* 加密的 Office 文档是 OLE 容器，目录里会有 EncryptionInfo / EncryptedPackage；
@@ -687,288 +689,78 @@ async function readRtfText(file, cancelCheck) {
   finally { dropTmpFile(tmp); }
 }
 
-/* ---- PDF 文字层（pdfjs 内置在 lib/pdfjs，打包时随程序走，不联网） ---- */
-let _pdf = null;
-function pdfLib() {
-  if (_pdf) return _pdf;
-  const src = path.join(ROOT, 'lib', 'pdfjs', 'pdf.min.js');
-  const _log = console.log, _warn = console.warn;
-  console.log = function () { }; console.warn = function () { };   /* 屏蔽 canvas 缺失的无害告警 */
-  try { _pdf = require(src); }
-  finally { console.log = _log; console.warn = _warn; }
-  _pdf.GlobalWorkerOptions.workerSrc = path.join(ROOT, 'lib', 'pdfjs', 'pdf.worker.min.js');
-  return _pdf;
-}
+/* ---- PDF 文字层（pdfjs 内置在 lib/pdfjs，打包时随程序走，不联网） ----
+   解析放在独立 worker_threads 工作线程里，主进程只按页接收结果、检查取消和回报进度；
+   同时对单次识别的页数和文字量设上限，避免几百页/超大 PDF 长时间占住主进程或把内存撑爆。 */
+const { Worker } = require('worker_threads');
+const PDF_TEXT_MAX_PAGES = 600;
+const PDF_TEXT_MAX_CHARS = 12 * 1024 * 1024;
+const PDF_TEXT_PAGE_TIMEOUT_MS = 60000;
 
-async function readPdfText(file, maxPages, cancelCheck, onPage) {
-  const lib = pdfLib();
-  /* 直接复用 readFileSync 返回的 Buffer 底层内存，避免先复制出整份 Buffer 再复制成 Uint8Array 的双份峰值 */
-  const buf = fs.readFileSync(file);
-  const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  const doc = await lib.getDocument({
-    data: data, isEvalSupported: false, useSystemFonts: false, disableFontFace: true, verbosity: 0
-  }).promise;
-  const total = doc.numPages;
-  /* 以前默认只读前 200 页，234 页的自评估报告第 201 页以后整段丢失。
-     现在默认读全本；只有明确传 maxPages 时才截断（扫描 OCR 另有自己的上限）。 */
-  const cap = Math.min(total, Math.max(1, parseInt(maxPages, 10) || 1000));
-  const out = [];
-  function pdfLine(rItems) {
-    rItems.sort(function (a, b) { return a.x - b.x; });
-    let s = '';
-    for (let j = 0; j < rItems.length; j++) {
-      const cur = rItems[j];
-      if (j > 0) {
-        const prev = rItems[j - 1];
-        const fs = cur.fs || prev.fs || 10;
-        const estW = prev.w > 0 ? prev.w : (prev.s.length * fs * 0.55);
-        const gap = cur.x - (prev.x + estW);
-        const prevEndAscii = /[0-9A-Za-z.%％]$/.test(prev.s);
-        const curStartAscii = /^[0-9A-Za-z+\-≤≥<>]/.test(cur.s);
-        if (gap > fs * 1.8 && !/[\t]$/.test(s)) s += '\t';
-        else if ((gap > fs * 0.35 || (prevEndAscii && curStartAscii && gap > fs * 0.08)) && !/\s$/.test(s) && !/^\s/.test(cur.s)) s += ' ';
-      }
-      s += cur.s;
-    }
-    return s.replace(/\u00a0/g, ' ').replace(/ +/g, ' ').replace(/ *\t */g, '\t').trim();
-  }
-  /* 双栏 PDF：正文行会分别从左边距和右栏边距开始；表格行一般从左边开始、跨到右边。
-     只有右栏起始行够多、且没有大量跨中线的表格行时，才按左栏→右栏重排。 */
-  function pdfColumnSplit(rowObjs, pageW) {
-    if (rowObjs.length < 8 || !pageW) return 0;
-    const mid = pageW * 0.5;
-    const rightStarts = [], leftStarts = [];
-    let spanRows = 0;
-    rowObjs.forEach(function (o) {
-      if (o.x0 > pageW * 0.45 && o.x1 < pageW * 0.99) rightStarts.push(o.x0);
-      if (o.x0 < pageW * 0.25) leftStarts.push(o.x0);
-      const crossing = o.items.some(function (i) {
-        if (!String(i.s || '').trim()) return false;
-        const w = i.w > 0 ? i.w : i.s.length * (i.fs || 10) * 0.55;
-        return i.x < mid && i.x + w > mid + 4;
-      });
-      if (crossing) spanRows++;
-    });
-    const tooManySpans = spanRows > Math.max(3, rowObjs.length * 0.35);
-    if (!tooManySpans && rightStarts.length >= 4 && leftStarts.length >= 4) {
-      rightStarts.sort(function (a, b) { return a - b; });
-      const split = rightStarts[Math.floor(rightStarts.length / 2)] - 8;
-      if (split >= pageW * 0.35 && split <= pageW * 0.65) return split;
-    }
-    /* 兜底：左右两栏每行都从固定 x 开始、y 完全对齐时，上面的“右栏起始行”会一个都数不到。
-       这里找“每行恰好两组、两组都够长、左右各在一侧”的页；单栏两列表格通常左短右短，不会命中。 */
-    const pairSplits = [];
-    let badPairs = 0;
-    rowObjs.forEach(function (o) {
-      const groups = [];
-      let cur = [];
-      let prevEnd = -1e9;
-      o.items.forEach(function (i) {
-        const w = i.w > 0 ? i.w : i.s.length * (i.fs || 10) * 0.55;
-        if (cur.length && i.x - prevEnd > 12) { groups.push(cur); cur = []; }
-        cur.push(i);
-        prevEnd = i.x + w;
-      });
-      if (cur.length) groups.push(cur);
-      if (groups.length !== 2) { if (groups.length > 2) badPairs++; return; }
-      const t1 = pdfLine(groups[0]), t2 = pdfLine(groups[1]);
-      const g1 = groups[0][0].x, g2 = groups[1][0].x;
-      if (t1.length >= 6 && t2.length >= 6 && g1 < pageW * 0.30 && g2 > pageW * 0.40 && g2 < pageW * 0.80) {
-        const e1 = groups[0][groups[0].length - 1];
-        const e1x = e1.x + (e1.w > 0 ? e1.w : e1.s.length * (e1.fs || 10) * 0.55);
-        pairSplits.push((e1x + g2) / 2);
-      } else badPairs++;
-    });
-    if (pairSplits.length >= 8 && badPairs <= Math.max(2, pairSplits.length * 0.25) && !tooManySpans) {
-      pairSplits.sort(function (a, b) { return a - b; });
-      const split = pairSplits[Math.floor(pairSplits.length / 2)];
-      if (split >= pageW * 0.35 && split <= pageW * 0.65) return split;
-    }
-    /* 再兜底：两栏正文每行左侧一段、右侧一段，但栏内因字距被拆成多个 item。
-       改用“左右半页”分列，要求左右文字都够长、起点稳定、至少 8 行；单栏两列表格的短值不会命中。 */
-    const sideRows = [];
-    let sideBad = 0;
-    rowObjs.forEach(function (o) {
-      const li = [], ri = [];
-      o.items.forEach(function (i) {
-        const w = i.w > 0 ? i.w : i.s.length * (i.fs || 10) * 0.55;
-        if (i.x + w <= mid + 4) li.push(i);
-        else if (i.x >= mid) ri.push(i);
-      });
-      if (!li.length || !ri.length) { sideBad++; return; }
-      const lt = pdfLine(li), rt = pdfLine(ri);
-      const lx = li[0].x, rx = ri[0].x;
-      if (lt.length >= 8 && rt.length >= 8 && lx < pageW * 0.32 && rx > pageW * 0.38 && rx < pageW * 0.82) {
-        let le = 0;
-        li.forEach(function (i) { const w = i.w > 0 ? i.w : i.s.length * (i.fs || 10) * 0.55; if (i.x + w > le) le = i.x + w; });
-        sideRows.push({ split: (le + rx) / 2, lx: lx, rx: rx });
-      } else sideBad++;
-    });
-    if (sideRows.length >= 8 && sideBad <= Math.max(2, sideRows.length * 0.25) && !tooManySpans) {
-      const sx = sideRows.map(function (r) { return r.split; }).sort(function (a, b) { return a - b; });
-      const lxs = sideRows.map(function (r) { return r.lx; }).sort(function (a, b) { return a - b; });
-      const rxs = sideRows.map(function (r) { return r.rx; }).sort(function (a, b) { return a - b; });
-      const split = sx[Math.floor(sx.length / 2)];
-      const lMed = lxs[Math.floor(lxs.length / 2)], rMed = rxs[Math.floor(rxs.length / 2)];
-      const stable = Math.abs(lMed - lxs[0]) < pageW * 0.08 && Math.abs(rMed - rxs[rxs.length - 1]) < pageW * 0.08;
-      if (stable && split >= pageW * 0.35 && split <= pageW * 0.65) return split;
-    }
-    return 0;
-  }
-  /* 单栏页的表格还原：按列起点聚类，至少 3 列、3 行、且数字列稳定时才输出。
-     只作为正文后面的【表格还原】补充，不替换正文，避免误判把普通段落拆坏。 */
-  function pdfTableText(rowObjs) {
-    if (!rowObjs || rowObjs.length < 4) return '';
-    var clusters = [];
-    rowObjs.forEach(function (o, ri) {
-      o.items.forEach(function (it) {
-        if (!/\S/.test(String(it.s || ''))) return;
-        var x = it.x;
-        var c = null;
-        for (var k = 0; k < clusters.length; k++) {
-          if (Math.abs(clusters[k].x - x) <= 6) { c = clusters[k]; break; }
+function readPdfText(file, maxPages, cancelCheck, onPage, opts) {
+  const oo = opts || {};
+  return new Promise(function (resolve, reject) {
+    let worker;
+    try {
+      worker = new Worker(path.join(ROOT, 'pdf-text-worker.js'), {
+        workerData: {
+          file: String(file || ''),
+          maxPages: maxPages == null ? 0 : maxPages,
+          maxChars: parseInt(oo.maxChars, 10) || 0
         }
-        if (!c) { c = { x: x, n: 0, rows: {} }; clusters.push(c); }
-        c.x = (c.x * c.n + x) / (c.n + 1);
-        c.n++;
-        c.rows[ri] = 1;
       });
-    });
-    var minRows = Math.max(3, Math.ceil(rowObjs.length * 0.25));
-    var anchors = clusters.filter(function (c) {
-      return Object.keys(c.rows).length >= minRows;
-    }).map(function (c) { return c.x; }).sort(function (a, b) { return a - b; });
-    if (anchors.length < 3 || anchors.length > 12) return '';
-    var rows = [];
-    rowObjs.forEach(function (o) {
-      var cells = new Array(anchors.length).fill('');
-      o.items.forEach(function (it) {
-        if (!/\S/.test(String(it.s || ''))) return;
-        var idx = 0, bd = 1e9;
-        for (var k = 0; k < anchors.length; k++) {
-          var d = Math.abs(it.x - anchors[k]);
-          if (d < bd) { bd = d; idx = k; }
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    let settled = false, pageTexts = [], lastPage = 0, timer = null;
+    const timeoutMs = Math.max(5000, parseInt(oo.pageTimeoutMs, 10) || PDF_TEXT_PAGE_TIMEOUT_MS);
+    function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+    function finish(err, val) {
+      if (settled) return;
+      settled = true;
+      clearTimer();
+      try { worker.removeAllListeners(); } catch (eRm) { }
+      try { const p = worker.terminate(); if (p && p.catch) p.catch(function () { }); } catch (eTerm) { }
+      if (err) reject(err); else resolve(val);
+    }
+    function armTimer(msg) {
+      clearTimer();
+      timer = setTimeout(function () {
+        finish(new Error(msg || ('PDF 文字读取超时（第 ' + (lastPage + 1) + ' 页超过 ' + Math.round(timeoutMs / 1000) + ' 秒），已中止；可拆分 PDF 后重试')));
+      }, timeoutMs);
+    }
+    worker.on('message', function (m) {
+      if (settled || !m) return;
+      if (m.type === 'error') { finish(new Error(String(m.error || 'PDF 读取失败'))); return; }
+      if (m.type === 'page') {
+        lastPage = Number(m.page) || (lastPage + 1);
+        let cc = false;
+        if (cancelCheck) {
+          try { cc = !!cancelCheck(); } catch (eCc) { cc = false; }
         }
-        var s = pdfLine([it]);
-        if (!s) return;
-        cells[idx] = cells[idx] ? (cells[idx] + ' ' + s) : s;
-      });
-      while (cells.length && !cells[cells.length - 1]) cells.pop();
-      /* 暂留单列行供后续页码过滤与合并单元格续行拼接使用，拼接后再过滤孤立单列非表格行 */
-      if (cells.filter(Boolean).length >= 1) rows.push(cells);
-    });
-    if (rows.length < 3) return '';
-    /* 同一页里偶尔会重复表头；先去掉完全相同的表头行，避免表头被当成数据。 */
-    var firstMulti = rows.find(function (r) { return r.filter(Boolean).length >= 2; });
-    var headKey = firstMulti ? firstMulti.join('\t') : rows[0].join('\t');
-    var cleaned = [];
-    rows.forEach(function (r, ri) {
-      /* 只去掉前几行里重复的表头，避免把表格中间合法的同值数据行删掉。 */
-      if (ri > 0 && ri < 3 && r.join('\t') === headKey) return;
-      var filled = r.filter(Boolean);
-      /* 页码/页脚行不是表格数据；只保留真正的单元格内容。 */
-      if (filled.length === 1) {
-        var only = String(filled[0] || '').trim();
-        if (/^(?:第\s*)?\d+\s*(?:页)?$/i.test(only) || /^(?:第\s*)?\d+\s*页\s*共\s*\d+\s*页$/i.test(only)) return;
-      }
-      cleaned.push(r);
-    });
-    rows = cleaned;
-    if (rows.length < 3) return '';
-    /* 合并单元格被 PDF 拆成两行时，续行通常只有一格文字、且没有数字；
-       把它接回上一行的同一列，避免同一间房/同一个设备被拆成两条记录。 */
-    var merged = [];
-    rows.forEach(function (r) {
-      var filled = [];
-      r.forEach(function (c, i) { if (c) filled.push(i); });
-      if (filled.length === 1 && merged.length) {
-        var prev = merged[merged.length - 1];
-        var txt = String(r[filled[0]] || '').trim();
-        var prevNums = prev.filter(function (c) { return /\d/.test(String(c || '')); }).length;
-        if (prevNums >= 2 && !/\d/.test(txt) && txt.length <= 80 && prev.filter(Boolean).length >= 2) {
-          var pi = filled[0];
-          prev[pi] = prev[pi] ? (prev[pi] + ' ' + txt) : txt;
-          return;
-        }
-      }
-      merged.push(r.slice());
-    });
-    rows = merged.filter(function (r) { return r.filter(Boolean).length >= 2; });
-    if (rows.length < 3) return '';
-    var headText = rows.slice(0, 3).map(function (r) { return r.join(' '); }).join(' ');
-    if (/目\s*录/.test(headText)) return '';
-    var dotRows = rows.filter(function (r) {
-      return r.some(function (c) { return /\.{5,}|…{2,}/.test(String(c || '')); });
-    }).length;
-    if (dotRows >= Math.max(2, Math.ceil(rows.length * 0.4))) return '';
-    var numeric = rows.filter(function (r) {
-      return r.filter(function (c) { return /\d/.test(String(c || '')); }).length >= 2;
-    }).length;
-    if (numeric < 2) return '';
-    return rows.map(function (r) { return r.join('\t'); }).join('\n');
-  }
-  try {
-    for (let p = 1; p <= cap; p++) {
-      if (cancelCheck && cancelCheck()) throw new Error('已取消');
-      const page = await doc.getPage(p);
-      try {
-        const tc = await page.getTextContent();
-        const rows = [];
-        for (let i = 0; i < tc.items.length; i++) {
-          const it = tc.items[i];
-          if (!it.str) continue;
-          const y = Math.round(it.transform[5]), x = it.transform[4];
-          const fs = Math.hypot(it.transform[0] || 0, it.transform[1] || 0) || Math.abs(it.transform[3] || 0) || 10;
-          const w = (it.width > 0) ? it.width : 0;
-          let row = null;
-          for (let j = 0; j < rows.length; j++) {
-            if (Math.abs(rows[j].y - y) <= 2) { row = rows[j]; break; }
-          }
-          if (!row) { row = { y: y, items: [] }; rows.push(row); }
-          row.items.push({ x: x, w: w, fs: fs, s: it.str });
-        }
-        rows.sort(function (a, b) { return b.y - a.y; });
-        const rowObjs = rows.map(function (row) {
-          const items = row.items.slice();
-          items.sort(function (a, b) { return a.x - b.x; });
-          const first = items[0] || { x: 0, fs: 10 };
-          const last = items[items.length - 1] || first;
-          const lastW = last.w > 0 ? last.w : (last.s.length * (last.fs || 10) * 0.55);
-          return { y: row.y, items: items, text: pdfLine(items), x0: first.x, x1: last.x + lastW };
+        if (cc) { finish(new Error('已取消')); return; }
+        pageTexts.push(String(m.text || ''));
+        if (onPage) { try { onPage(lastPage, m.cap); } catch (eP) { } }
+        try { worker.postMessage({ type: 'ack' }); } catch (eAck) { finish(new Error('PDF 读取工作线程已断开')); return; }
+        armTimer();
+      } else if (m.type === 'done') {
+        finish(null, {
+          text: pageTexts.join('\n\n'),
+          pages: Number(m.pages) || pageTexts.length,
+          read: pageTexts.length,
+          pageTexts: pageTexts,
+          truncatedPages: !!m.truncatedPages,
+          truncatedByChars: !!m.truncatedByChars
         });
-        const pageW = (function () { try { return page.getViewport({ scale: 1 }).width; } catch (e) { return 0; } })();
-        const split = pdfColumnSplit(rowObjs, pageW);
-        if (!split) {
-          var pageText = rowObjs.map(function (o) { return o.text; }).filter(Boolean).join('\n');
-          var tbl = pdfTableText(rowObjs);
-          if (tbl) pageText += '\n【表格还原】\n' + tbl;
-          out.push(pageText);
-        } else {
-          const span = [], left = [], right = [];
-          rowObjs.forEach(function (o) {
-            const li = [], ri = [], si = [];
-            o.items.forEach(function (i) {
-              const w = i.w > 0 ? i.w : i.s.length * (i.fs || 10) * 0.55;
-              if (i.x < split && i.x + w > split + 4 && String(i.s || '').trim()) si.push(i);
-              else if (i.x >= split - 1) ri.push(i);
-              else li.push(i);
-            });
-            if (si.length) { span.push(pdfLine(o.items)); return; }
-            const lt = pdfLine(li), rt = pdfLine(ri);
-            if (lt) left.push(lt);
-            if (rt) right.push(rt);
-          });
-          out.push(span.concat(left, right).filter(Boolean).join('\n'));
-        }
-      } finally {
-        try { page.cleanup(); } catch (e) { }
       }
-      if (onPage) { try { onPage(p, cap); } catch (e) { } }
-    }
-  } finally {
-    try { await doc.destroy(); } catch (e) { }
-  }
-  return { text: out.join('\n\n'), pages: total, read: cap, pageTexts: out };
+    });
+    worker.on('error', function (e) { finish(e || new Error('PDF 读取失败')); });
+    worker.on('exit', function (code) {
+      if (!settled) finish(new Error('PDF 读取工作线程异常退出（' + code + '）'));
+    });
+    armTimer('PDF 文字读取超时，已中止；可拆分 PDF 后重试');
+  });
 }
 
 /* ---- 图片 OCR：调 Windows 自带 OCR（ocr.ps1） ---- */
@@ -1017,6 +809,8 @@ function normalizeOcr(t) {
   /* OCR 把小数点读成间隔号：28 · 5 → 28.5；1 0 · 0 → 10.0 */
   s = s.replace(new RegExp('(\\d)' + SP + '*[·•]' + SP + '*(\\d)', 'g'), '$1.$2');
   s = s.replace(new RegExp('(\\d)' + SP + '+(\\d)(?=' + SP + '*\\.)', 'g'), '$1$2');
+  /* 小数点两侧都可能被 OCR 插空格：28 . 5 → 28.5；1 0 . 0 → 10.0 */
+  s = s.replace(new RegExp('(\\d)' + SP + '+(?=\\.' + SP + '*\\d)', 'g'), '$1');
   s = s.replace(new RegExp('\\.' + SP + '+(\\d)', 'g'), '.$1');
   /* 汉字与后面的数字/英文之间留一个空格，避免「面积994.35」这种粘死影响取数 */
   s = s.replace(/([\u3400-\u9fa5])(?=[A-Za-z0-9(（])/g, '$1 ');
@@ -1167,9 +961,13 @@ async function readPdfOcr(file, maxPages, pages, opts) {
         failed.push({ page: pn0, error: String((e && e.message) || e).slice(0, 200) });
         continue;
       }
-      if (!t || !t.trim()) continue;
+      const body = String(t || '').trim().replace(/^第\s*\d+\s*页\s*/, '').trim();
+      if (!body) {
+        /* 空白页同样记失败：否则整页漏字仍返回成功、不告警，还会被写入抽取缓存 */
+        failed.push({ page: pn0, error: 'OCR 未识别出文字（空白页或文字过淡/模糊）' });
+        continue;
+      }
       const pn = pn0;
-      const body = t.trim().replace(/^第\s*\d+\s*页\s*/, '');
       map[pn] = body;
       out.push('第 ' + pn + ' 页\n' + body);
     }
@@ -1295,26 +1093,51 @@ async function readXlsxText(file, opts, preZip) {
       });
     }
   }
-  function isDateFmt(id, code) {
-    if ((id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58)) return true;
-    if (!code) return false;
+  /* 区分纯日期、纯时间、日期时间：以前把 18-21/45-47 等时间格式也当日期，
+     0.5（hh:mm:ss）会被还原成 1899-12-30 12:00，且所有时间都丢秒。 */
+  function classifyNumFmt(id, code) {
+    if (id === 22) return { kind: 'datetime', sec: false };
+    if ((id >= 18 && id <= 21) || id === 45 || id === 46 || id === 47) {
+      return { kind: 'time', sec: (id === 19 || id === 21 || id === 45 || id === 46 || id === 47) };
+    }
+    if ((id >= 14 && id <= 17) || (id >= 27 && id <= 36) || (id >= 50 && id <= 58)) {
+      return { kind: 'date', sec: false };
+    }
+    if (!code) return { kind: '', sec: false };
     /* 去掉引号文本、颜色/条件段、转义字符（0.00\m 的 \m 是字面 m，不是月份）、
-       占位符后缀 _x / *x 以及 AM/PM，避免把普通数值误判成日期 */
-    var c = String(code)
+       占位符后缀 _x / *x 以及 AM/PM；[h]/[m]/[s] 是累计时间格式，保留并记为 elapsed。 */
+    var raw = String(code);
+    var elapsed = /\[\s*(?:h+|m+|s+)\s*\]/i.test(raw);
+    var c = raw
       .replace(/"[^"]*"/g, '')
       .replace(/\\./g, '')
       .replace(/_.?/g, '')
       .replace(/\*.?/g, '')
-      .replace(/\[[^\]]*\]/g, '')
+      .replace(/\[(?!\s*(?:h+|m+|s+)\s*\])[^\]]*\]/gi, '')
+      .replace(/\[\s*(h+|m+|s+)\s*\]/gi, '$1')
       .replace(/\b(?:AM\/PM|A\/P|General)\b/gi, '');
-    return /[ymdhs]/i.test(c) && !/^[0#.,%]+$/.test(c);
+    var hasY = /y/i.test(c), hasD = /d/i.test(c), hasH = /h/i.test(c), hasS = /s/i.test(c), hasM = /m/i.test(c);
+    if (!hasY && !hasD && !hasH && !hasS && !hasM) return { kind: '', sec: false };
+    var isDate = hasY || hasD || (!hasH && !hasS && hasM);
+    var isTime = hasH || hasS || (hasM && (elapsed || /[:：]/.test(c))) || elapsed;
+    if (elapsed && !hasY && !hasD) { isDate = false; isTime = true; }
+    if (isDate && isTime) return { kind: 'datetime', sec: hasS };
+    if (isDate) return { kind: 'date', sec: false };
+    if (isTime) return { kind: 'time', sec: hasS };
+    return { kind: '', sec: false };
   }
-  function excelDate(n, date1904) {
-    var base = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
-    var d = new Date(base + Math.round(n * 86400000));
+  function excelTemporal(n, date1904, kind, withSeconds) {
     var p = function (x) { return (x < 10 ? '0' : '') + x; };
+    var totalSec = Math.round(n * 86400);
+    var dayIndex = Math.floor(totalSec / 86400);
+    var secOfDay = totalSec - dayIndex * 86400;
+    var hh = Math.floor(secOfDay / 3600), mm = Math.floor((secOfDay % 3600) / 60), ss = secOfDay % 60;
+    var ts = p(hh) + ':' + p(mm) + (withSeconds ? ':' + p(ss) : '');
+    if (kind === 'time') return ts;
+    var base = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    var d = new Date(base + dayIndex * 86400000);
     var s = d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate());
-    if (Math.abs(n - Math.floor(n)) > 1e-6) s += ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+    if (kind === 'datetime') s += ' ' + ts;
     return s;
   }
   var relMap = {};
@@ -1414,7 +1237,8 @@ async function readXlsxText(file, opts, preZip) {
             v = unesc(v);
             if ((tp === '' || tp === 'n') && v !== '' && /^-?\d+(\.\d+)?$/.test(v)) {
               var fid = sid >= 0 ? xfFmt[sid] : 0;
-              if (isDateFmt(fid, customFmt[fid]) && Math.abs(+v) > 0) v = excelDate(+v, date1904);
+              var fmt = classifyNumFmt(fid, customFmt[fid]);
+              if (fmt.kind && Math.abs(+v) > 0) v = excelTemporal(+v, date1904, fmt.kind, fmt.sec);
             }
           }
         }
@@ -1560,10 +1384,19 @@ async function extractText(file, opts) {
     text = await readDocxText(file, preZip); kind = 'docx';
   }
   else if (ext === '.pdf') {
-    const r = await readPdfText(file, undefined, oo.cancelCheck, function (p, total) {
+    const pdfCapIn = parseInt(oo.pdfTextMaxPages, 10);
+    const pdfCharsIn = parseInt(oo.pdfTextMaxChars, 10);
+    const pdfMaxPages = (pdfCapIn > 0) ? Math.min(PDF_TEXT_MAX_PAGES, pdfCapIn) : PDF_TEXT_MAX_PAGES;
+    const pdfMaxChars = (pdfCharsIn > 0) ? Math.min(PDF_TEXT_MAX_CHARS, pdfCharsIn) : PDF_TEXT_MAX_CHARS;
+    const r = await readPdfText(file, pdfMaxPages, oo.cancelCheck, function (p, total) {
       if (oo.progress && (p === total || p % 10 === 0)) { try { oo.progress({ phase: 'pdf', page: p, total: total, name: path.basename(file) }); } catch (e) { } }
-    });
+    }, { maxChars: pdfMaxChars });
     pages = r.pages; readPages = r.read || pages;
+    if (r.truncatedByChars) {
+      warnings.push('PDF 文字量超过单次识别上限，只读取了前 ' + readPages + ' 页（共 ' + pages + ' 页）；其余页面未识别，可拆分 PDF 后重试');
+    } else if (readPages < pages) {
+      warnings.push('PDF 共 ' + pages + ' 页，超过单次识别上限，只读取了前 ' + readPages + ' 页；其余页面未识别，可拆分 PDF 后重试');
+    }
     const pageTexts = (r.pageTexts || []).slice();
     /* 逐页判断：电子页保留文字层，只有文字太少的页才 OCR。
        以前整份 PDF 文字够 20 字就完全不 OCR，夹在中间的扫描页会整页丢掉。 */
@@ -1614,9 +1447,9 @@ async function extractText(file, opts) {
       pageTexts.forEach(function (t) { pageStarts.push(poff); poff += String(t || '').length + 2; });
     }
   }
-  else if (TXT_EXT.indexOf(ext) >= 0) { text = decodeTextBuffer(fs.readFileSync(file)); kind = 'text'; }
-  else if (ext === '.html' || ext === '.htm') { text = htmlToText(decodeTextBuffer(fs.readFileSync(file))); kind = 'html'; }
-  else if (ext === '.csv') { text = csvToTsv(decodeTextBuffer(fs.readFileSync(file))); kind = 'csv'; }
+  else if (TXT_EXT.indexOf(ext) >= 0) { text = decodeTextBuffer(await fs.promises.readFile(file)); kind = 'text'; }
+  else if (ext === '.html' || ext === '.htm') { text = htmlToText(decodeTextBuffer(await fs.promises.readFile(file))); kind = 'html'; }
+  else if (ext === '.csv') { text = csvToTsv(decodeTextBuffer(await fs.promises.readFile(file))); kind = 'csv'; }
   else if (ext === '.dwg' || ext === '.dxf') {
     const r = await readDwgInWorker(file, oo.cancelCheck);
     text = r.text; kind = 'dwg';
@@ -1647,4 +1480,20 @@ async function extractText(file, opts) {
     ocrNeed: ocrNeed, ocrMax: ocrMax, ocrFailed: ocrFailed, images: images, warnings: warnings, name: path.basename(file), ext: ext };
 }
 
-module.exports = { extractText: extractText, bigFileWarning: bigFileWarning, readPdfText: readPdfText, readPdfOcr: readPdfOcr, readPdfPageImages: readPdfPageImages, readDocxText: readDocxText, readDocText: readDocText, readXlsText: readXlsText, readWpsText: readWpsText, runOcr: runOcr, normalizeOcr: normalizeOcr, xmlToText: xmlToText, readXlsxText: readXlsxText, _runPs: runPs, _parsePdf2PngResult: parsePdf2PngResult, _scanRenderedPngs: scanRenderedPngs, _missingPdfPages: missingPdfPages, _buildOcrPageText: buildOcrPageText, _ocrFailedPageCount: ocrFailedPageCount };
+/* 给 IPC 返回值挑选界面需要的读取/OCR 警告字段，避免 pick-report 等入口把
+   “扫描页未完成识别”等提醒静默丢掉。 */
+function warningFields(r) {
+  r = r || {};
+  return {
+    warnings: Array.isArray(r.warnings) ? r.warnings.filter(Boolean).map(String) : [],
+    ocrFailed: Array.isArray(r.ocrFailed) ? r.ocrFailed.slice() : [],
+    ocrCapped: !!r.ocrCapped,
+    pages: Number(r.pages) || 0,
+    read: Number(r.read) || 0,
+    ocrPages: Array.isArray(r.ocrPages) ? r.ocrPages.slice() : [],
+    ocrNeed: Array.isArray(r.ocrNeed) ? r.ocrNeed.slice() : [],
+    ocrMax: Number(r.ocrMax) || 0
+  };
+}
+
+module.exports = { extractText: extractText, bigFileWarning: bigFileWarning, warningFields: warningFields, readPdfText: readPdfText, readPdfOcr: readPdfOcr, readPdfPageImages: readPdfPageImages, readDocxText: readDocxText, readDocText: readDocText, convertDocToDocx: convertDocToDocx, readXlsText: readXlsText, readWpsText: readWpsText, runOcr: runOcr, normalizeOcr: normalizeOcr, xmlToText: xmlToText, readXlsxText: readXlsxText, _runPs: runPs, _parsePdf2PngResult: parsePdf2PngResult, _scanRenderedPngs: scanRenderedPngs, _missingPdfPages: missingPdfPages, _buildOcrPageText: buildOcrPageText, _ocrFailedPageCount: ocrFailedPageCount };

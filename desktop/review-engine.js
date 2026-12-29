@@ -4,7 +4,6 @@
    2.2 项目效果图表格与其余文字保持原样。 */
 
 const fs = require('fs');
-const JSZip = require('./lib/jszip.min.js');
 const zipSafe = require('./zip-safe.js');
 const { writeFileAtomicSync } = require('./atomic-write.js');
 

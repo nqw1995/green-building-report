@@ -68,7 +68,8 @@ function parseHttpsUrlSync(u) {
   return x;
 }
 
-async function resolvePublicHost(hostname) {
+async function resolvePublicHost(hostname, label) {
+  const tag = label ? String(label) : '接口';
   const host = String(hostname || '').replace(/^\[|\]$/g, '');
   const fam = net.isIP(host);
   if (fam) {
@@ -78,10 +79,10 @@ async function resolvePublicHost(hostname) {
   if (isLocalHostname(host)) throw new Error('不允许访问本机或内网主机名：' + host);
   let list = [];
   try { list = await dns.promises.lookup(host, { all: true, verbatim: true }); }
-  catch (e) { throw new Error('无法解析接口域名：' + host); }
-  if (!list || !list.length) throw new Error('无法解析接口域名：' + host);
+  catch (e) { throw new Error('无法解析' + tag + '域名：' + host); }
+  if (!list || !list.length) throw new Error('无法解析' + tag + '域名：' + host);
   for (const item of list) {
-    if (isPrivateIp(item.address)) throw new Error('接口域名解析到本机或内网地址，已拒绝访问：' + host);
+    if (isPrivateIp(item.address)) throw new Error(tag + '域名解析到本机或内网地址，已拒绝访问：' + host);
   }
   return { address: list[0].address, family: list[0].family };
 }

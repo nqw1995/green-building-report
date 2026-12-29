@@ -1,0 +1,70 @@
+{
+  "id": "gb50378-2024",
+  "name": "GB/T 50378-2019（2024年版）· 预评价",
+  "shortName": "GB/T 50378",
+  "title": "绿色建筑评价标准",
+  "stage": "预评价",
+  "scripts": [
+    "data.js",
+    "rules.js",
+    "report-io.js",
+    "sz-measures.js"
+  ],
+  "dataParts": [
+    "data/meta.js",
+    "data/ch04.js",
+    "data/ch05.js",
+    "data/ch06.js",
+    "data/ch07.js",
+    "data/ch08.js",
+    "data/ch09.js"
+  ],
+  "ruleParts": [
+    "rules/05-acoustics.js",
+    "rules/05-lighting.js",
+    "rules/05-hvac-thermal.js",
+    "rules/05-thermal-daylight.js",
+    "rules/05-indoor-air.js",
+    "rules/05-envelope-window.js",
+    "rules/06-community-services.js",
+    "rules/08-site-822.js",
+    "rules/07-envelope-energy.js",
+    "rules/07-hvac-system.js",
+    "rules/07-import-state.js",
+    "rules/07-equipment-726.js",
+    "rules/08-water-sponge.js",
+    "rules/07-water-7210.js",
+    "rules/07-728.js",
+    "rules/09-renewable.js",
+    "rules/apply-import.js"
+  ],
+  "appParts": [
+    "scoring.js",
+    "pages.js",
+    "ai-direct.js",
+    "ai-tables.js",
+    "ai-protect.js",
+    "multifile.js",
+    "render-clause.js",
+    "events.js",
+    "export-import.js",
+    "sz-export.js",
+    "files-tabs.js",
+    "help-template.js",
+    "exit-ui.js",
+    "snippets-50378.js",
+    "search-tables.js",
+    "clause-tables.js",
+    "explanation.js",
+    "shared-checks.js",
+    "migration-report.js",
+    "export-check.js",
+    "update-ui.js"
+  ],
+  "docSignatures": [
+    "GB/T 50378-2019",
+    "GB/T 50378",
+    "50378-2019",
+    "绿色建筑评价标准"
+  ]
+}

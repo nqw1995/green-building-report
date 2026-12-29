@@ -14,7 +14,9 @@ function cleanDocxStem(raw) {
   /* Windows 会吃掉文件名末尾的点和空格，这里先清掉；清完为空（如 "."、".."）交给 fallback */
   s = s.replace(/[. ]+$/g, '').trim();
   if (!s) return '';
-  if (WIN_RESERVED_RE.test(s)) s = '_' + s;
+  /* Windows 会把第一个点之前的部分当作设备名：CON、CON.foo、COM1.bar 都属于保留设备名 */
+  const devBase = s.split('.')[0].trim();
+  if (WIN_RESERVED_RE.test(devBase)) s = '_' + s;
   return s;
 }
 
@@ -69,6 +71,16 @@ function uniquePathFor(dir, name, usedLower) {
   return cand;
 }
 
+/* 批量导出等待排队期间，目录里新出现了用户选目录时没看到的同名文件（例如另一个窗口刚导完）：
+   不能按旧的覆盖模式直接盖掉，返回自动另存的新文件名；不需要改名时返回空字符串。 */
+function batchNewConflictName(dir, name, knownExistingLower, usedLower) {
+  if (!knownExistingLower) return '';
+  let exists = false;
+  try { exists = fs.existsSync(path.join(dir, name)); } catch (e) { }
+  if (!exists || knownExistingLower.has(String(name || '').toLowerCase())) return '';
+  return uniquePathFor(dir, name, usedLower);
+}
+
 function fmtExistingList(existing) {
   return (existing || []).map(function (x) {
     let ts = '';
@@ -114,4 +126,4 @@ function fmtDocxList(info) {
   return lines.join('\n');
 }
 
-module.exports = { safeDocxName: safeDocxName, planTargets: planTargets, scanExisting: scanExisting, uniquePathFor: uniquePathFor, fmtExistingList: fmtExistingList, listDocx: listDocx, fmtDocxList: fmtDocxList };
+module.exports = { safeDocxName: safeDocxName, planTargets: planTargets, scanExisting: scanExisting, uniquePathFor: uniquePathFor, batchNewConflictName: batchNewConflictName, fmtExistingList: fmtExistingList, listDocx: listDocx, fmtDocxList: fmtDocxList };

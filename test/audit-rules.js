@@ -36,10 +36,7 @@ function sha256(buf) { return crypto.createHash('sha256').update(buf).digest('he
 function clauseHash(c) { return sha256(Buffer.from(String(c.title || '') + '\n' + (Array.isArray(c.ex) ? c.ex.join('\n') : String(c.ex || '')), 'utf8')); }
 
 function loadData(root) {
-  const src = fs.readFileSync(path.join(root, 'app', 'data.js'), 'utf8');
-  const eq = src.indexOf('=');
-  if (eq < 0) throw new Error('app/data.js 不是 window.GB_DATA=... 形式');
-  const data = JSON.parse(src.slice(eq + 1).trim().replace(/;\s*$/, ''));
+  const data = require('./load-app-data.js').loadData(root);
   const byId = {};
   (data.clauses || []).forEach(function (c) { if (c && c.id) byId[c.id] = c; });
   return { raw: data, byId: byId };
@@ -112,8 +109,17 @@ function audit(opts) {
 
   /* ---- rules.js / data.js ---- */
   let rulesSrc = '';
-  try { rulesSrc = fs.readFileSync(path.join(root, 'app', 'rules.js'), 'utf8'); }
-  catch (e) { E('读不到 app/rules.js：' + (e && e.message || e)); }
+  try {
+    const rulesMain = fs.readFileSync(path.join(root, 'app', 'rules.js'), 'utf8');
+    const rulesDir = path.join(root, 'app', 'rules');
+    const parts = [];
+    if (fs.existsSync(rulesDir)) {
+      fs.readdirSync(rulesDir).filter(function (f) { return /\.js$/i.test(f); }).sort().forEach(function (f) {
+        parts.push(fs.readFileSync(path.join(rulesDir, f), 'utf8'));
+      });
+    }
+    rulesSrc = [rulesMain].concat(parts).join('\n');
+  } catch (e) { E('读不到 app/rules.js：' + (e && e.message || e)); }
   let DATA = { byId: {} };
   try { DATA = loadData(root); }
   catch (e) { E('app/data.js 解析失败：' + (e && e.message || e)); }

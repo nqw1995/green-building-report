@@ -7,6 +7,25 @@
      由 app.js 传入运行上下文（状态、条文数据和界面回调）调用，不直接依赖 app.js 内部实现。 */
   function escRe(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
   function spanSum(cells) { var n = 0; for (var i = 0; i < cells.length; i++) n += cells[i].s || 1; return n; }
+  /* 报告得分格只接受干净的数值文本（可带「分」）；-5、5/20、520 这类非法文本或越界数字不猜着修 */
+  function parseScoreNum(raw) {
+    var s = String(raw == null ? '' : raw)
+      .replace(/[\uFF10-\uFF19]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+      .replace(/\uFF0E/g, '.')
+      .replace(/[\s\u3000]/g, '');
+    if (!/^\d+(?:\.\d+)?(?:分)?$/.test(s)) return null;
+    var n = parseFloat(s);
+    return isFinite(n) ? n : null;
+  }
+
+  /* 导入时清理模板占位文字：空白模板导出的封面/表格里常带“点击填写”等占位字，不能当作有效内容 */
+  function cleanImportValue(v) {
+    var s = String(v == null ? '' : v).trim();
+    var k = s.replace(/[\s\u3000]/g, '');
+    if (!k || k === '点击填写' || k === '单击填写' || k === '单击此处输入文字' || k === '单击此处输入文字。' ||
+      k === '单击或点击此处输入文字' || k === '单击或点击此处输入文字。') return '';
+    return s;
+  }
 
   function evCellKeys(b, bi, spanSum) {
     var ncol = spanSum(b.h), out = [];
@@ -29,17 +48,22 @@
     ctx = ctx || {};
     var S = ctx.S, D = ctx.D, CH = ctx.CH, CS = ctx.CS, SPECIAL = ctx.SPECIAL, STARNAME = ctx.STARNAME,
       totals = ctx.totals, r1 = ctx.r1, chapterStat = ctx.chapterStat, cs = ctx.cs, ctlVal = ctx.ctlVal,
-      clauseScore = ctx.clauseScore, stTables = ctx.stTables, btOK = ctx.btOK, num = ctx.num,
+      clauseScore = ctx.clauseScore, clauseExportScore = ctx.clauseExportScore, tbSeq = ctx.tbSeq,
+      stTables = ctx.stTables, btOK = ctx.btOK, num = ctx.num,
       clauseCap = ctx.clauseCap, clauseExclusive = ctx.clauseExclusive, spanSum = ctx.spanSum,
       t715On = ctx.t715On, rowHid = ctx.rowHid, t724Order = ctx.t724Order,
       t724TableHasData = ctx.t724TableHasData, t724ExportRows = ctx.t724ExportRows,
       t728Order = ctx.t728Order, t728TableHasData = ctx.t728TableHasData,
       t728BldKey = ctx.t728BldKey, t728PctKey = ctx.t728PctKey, t728ExportRows = ctx.t728ExportRows;
     var F = [], L = D.meta.loc || {};
-    function txt(loc, v, ph, k, hanging) {
+    var expScore = typeof clauseExportScore === 'function' ? clauseExportScore : clauseScore;
+    function txt(loc, v, ph, k, hanging, firstLine, splitLines) {
       if (loc == null) return;
-      F.push({ t: 'text', l: loc, v: v == null ? '' : String(v), ph: ph || null, k: k || 0,
-        hanging: hanging || 0 });
+      var item = { t: 'text', l: loc, v: v == null ? '' : String(v), ph: ph || null, k: k || 0,
+        hanging: hanging || 0 };
+      if (firstLine) item.firstLine = true;
+      if (splitLines) item.splitLines = true;
+      F.push(item);
     }
 
     /* 封面：按占位符替换，保留「项目名称：」等标签 */
@@ -64,18 +88,18 @@
       txt(pair[1], st.b || '', '点击填写');
     });
 
-    /* 表 2 */
-    var T = totals(), t2 = L.t2 || {};
+    /* 表 2：总分与星级按导出实际明细口径汇总（手选分仅明细为空时兜底） */
+    var T = totals(expScore), t2 = L.t2 || {};
     var qs = [T.allCtl ? 400 : 0, T.t[4], T.t[5], T.t[6], T.t[7], T.t[8], T.t[9]];
     (t2.scores || []).forEach(function (loc, i) { txt(loc, qs[i] === '' ? '' : r1(qs[i]), '点击填写'); });
     txt(t2.q, T.q, '点击填写');
     txt(t2.star, T.finalStar ? STARNAME[T.finalStar] : '', '点击填写');
-    if (t2.brief) txt(t2.brief.loc, S.project.brief || '', '单击或点击此处输入文字。');
+    if (t2.brief) txt(t2.brief.loc, S.project.brief || '', '单击或点击此处输入文字。', 0, 0, true);
 
     /* 指标汇总表合计 */
     var chTotal = L.chTotal || {};
     CH.forEach(function (ch) {
-      if (chTotal[ch.code] != null) txt(chTotal[ch.code], r1(chapterStat(ch.code).earned), '输入');
+      if (chTotal[ch.code] != null) txt(chTotal[ch.code], r1(chapterStat(ch.code, expScore).earned), '输入');
     });
 
     /* 各条文 */
@@ -83,7 +107,7 @@
       var st = cs(c.id);
       if (c.tloc != null) {
         if (c.type === 'control') txt(c.tloc, ctlVal(c.id) === 'y' ? '√' : '□', '√');
-        else if (c.type !== 'note') txt(c.tloc, c.preNo ? '—' : r1(clauseScore(c.id)), '输入');
+        else if (c.type !== 'note') txt(c.tloc, c.preNo ? '—' : r1(expScore(c.id)), '输入');
       }
       if (c.st) {
         var tabs2 = stTables(c), base2 = 0;
@@ -110,8 +134,8 @@
                 txt(cell.loc, (v == null || v === '') ? '' : v, '点击填写');
               }
             }
-            /* 评价分值列：模板里个别分值写错（如 5.2.7 公建「楼板上下房间之间」误为 4，
-               已由 patchData 改为 2），导出时用修正后的值覆盖模板里的静态数字 */
+            /* 评价分值列：模板里个别分值写错（如 5.2.7 公建「楼板上下房间之间」应为 2，
+               已在 data.js 源数据中修正），导出时用修正后的值覆盖模板里的静态数字 */
             var vcell = row[row.length - 2];
             if (vcell && vcell.loc != null && !vcell.vm && /^\d+(\.\d+)?$/.test(String(vcell.v == null ? '' : vcell.v).trim()) && btOK(row[0], c.id)) {
               txt(vcell.loc, vcell.v, null);
@@ -143,7 +167,7 @@
           var totLoc2 = tk === 0 ? c.st.tloc : tb2.tloc;
           if (!c.st.tlocs && totLoc2 != null) {
             var v2;
-            if (tabs2.length === 1) v2 = c.preNo ? 0 : r1(clauseScore(c.id));
+            if (tabs2.length === 1) v2 = c.preNo ? 0 : r1(expScore(c.id));
             else {
               var tsum = 0, isEx = clauseExclusive(c), cap2 = clauseCap(c);
               tb2.r.forEach(function (row, i) {
@@ -191,7 +215,7 @@
       }
       (c.ev || []).forEach(function (b, bi) {
         if (b.t === 'p' && typeof b.v === 'string') lastP = b.v;   /* 记住最近的题干，供 opts 段落定位 */
-        if (b.t === 'in') txt(b.loc, (st.ev || {})['n' + bi] || '', '单击或点击此处输入文字。');
+        if (b.t === 'in') txt(b.loc, (st.ev || {})['n' + bi] || '', '单击或点击此处输入文字。', 0, 0, false, true);
         else if (b.t === 'tb') {
           var delMap = (st.del && st.del[bi]) || {};
           evCellKeys(b, bi, spanSum).forEach(function (it) {
@@ -224,15 +248,37 @@
               if (after724.length) F.push({ t: 'tableDup', side: 'after', l: b.h[0].loc, tables: after724, tags: atag724 });
             }
           }
+          var seq522 = null;
           if (c.id === '5.2.2') {
-            var seqNoEx = 0;
-            b.r.forEach(function (row, ri) {
-              if (delMap[ri]) return;
-              var c0 = row && row[0];
-              if (!c0 || c0.loc == null || c0.hid) return;
-              seqNoEx++;
-              F.push({ t: 'cellAll', l: c0.loc, v: String(seqNoEx) });
-            });
+            var seqTpl = {}, seqIns = {}, seqN = 0;
+            if (typeof tbSeq === 'function') {
+              try {
+                tbSeq(b, bi, st, c.id).forEach(function (ent) {
+                  if (!ent || ent.key === 'H') return;
+                  seqN++;
+                  if (ent.id) seqIns[ent.id] = String(seqN);
+                  else if (ent.base != null) seqTpl[ent.base] = String(seqN);
+                });
+              } catch (eSeq) { seqN = 0; seqTpl = {}; seqIns = {}; }
+            }
+            seq522 = { tpl: seqTpl, ins: seqIns, n: seqN };
+            if (seqN > 0) {
+              b.r.forEach(function (row, ri) {
+                if (delMap[ri] || seqTpl[ri] == null) return;
+                var c0 = row && row[0];
+                if (!c0 || c0.loc == null || c0.hid) return;
+                F.push({ t: 'cellAll', l: c0.loc, v: seqTpl[ri] });
+              });
+            } else {
+              var seqNoEx = 0;
+              b.r.forEach(function (row, ri) {
+                if (delMap[ri]) return;
+                var c0 = row && row[0];
+                if (!c0 || c0.loc == null || c0.hid) return;
+                seqNoEx++;
+                F.push({ t: 'cellAll', l: c0.loc, v: String(seqNoEx) });
+              });
+            }
           }
           /* 表格单元格里的复选框 / 文字+填空：整格重写为文本 */
           var ncol2 = spanSum(b.h);
@@ -310,12 +356,31 @@
           if (insL.length) {
             var baseOf = {};
             insL.forEach(function (o) { baseOf[o.id] = o; });
+            /* 按界面 tbSeq 的显示顺序导出新增行（父行后紧跟其子行），不能按创建顺序，
+               否则插入父行后新增的子行在界面排在后面、在 Word 里却排到前面 */
+            var orderedIns = [], seenIns = {};
+            if (typeof tbSeq === 'function') {
+              try {
+                tbSeq(b, bi, st, c.id).forEach(function (ent) {
+                  if (!ent || !ent.id || seenIns[ent.id] || !baseOf[ent.id]) return;
+                  seenIns[ent.id] = 1;
+                  orderedIns.push(baseOf[ent.id]);
+                });
+              } catch (eIns) { orderedIns = []; seenIns = {}; }
+            }
+            if (!orderedIns.length) orderedIns = insL;
             var byBase = {}, baseOrder = [];
-            insL.forEach(function (o) {
+            orderedIns.forEach(function (o) {
               var aa = o.after;
               var guard = 0;
               while (aa && aa.charAt(0) === 'a' && baseOf[aa] && guard++ < 50) aa = baseOf[aa].after;
               var rb = (aa && aa.charAt(0) === 'b') ? +aa.slice(1) : -1;
+              /* 兼容旧状态里被改挂到表头 H 的新增行：按第一张可用模板行导出，不能丢行 */
+              if (rb < 0 && aa === 'H') {
+                for (var rh = 0; rh < (b.r || []).length; rh++) {
+                  if (b.r[rh] && btOK(b.r[rh][0], c.id)) { rb = rh; break; }
+                }
+              }
               if (rb < 0) return;
               if (!byBase[rb]) { byBase[rb] = []; baseOrder.push(rb); }
               byBase[rb].push(o);
@@ -323,7 +388,6 @@
             baseOrder.forEach(function (rb) {
               var trow = (b.r || [])[rb];
               if (!trow) return;
-              if (st.del && st.del[bi] && st.del[bi][rb]) return;
               if (!btOK(trow[0], c.id)) return;
               var anchorLoc = null;
               trow.forEach(function (x) { if (anchorLoc == null && x && x.loc != null && !x.hid) anchorLoc = x.loc; });
@@ -340,6 +404,11 @@
                   if (cell.hid) { rv.push(null); ra.push(false); return; }
                   var key3 = 't' + bi + '_' + o.id + '_' + col3 + '_' + sp3;
                   var evm = st.ev || {};
+                  if (c.id === '5.2.2' && col3 === 0) {
+                    rv.push(seq522 && seq522.ins[o.id] != null ? seq522.ins[o.id] : '');
+                    ra.push(true);
+                    return;
+                  }
                   if (cell.items) {
                     /* 新增行沿用模板单元格的 parts，按用户勾选拼出「√项目 □项目」；
                        旧数据没有 parts 时按 items 顺序兜底。 */
@@ -471,6 +540,30 @@
           txt(loc, ((st.att[ri] || [])[ci]) || '', '单击此处输入文字');
         });
       });
+      /* 实际提交材料超出模板固定行数的新增行：克隆模板最后一行并回填，避免界面/汇总表有 10 行而报告只导出 9 行 */
+      var attTpl = c.att || [];
+      var attExtra = (st.att || []).slice(attTpl.length);
+      if (attTpl.length && attExtra.length) {
+        var attLast = attTpl[attTpl.length - 1] || [];
+        var attAnchor = null;
+        attLast.forEach(function (loc) { if (attAnchor == null && loc != null) attAnchor = loc; });
+        if (attAnchor != null) {
+          var attVals = [], attAlls = [];
+          attExtra.forEach(function (row) {
+            var rv = [], ra = [];
+            for (var ci = 0; ci < attLast.length; ci++) {
+              rv.push(row && row[ci] != null ? String(row[ci]) : '');
+              ra.push(true);
+            }
+            attVals.push(rv);
+            attAlls.push(ra);
+          });
+          if (attVals.length) F.push({
+            t: 'rowDup', l: attAnchor, rows: attVals, alls: attAlls,
+            tag: 'att_' + c.id.replace(/\./g, '_')
+          });
+        }
+      }
     });
 
     /* 二、项目效果图：两张图 */
@@ -528,14 +621,17 @@
   function rangeText(xml, r) {
     if (!r) return '';
     var seg = xml.slice(r[0], r[1]);
-    /* Word 用 <w:br/> 表示软换行。必须在按 <w:t> 切片时保留换行符，
-       否则「一层<br/>二层」会被拼成「一层二层」。 */
-    var re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/?>|<w:cr\b[^>]*\/?>|<w:tab\b[^>]*\/?>/g;
+    /* Word 用 <w:br/> 表示软换行、用多个 <w:p> 表示段落换行。两者都必须保留换行符，
+       否则「一层<br/>二层」或多行项目简介会被拼成一行。 */
+    var re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/?>|<w:cr\b[^>]*\/?>|<w:tab\b[^>]*\/?>|<\/w:p\s*>|<w:p\b[^>]*\/>/g;
     var out = [], m;
     while ((m = re.exec(seg)) !== null) {
       if (m[1] != null) out.push(unescXml(m[1].replace(/<[^>]+>/g, '')));
       else if (/^<w:tab\b/i.test(m[0])) out.push('\t');
       else if (/^<w:(?:br|cr)\b/i.test(m[0])) out.push('\n');
+      else if (/^<\/w:p\b/i.test(m[0])) {
+        if (out.length && !/\n$/.test(out[out.length - 1])) out.push('\n');
+      }
     }
     return out.join('');
   }
@@ -551,10 +647,26 @@
     var ml = reL.exec(src);
     return ml ? [ml.index, ml.index + ml[0].length] : null;
   }
+  /* 同一段固定文字的全部出现位置：用于带回溯的段落回读，用户正文里本身含有
+     「）」「个」等后续分隔文字时不能见第一个就截断 */
+  function findAllLitRaw(src, lit, from) {
+    var clean = String(lit).replace(/[\s\u3000]/g, '');
+    if (!clean) return [];
+    var pat = clean.split('').map(escRe).join('[\\s\\u3000]*');
+    var reL = new RegExp(pat, 'g');
+    reL.lastIndex = from || 0;
+    var out = [], ml;
+    while ((ml = reL.exec(src)) !== null) {
+      out.push([ml.index, ml.index + ml[0].length]);
+      if (!ml[0].length) reL.lastIndex++;
+    }
+    return out;
+  }
+  function evNorm(v) { return String(v == null ? '' : v).replace(/[\s\u3000]/g, ''); }
   function parseCellEv(cell, key, raw, got, allowPlain) {
     var text = String(raw || '').replace(/[\s\u3000]/g, '');
     if (!text) return;
-    if (text === '点击填写' || text === '单击填写' || text === '单击或点击此处输入文字' || text === '单击或点击此处输入文字。') return;
+    if (!cleanImportValue(text)) return;
     if (cell.items && cell.items.length) {
       var cbI = 0, p = 0;
       (cell.parts || []).forEach(function (pt) {
@@ -606,7 +718,7 @@
           var hitN = nextLit ? findLitRaw(rawStr, nextLit, p2) : null;
           var end = hitN ? hitN[0] : rawStr.length;
           var val = rawStr.slice(p2, end).trim();
-          if (val && val !== '点击填写' && val !== '单击填写') got.ev[key + '_x' + idx] = val;
+          if (cleanImportValue(val)) got.ev[key + '_x' + idx] = val;
           p2 = end;
         }
       });
@@ -641,7 +753,7 @@
 
   function parseDocxReport(xml, ctx, images) {
     ctx = ctx || {};
-    var D = ctx.D, CS = ctx.CS, BY = ctx.BY, stTables = ctx.stTables;
+    var D = ctx.D, CS = ctx.CS, BY = ctx.BY, stTables = ctx.stTables, SPECIAL = ctx.SPECIAL || {};
     var allTcsRaw = scanRanges(xml, /<w:tc(?=[\s>])|<\/w:tc>/g);
     /* 只保留最外层单元格：嵌套表格里的小格如果算进 loc 序号，模板定位会整体右移。
        外层 tc 的区间完整包住内层 tc，所以按起点顺序扫、只要起点落在上一个区间内就丢掉即可。 */
@@ -720,6 +832,20 @@
           });
           if (bMin < Infinity && bMax >= bMin) evTables.push({ bMin: bMin, bMax: bMax, rLen: b.r.length });
         });
+      });
+      /* 实际提交材料模板的额外行克隆后，同样会推后后面条文的单元格序号；
+         兼容旧版/Word 重存把 gb_dup 标记全剥掉的情况，一并纳入行数差补偿。 */
+      CS.forEach(function (c) {
+        if (!c.att || !c.att.length) return;
+        var aMin = Infinity, aMax = -1;
+        c.att.forEach(function (row) {
+          (row || []).forEach(function (loc) {
+            if (loc == null) return;
+            if (loc < aMin) aMin = loc;
+            if (loc > aMax) aMax = loc;
+          });
+        });
+        if (aMin < Infinity && aMax >= aMin) evTables.push({ bMin: aMin, bMax: aMax, rLen: c.att.length });
       });
       evTables.sort(function (a, b) { return a.bMin - b.bMin; });
       var accShift = 0;
@@ -808,7 +934,7 @@
       return m2 ? m2[1] : '';
     };
     var tblOfLoc = function (loc) {
-      var tc = tcs[loc];
+      var tc = tcs[mapLoc(loc)];
       if (!tc) return null;
       for (var i = 0; i < topTbls.length; i++) if (inRange(tc, topTbls[i])) return topTbls[i];
       return null;
@@ -875,7 +1001,6 @@
       var tagCnt0 = tagCnt;
       if (!clones.length) {
         /* 无标记兜底：只认紧挨主表、行数吻合的相邻表，结构不像就停 */
-        var ncol0 = spanSum(b.h || []);
         var want0 = 1 + ((b.r || []).length);
         /* 无标记时只往主表后面找：7.2.4 的额外表可能放在主表前面，而没有注释时
            前面那些表会把后面所有单元格的 loc 序号整体推后，主表反而认错。
@@ -936,10 +1061,10 @@
         } else {
           var pb = paraBefore(tb);
           var ptxt = pb ? rangeText(xml, pb).replace(/[\s\u3000]/g, '') : '';
-          var mp = /^(.*?)建筑能耗降低幅度[：:]?([\d.]+)?%?/.exec(ptxt);
+          var mp = /^(.*?)建筑能耗降低幅度[：:]?([-−－+]?\d+(?:\.\d+)?)?%?/.exec(ptxt);
           if (mp) {
             name = String(mp[1] || '').replace(/_+/g, '').trim();
-            pct = String(mp[2] || '').trim();
+            pct = String(mp[2] || '').replace(/[−－]/g, '-').trim();
           }
         }
         var tmp = { ev: {} };
@@ -1068,6 +1193,7 @@
     }
 
     /* 封面：单元格里是「标签 + 值」，按标签切出各自的值 */
+    var cleanPh = cleanImportValue;
     var byLoc = {};
     (L.cover || []).forEach(function (f) {
       (byLoc[f.loc] = byLoc[f.loc] || []).push(f.key);
@@ -1086,17 +1212,51 @@
           var j = rest.indexOf(REPORT_LABELS[k2]);
           if (j >= 0) rest = rest.slice(0, j);
         });
-        var v = rest.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+        var v = cleanPh(rest.replace(/^[\s\u3000]+|[\s\u3000]+$/g, ''));
+        if (!v) return;
         if (k === 'partner') out.project.partners = v;
         else out.project[k] = v;
       });
     });
 
-    var cleanPh = function (v) {
-      var s = String(v == null ? '' : v).trim();
-      var k = s.replace(/[\s\u3000]/g, '');
-      if (!k || k === '点击填写' || k === '单击填写' || k === '单击此处输入文字' || k === '单击或点击此处输入文字' || k === '单击或点击此处输入文字。') return '';
-      return s;
+    /* 实际提交材料：模板固定行按 loc 读；超出模板行数的新增行在 Word 里是克隆行，
+       按主表行顺序接在模板行后面读回（不依赖注释/书签是否被 Word 剥掉）。 */
+    var readAttRows = function (c) {
+      var rowsOut = [];
+      (c.att || []).forEach(function (rowLocs) {
+        var row = [];
+        (rowLocs || []).forEach(function (loc, ci) { row[ci] = cleanPh(tcText(loc)); });
+        rowsOut.push(row);
+      });
+      if (!c.att || !c.att.length) return rowsOut;
+      var loc0 = c.att[0][0];
+      var mainTb = loc0 != null ? tblOfLoc(loc0) : null;
+      if (!mainTb) return rowsOut;
+      var rws = rowsOfTbl(mainTb);
+      var firstTc = tcs[mapLoc(loc0)];
+      var h0 = -1;
+      for (var i = 0; i < rws.length; i++) {
+        if (inRange(firstTc, rws[i])) { h0 = i; break; }
+      }
+      if (h0 < 0) return rowsOut;
+      var extraStart = h0 + c.att.length;
+      var ncol = c.att[0].length;
+      for (var ri = extraStart; ri < rws.length; ri++) {
+        var cx = cellsOfRow(rws[ri], mainTb);
+        if (!cx.length) continue;
+        var vals = [];
+        for (var ci2 = 0; ci2 < ncol; ci2++) {
+          var hit = null;
+          for (var x = 0; x < cx.length; x++) if (cx[x].col === ci2) { hit = cx[x]; break; }
+          vals.push(hit ? cleanPh(hit.text) : '');
+        }
+        var pre = xml.slice(Math.max(0, rws[ri][0] - 32), rws[ri][0]);
+        var head = xml.slice(rws[ri][0], Math.min(rws[ri][1], rws[ri][0] + 2000));
+        var marked = /<!--gb_dup-->\s*$/.test(pre) || /w:name="_gb_row_/.test(head);
+        if (!marked && !vals.some(function (v) { return v; })) continue;
+        rowsOut.push(vals);
+      }
+      return rowsOut;
     };
     /* 项目概况：表 2 下方的说明单元格。模板里单元格前半段是固定提示语，
        后半段才是用户填写内容，读回时把提示语去掉。 */
@@ -1130,6 +1290,36 @@
     ids.forEach(function (id, k) {
       rangeOf[id] = [start[id], k + 1 < ids.length ? start[ids[k + 1]] : pText.length];
     });
+    /* 报告身份校验：只有同时具备本软件模板的条文结构（条文标题覆盖 CS）与报告固定栏目文字，
+       才当作整份 GB/T 50378 Word 报告解析；随便一份 Word 或另一规范的报告直接判无效，
+       不能返回 117 条空条文让后续覆盖逻辑把当前项目清空。 */
+    var flatText = pText.join('');
+    var structHits = 0;
+    CS.forEach(function (c) { if (start[c.id] != null) structHits++; });
+    var sigHits = 0;
+    ['达标自评', '得分自评', '评价要点', '实际提交材料'].forEach(function (s) {
+      if (flatText.indexOf(s) >= 0) sigHits++;
+    });
+    var needHits = CS.length ? Math.max(1, Math.ceil(CS.length * 0.8)) : 0;
+    var hit508 = flatText.indexOf('50878') >= 0 || flatText.indexOf('绿色工业建筑') >= 0;
+    var hit503 = flatText.indexOf('50378') >= 0 || flatText.indexOf('绿色建筑') >= 0;
+    var invalidDocx = function (msg) {
+      var m = String(msg || '这份 Word 不是本软件导出的 GB/T 50378 自评估报告').replace(/[。.]$/, '');
+      if (m.indexOf('当前项目未改动') < 0) m += '，当前项目未改动';
+      out = {
+        project: {}, tech: {}, c: {}, scene: {}, valid: false, error: m,
+        struct: { clauses: structHits, total: CS.length, sigs: sigHits }
+      };
+      return out;
+    };
+    if (CS.length && hit508 && !hit503) {
+      return invalidDocx('这份 Word 报告属于 GB/T 50878 绿色工业建筑评价标准，请切换到工业建筑规范窗口后再导入');
+    }
+    if (!CS.length || structHits < needHits || sigHits < 2 || !hit503) {
+      return invalidDocx('这份 Word 不是本软件导出的 GB/T 50378 自评估报告（未找到完整的标准条文结构），已取消导入，当前项目未改动');
+    }
+    out.valid = true;
+    out.struct = { clauses: structHits, total: CS.length, sigs: sigHits };
     /* 控制项明细段落（达标自评后面的复选框）：旧版汇总表把待确认和不达标都写成 □，
        优先按正文的「√达标 / √不达标 / 两格都空」判定，汇总表仅作兜底 */
     var ctlParaState = function (cid) {
@@ -1154,6 +1344,9 @@
         if (ctlP !== null) got.v = ctlP;
         else if (t.indexOf('√') >= 0) got.v = 'y';
         else if (t.indexOf('□') >= 0) got.v = 'n';
+      } else if (c.type !== 'note' && c.tloc != null) {
+        var totN = parseScoreNum(t);
+        if (totN != null) got.tot = totN;
       }
       /* 得分表各款（同时读回得分表单元格内的复选框与行内填空 s{loc}*） */
       if (c.st) {
@@ -1162,9 +1355,13 @@
           tb.r.forEach(function (row, ri) {
             var cell = row[row.length - 1];
             if (cell && cell.loc != null && !cell.hid) {
-              var s2 = tcText(cell.loc).replace(/[^\d.]/g, '');
-              var n = parseFloat(s2);
-              if (!isNaN(n) && n >= 0) got.s[base + ri] = n;
+              var n = parseScoreNum(tcText(cell.loc));
+              if (n != null) {
+                var spCfg = SPECIAL[c.id];
+                if (spCfg && spCfg.mode === 'range' && spCfg.vals && spCfg.vals.indexOf(n) < 0) {
+                  /* 9.2.3 / 9.2.7 等固定档位条文：数字不在合法档位内，按未填处理 */
+                } else got.s[base + ri] = n;
+              }
             }
             (row || []).forEach(function (cl2) {
               if (!cl2 || cl2.loc == null || cl2.hid) return;
@@ -1176,6 +1373,17 @@
           base += tb.r.length;
         });
       }
+      /* 7.2.15 混合结构表：若合计格数值恰好等于前两部分平均（导出时自动回填的值），
+         回读后按「自动合计」处理，清掉固定值，否则以后改前两部分时平均值会失效；
+         只有手填且与平均值不同的合计才保留为覆盖值。 */
+      if (c.id === '7.2.15' && got.s.length > 8) {
+        var m715a = got.s[6], m715b = got.s[7], last715 = got.s[8];
+        var has715a = m715a != null && m715a !== '', has715b = m715b != null && m715b !== '';
+        if ((has715a || has715b) && last715 != null && last715 !== '') {
+          var avg715 = Math.min(Math.round(((has715a ? +m715a : 0) + (has715b ? +m715b : 0)) / 2), 10);
+          if (Math.abs(+last715 - avg715) < 0.01) got.s[8] = '';
+        }
+      }
       /* 证明材料：建议清单的「是否提供」与「实际提交材料」 */
       var mtGot = {};
       (c.mt || []).forEach(function (m2, i) {
@@ -1184,13 +1392,8 @@
         if (t2.indexOf('√') >= 0) mtGot[i] = true;
       });
       if (Object.keys(mtGot).length) got.mt = mtGot;
-      var attGot = [];
-      (c.att || []).forEach(function (rowLocs) {
-        var row = [];
-        (rowLocs || []).forEach(function (loc, ci) { row[ci] = cleanPh(tcText(loc)); });
-        attGot.push(row);
-      });
-      if (attGot.some(function (r) { return r.some(function (v) { return v; }); })) got.att = attGot;
+      var attGot = (c.att && c.att.length) ? readAttRows(c) : [];
+      if (attGot.length) got.att = attGot;
 
       /* 表格评价要点与独立文本框的单元格索引与段落无关，先独立读回。 */
       (c.ev || []).forEach(function (b, bi) {
@@ -1202,10 +1405,7 @@
         }
         else if (b.t === 'in' && b.loc != null) {
           var inv = tcText(b.loc);
-          var invC = inv.replace(/[\s\u3000]/g, '');
-          if (invC && invC !== '点击填写' && invC !== '单击填写' && invC !== '单击或点击此处输入文字' && invC !== '单击或点击此处输入文字。') {
-            got.ev['n' + bi] = inv;
-          }
+          if (cleanImportValue(inv)) got.ev['n' + bi] = inv;
         }
       });
 
@@ -1213,13 +1413,30 @@
       var rg = rangeOf[c.id];
       if (rg) {
         var cur = rg[0];
+        var lastEvP = '';
         var pRawCache = {};
         var pRawAt = function (pi) {
           if (pRawCache[pi] == null) pRawCache[pi] = rangeText(xml, ps[pi]).trim();
           return pRawCache[pi];
         };
+        /* 7.2.15 三个结构类型勾选各自独立成段，且与各自得分表交错排列；
+           顺序游标会被得分表/正文带偏，这里在条文范围内按整段精确匹配勾选标题。 */
+        if (c.id === '7.2.15') {
+          [[0, '混凝土结构'], [8, '钢结构'], [13, '混合结构']].forEach(function (hp) {
+            var keyH = 'mc' + hp[0] + '_0';
+            for (var ph = rg[0]; ph < rg[1]; ph++) {
+              var mh = /^([√☑✓□☐])\s*(.+)$/.exec(pText[ph] || '');
+              if (!mh || mh[2] !== hp[1]) continue;
+              delete got.ev[keyH];
+              if (mh[1] !== '□' && mh[1] !== '☐') got.ev[keyH] = true;
+              break;
+            }
+          });
+        }
         (c.ev || []).forEach(function (b, bi) {
+          if (b.t === 'p' && typeof b.v === 'string') { lastEvP = b.v; return; }
           if (b.t === 'mix' && b.parts && b.parts.length) {
+            if (c.id === '7.2.15' && (bi === 0 || bi === 8 || bi === 13)) return;
             var lits = [];
             b.parts.forEach(function (pt) {
               if (pt && pt.v != null) {
@@ -1237,7 +1454,90 @@
               hitIdx = km; cur = km + 1; break;
             }
             if (hitIdx < 0) return;
-            var rawM = pRawAt(hitIdx), pm = 0, ci4 = 0, mk4 = 0;
+            var rawM = pRawAt(hitIdx);
+            /* 按 parts 结构回推并允许回溯：固定文字/勾选框必须完整对上；
+               用户的填空内容里出现「）」「个」等分隔文字时，选择能让整段解析完整结束的位置，
+               不再被第一个出现的分隔文字截断 */
+            var cbAtM = [], inAtM = [], cbSeenM = 0, inSeenM = 0, lastInM = -1;
+            b.parts.forEach(function (pt, pi) {
+              cbAtM[pi] = cbSeenM; inAtM[pi] = inSeenM;
+              if (!pt || pt.br) return;
+              if (pt.cb) cbSeenM++;
+              else if (pt.in) { inSeenM++; lastInM = pi; }
+            });
+            var nextKindM = function (pi) {
+              for (var pj = pi + 1; pj < b.parts.length; pj++) {
+                var np = b.parts[pj];
+                if (!np || np.br) continue;
+                if (np.cb) return { k: 'cb' };
+                if (np.v != null) {
+                  if (evNorm(np.v)) return { k: 'lit', v: np.v };
+                  continue;
+                }
+                if (np.in) return { k: 'in' };
+                return null;
+              }
+              return null;
+            };
+            var putValM = function (acc, pi, val) {
+              var vv = String(val == null ? '' : val).trim();
+              if (cleanImportValue(vv)) acc['m' + bi + '_' + inAtM[pi]] = vv;
+            };
+            var parseM = function (pi, pos, acc) {
+              if (pi >= b.parts.length) return rawM.slice(pos).trim() === '' ? acc : null;
+              var pt = b.parts[pi];
+              if (!pt || pt.br) return parseM(pi + 1, pos, acc);
+              if (pt.cb) {
+                var mcM = /[√□]/.exec(rawM.slice(pos));
+                var naM = {};
+                Object.keys(acc).forEach(function (k) { naM[k] = acc[k]; });
+                var nposM = pos;
+                if (mcM) {
+                  if (mcM[0] === '√') naM['mc' + bi + '_' + cbAtM[pi]] = true;
+                  nposM = pos + mcM.index + 1;
+                }
+                return parseM(pi + 1, nposM, naM);
+              }
+              if (pt.v != null) {
+                var hmM = findLitRaw(rawM, pt.v, pos);
+                if (!hmM) return null;
+                return parseM(pi + 1, hmM[1], acc);
+              }
+              if (!pt.in) return parseM(pi + 1, pos, acc);
+              var nkM = nextKindM(pi);
+              if (!nkM) {
+                var na2 = {};
+                Object.keys(acc).forEach(function (k) { na2[k] = acc[k]; });
+                putValM(na2, pi, rawM.slice(pos));
+                return parseM(pi + 1, rawM.length, na2);
+              }
+              if (nkM.k === 'in') return parseM(pi + 1, pos, acc);
+              var candsM = [];
+              if (nkM.k === 'cb') {
+                var reC = /[√□]/g; reC.lastIndex = pos; var mmC;
+                while ((mmC = reC.exec(rawM)) !== null) candsM.push(mmC.index);
+              } else {
+                candsM = findAllLitRaw(rawM, nkM.v, pos).map(function (h) { return h[0]; });
+              }
+              /* 最后一个填空：优先取靠后的分隔位置，避免正文中的单位/括号把值截断 */
+              if (pi === lastInM) candsM.reverse();
+              for (var ciM = 0; ciM < candsM.length; ciM++) {
+                var endM = candsM[ciM];
+                var na3 = {};
+                Object.keys(acc).forEach(function (k) { na3[k] = acc[k]; });
+                putValM(na3, pi, rawM.slice(pos, endM));
+                var gotOne = parseM(pi + 1, endM, na3);
+                if (gotOne) return gotOne;
+              }
+              return null;
+            };
+            var gotM = parseM(0, 0, {});
+            if (gotM) {
+              Object.keys(gotM).forEach(function (k) { got.ev[k] = gotM[k]; });
+              return;
+            }
+            /* 兜底：旧版或被手工改得不成完整结构的段落，仍按原来的顺序解析 */
+            var pm = 0, ci4 = 0, mk4 = 0;
             b.parts.forEach(function (pt, pi) {
               if (!pt || pt.br) return;
               if (pt.cb) {
@@ -1274,13 +1574,29 @@
             return;
           }
           if (b.t !== 'opts' || !b.items || !b.items.length) return;
-          var first = String(b.items[0]).replace(/[\s\u3000]/g, '');
+          var itemsN = b.items.map(evNorm);
+          var first = itemsN[0] || '';
+          /* 选项段必须按自己的题干定位，且整段只能由「√/□+选项」组成；
+             否则前面未勾选的「是/否」会误吃后面同样选项文本的 mix / opts 段。
+             Word 模板导出时把题干写在选项段开头（b.q 或最近的 p 段）。 */
+          var stemN = evNorm(b.q || lastEvP || '');
+          var shapeRe = new RegExp('^[、，,；;。:：\\s]*' +
+            itemsN.map(function (nit) {
+              var tailOpt = /^其他/.test(nit) ? '(?:[:：][\\s\\S]*)?' : '';
+              return '[√□]' + escRe(nit) + tailOpt;
+            }).join('[、，,；;]*') + '[。；;\\s]*$');
           var hit = '', hitRaw = '';
           for (var k2 = cur; k2 < rg[1]; k2++) {
             var tx = pText[k2];
             if (!tx) continue;
             if (first && tx.indexOf(first) < 0) continue;
             if (tx.indexOf('√') < 0 && tx.indexOf('□') < 0) continue;
+            var candOpts = tx;
+            if (stemN) {
+              var sIdxOpts = tx.indexOf(stemN);
+              if (sIdxOpts >= 0) candOpts = tx.slice(sIdxOpts + stemN.length);
+            }
+            if (!shapeRe.test(candOpts)) continue;
             hit = tx; hitRaw = pRawAt(k2); cur = k2 + 1; break;
           }
           if (!hit) return;
@@ -1328,7 +1644,7 @@
         var stopM = /\n\s*(?:\n|深圳市绿色建筑协会|一、|目录|编制)/.exec(rest);
         if (stopM) rest = rest.slice(0, stopM.index);
         var lines2 = rest.split('\n').map(function (ln) {
-          return ln.replace(/^[\s\u3000:：]+|[\s\u3000]+$/g, '');
+          return cleanImportValue(ln.replace(/^[\s\u3000:：]+|[\s\u3000]+$/g, ''));
         }).filter(Boolean);
         var vMulti = lines2.join('\n');
         if (!vMulti) return;
@@ -1337,7 +1653,7 @@
       } else {
         var nl = rest.indexOf('\n');
         if (nl >= 0) rest = rest.slice(0, nl);
-        var v = rest.replace(/^[\s\u3000:：]+|[\s\u3000]+$/g, '');
+        var v = cleanImportValue(rest.replace(/^[\s\u3000:：]+|[\s\u3000]+$/g, ''));
         if (!v) return;
         out.project[k] = v;
       }
@@ -1451,13 +1767,70 @@
 
   /* 导入历史报告：Word 是完整报告，按「覆盖」处理；PDF 只能还原控制项和
      段落选项，继续保留原报告里的得分/材料，避免把没解析到的内容清空。 */
+  /* 附件记录按“有内容的材料行”计数，不能按单元格计（一行 3 个字段仍算 1 条记录） */
+  function countAttRows(rows) {
+    var n = 0;
+    if (!Array.isArray(rows)) return 0;
+    rows.forEach(function (row) {
+      if (!Array.isArray(row)) return;
+      if (row.some(function (v) { return v != null && String(v).trim() !== ''; })) n++;
+    });
+    return n;
+  }
+  /* 判断一条解析出的条文是否含实际填写内容；空白模板导出的空对象/空附件/自动 0 总分不算 */
+  function clauseImportHasContent(got, id) {
+    if (!got || typeof got !== 'object') return false;
+    if (got.v === 'y' || got.v === 'n') return true;
+    if (got.tot != null && Number(got.tot) > 0) return true;
+    if (Array.isArray(got.s) && got.s.some(function (x) {
+      return x !== '' && x != null && isFinite(Number(x));
+    })) return true;
+    if (got.ev && typeof got.ev === 'object') {
+      var keys = Object.keys(got.ev);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i], ev = got.ev[k];
+        if (id === '5.2.2' && /^t\d+_\d+_0_1$/.test(k)) continue; /* 自动行序号不是用户填写内容 */
+        if (id === '6.2.3' && k === 'm2_0' && String(ev || '').replace(/\s/g, '') === '不大300') continue; /* 模板固定示例文字 */
+        if (ev === true) return true;
+        if (typeof ev === 'number' && isFinite(ev)) return true;
+        if (typeof ev === 'string' && cleanImportValue(ev)) return true;
+      }
+    }
+    if (got.mt && typeof got.mt === 'object' && Object.keys(got.mt).length) return true;
+    if (countAttRows(got.att) > 0) return true;
+    if (Array.isArray(got.tb724) && got.tb724.length) return true;
+    if (Array.isArray(got.tb728) && got.tb728.length) return true;
+    if (got.ins && typeof got.ins === 'object') {
+      var ik = Object.keys(got.ins);
+      for (var j = 0; j < ik.length; j++) {
+        if (Array.isArray(got.ins[ik[j]]) && got.ins[ik[j]].length) return true;
+      }
+    }
+    return false;
+  }
   function applyImported(r, full, opts, ctx) {
     ctx = ctx || {};
     var S = ctx.S, BY = ctx.BY, cs = ctx.cs, normScores = ctx.normScores, sanitizeState = ctx.sanitizeState,
       save = ctx.save, route = ctx.route, renderTopMid = ctx.renderTopMid, toast = ctx.toast,
-      updateTitle = ctx.updateTitle, renderTabs = ctx.renderTabs, refreshSaveTag = ctx.refreshSaveTag;
+      updateTitle = ctx.updateTitle, renderTabs = ctx.renderTabs, refreshSaveTag = ctx.refreshSaveTag,
+      clauseScore = ctx.clauseScore;
     if (!r) return; var silent = !!(opts && opts.silent);
     var replace = full !== false;
+    /* 解析阶段已判无效的文件，在套用入口再兜底拦一次：绝不先 S.c={} 再写入空结果清空当前项目 */
+    if (replace && r.valid === false) {
+      if (!silent && typeof toast === 'function') toast('无法导入：' + (r.error || '这份文件不是本软件导出的报告，当前项目未改动'));
+      return { error: r.error || 'invalid report' };
+    }
+    /* 结构校验通过但实际没有任何有效内容的空白模板/空 PDF，禁止覆盖或合并当前报告 */
+    var allowEmpty = !!(opts && opts.allowEmpty);
+    if (!allowEmpty) {
+      var impSum = importSummary(r, replace, ctx);
+      if (!impSum.hasContent) {
+        var emptyErr = replace ? '未识别到可导入的有效内容，不能覆盖当前报告' : '未识别到可合并的有效内容';
+        if (!silent && typeof toast === 'function') toast('无法导入：' + emptyErr + '，当前项目未改动');
+        return { error: emptyErr };
+      }
+    }
     var nImg = 0;
     if (replace) {
       S.project = {};
@@ -1487,10 +1860,11 @@
       });
       if (r.tech && Object.keys(r.tech).length) S.tech = r.tech;
     }
-    var nEv = 0, nCtl = 0, nScore = 0, nMt = 0, nAtt = 0;
+    var nEv = 0, nCtl = 0, nScore = 0, nMt = 0, nAtt = 0, manualQ = [];
     Object.keys(r.c || {}).forEach(function (id) {
       var got = r.c[id];
       if (!BY[id] || !got || typeof got !== 'object') return;
+      var c = BY[id];
       var cur = cs(id);
       if (!replace) {
         /* PDF 的部分还原：只覆盖真正命中的控制项和段落选项组；
@@ -1534,9 +1908,14 @@
       delete cur.ok;   /* 旧版控制项默认 ok:true 不再保留；报告里没勾达标/不达标就保持待确认 */
       if (got.v) nCtl++;
       cur.mt = got.mt ? Object.assign({}, got.mt) : {};
-      cur.att = Array.isArray(got.att) ? got.att.map(function (row) {
+      var attRowsImp = Array.isArray(got.att) ? got.att.map(function (row) {
         return Array.isArray(row) ? row.slice() : [];
       }) : [];
+      /* 回导缺失/空 att 时按模板最小行数补空行，保证界面有输入框和「＋」按钮 */
+      if (!attRowsImp.length) {
+        for (var ari = 0; ari < (c.mr || 6); ari++) attRowsImp.push(['', '', '']);
+      }
+      cur.att = attRowsImp;
       /* 多栋楼分表与界面新增行：之前只拷 s/ev/v/mt/att，导入的分表在落盘时会被丢掉，
          界面上只剩主表，看起来像“没导进来”。 */
       if (Array.isArray(got.tb724)) cur.tb724 = got.tb724.slice(); else delete cur.tb724;
@@ -1554,10 +1933,23 @@
       } else delete cur.ins;
       if (got.s) nScore += got.s.filter(function (x) { return x !== '' && x != null && Number(x) > 0; }).length;
       if (got.mt) nMt += Object.keys(got.mt).length;
-      if (got.att) got.att.forEach(function (row) {
-        (row || []).forEach(function (v) { if (v) nAtt++; });
-      });
+      if (got.att) nAtt += countAttRows(got.att);
+      if (got.tot != null && c.type !== 'control' && c.type !== 'note' && !c.preNo) {
+        manualQ.push({ id: id, v: got.tot });
+      }
     });
+    /* Word 里条文总分格写的是 clauseScore（可能来自得分表手选 q）；
+       明细格只还原了逐款得分，若总分与明细自动算分不同，要恢复手选覆盖值，避免手选分回导后丢失。 */
+    if (manualQ.length && typeof clauseScore === 'function') {
+      manualQ.forEach(function (mq) {
+        var cc = BY[mq.id], st2 = S.c[mq.id];
+        if (!cc || !st2) return;
+        var auto = clauseScore(mq.id);
+        if (Math.abs(auto - mq.v) < 0.01) return;
+        st2.q = String(mq.v);
+        st2.ql = 'q';
+      });
+    }
     normScores(S);
     sanitizeState(S);
     save(); route(); renderTopMid();
@@ -1571,11 +1963,164 @@
   }
 
 
+  /* 导入前差异：只比较当前打开项目与待导入报告，不修改任何状态 */
+  function diffNormText(v) {
+    return String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[ \t\u00A0\u3000]+/g, ' ').replace(/^\s+|\s+$/g, '');
+  }
+  function diffEvMap(ev, id) {
+    var out = {};
+    if (!ev || typeof ev !== 'object') return out;
+    Object.keys(ev).sort().forEach(function (k) {
+      if (id === '5.2.2' && /^t\d+_\d+_0_1$/.test(k)) return;
+      if (id === '6.2.3' && k === 'm2_0' && String(ev[k] || '').replace(/\s/g, '') === '不大300') return;
+      var v = ev[k];
+      if (v === false || v == null || v === '') return;
+      if (typeof v === 'string') {
+        var s = diffNormText(cleanImportValue(v));
+        if (s) out[k] = s;
+      } else if (typeof v === 'number' && isFinite(v)) out[k] = v;
+      else if (v === true) out[k] = true;
+    });
+    return out;
+  }
+  function diffScoreArr(arr) {
+    if (!Array.isArray(arr)) return [];
+    var out = [], last = -1;
+    arr.forEach(function (x, i) {
+      var v = '';
+      if (x !== '' && x != null && isFinite(Number(x))) v = String(Number(x));
+      else if (x !== '' && x != null) v = diffNormText(x);
+      out[i] = v;
+      if (v !== '') last = i;
+    });
+    return out.slice(0, last + 1);
+  }
+  function diffAttRows(rows) {
+    var out = [];
+    if (!Array.isArray(rows)) return out;
+    rows.forEach(function (row) {
+      if (!Array.isArray(row)) return;
+      var r = row.map(function (x) { return diffNormText(cleanImportValue(x)); });
+      if (r.some(function (x) { return x !== ''; })) out.push(r);
+    });
+    return out;
+  }
+  function diffMtMap(mt) {
+    var out = {};
+    if (!mt || typeof mt !== 'object') return out;
+    Object.keys(mt).sort().forEach(function (k) {
+      var v = diffNormText(cleanImportValue(mt[k]));
+      if (v) out[k] = v;
+    });
+    return out;
+  }
+  function diffClauseSig(st, id) {
+    if (!st || typeof st !== 'object') return '';
+    var v = (st.v === 'y' || st.v === 'n') ? st.v : '';
+    var s = diffScoreArr(st.s);
+    var ev = diffEvMap(st.ev, id);
+    var mt = diffMtMap(st.mt);
+    var att = diffAttRows(st.att);
+    var tb = [];
+    ['tb724', 'tb728'].forEach(function (k) {
+      if (Array.isArray(st[k]) && st[k].length) {
+        tb.push([k, st[k].map(function (x) { return diffNormText(x && typeof x === 'object' ? JSON.stringify(x) : x); })]);
+      }
+    });
+    if (!v && !s.length && !Object.keys(ev).length && !Object.keys(mt).length && !att.length && !tb.length) return '';
+    return JSON.stringify({ v: v, s: s, ev: ev, mt: mt, att: att, tb: tb });
+  }
+  function diffHitSig(st, id, groups) {
+    var ev = diffEvMap(st && st.ev, id), out = {};
+    Object.keys(ev).forEach(function (k) {
+      var m = /^o(\d+)_/.exec(k);
+      if (m && groups[m[1]]) out[k] = ev[k];
+    });
+    return JSON.stringify(out);
+  }
+  function diffImpScore(c, got, full) {
+    if (!full || !c || c.type === 'control' || c.type === 'note' || c.preNo) return null;
+    if (got && got.tot != null && isFinite(Number(got.tot))) return Math.round(Number(got.tot) * 10) / 10;
+    if (got && Array.isArray(got.s)) {
+      var sum = 0, any = false;
+      got.s.forEach(function (x) {
+        if (x !== '' && x != null && isFinite(Number(x))) { any = true; sum += Number(x); }
+      });
+      if (any) return Math.round(sum * 10) / 10;
+    }
+    return 0;
+  }
+  function importDiff(r, full, ctx) {
+    ctx = ctx || {};
+    var S = ctx.S || {}, BY = ctx.BY || {}, CS = ctx.CS || Object.keys(BY).map(function (id) { return BY[id]; });
+    var curC = S.c || {}, inC = (r && r.c) || {};
+    var out = { added: [], modified: [], deleted: [], entries: [] };
+    function curScoreOf(c, id) {
+      if (!c || c.type === 'control' || c.type === 'note' || c.preNo) return null;
+      try {
+        if (typeof ctx.clauseExportScore === 'function') return ctx.clauseExportScore(id);
+        if (typeof ctx.clauseScore === 'function') return ctx.clauseScore(id);
+      } catch (e) { }
+      return 0;
+    }
+    function pushEntry(kind, c, id, cur, got, curScore, impScore, partial) {
+      var e = {
+        kind: kind, id: id, title: c.title || '', curScore: curScore, impScore: impScore,
+        curCtl: c.type === 'control' ? (cur && (cur.v === 'y' || cur.v === 'n') ? cur.v : '') : null,
+        impCtl: c.type === 'control' && got && (got.v === 'y' || got.v === 'n') ? got.v : null,
+        partial: !!partial
+      };
+      if (kind === 'add') out.added.push(e);
+      else if (kind === 'del') out.deleted.push(e);
+      else out.modified.push(e);
+    }
+    CS.forEach(function (c) {
+      if (!c || !c.id) return;
+      var id = c.id, cur = curC[id] || {}, got = inC[id];
+      if (!full) {
+        /* PDF 只合并真正命中的控制项和选项组，其余条文、得分、材料保留 */
+        if (!got || typeof got !== 'object') return;
+        var hitGroups = got.__hit && got.__hit.groups && typeof got.__hit.groups === 'object' ? got.__hit.groups : {};
+        var gKeys = Object.keys(hitGroups);
+        var ctlHit = (c.type === 'control' && (got.v === 'y' || got.v === 'n'));
+        if (!ctlHit && !gKeys.length) return;
+        var ctlChanged = ctlHit && (cur.v || '') !== got.v;
+        var evChanged = false;
+        if (gKeys.length) evChanged = diffHitSig(cur, id, hitGroups) !== diffHitSig(got, id, hitGroups);
+        if (!ctlChanged && !evChanged) return;
+        var curSigP = diffClauseSig(cur, id);
+        var curScP = curScoreOf(c, id);
+        var curHasP = !!(curSigP || (curScP != null && curScP > 0));
+        pushEntry(curHasP ? 'mod' : 'add', c, id, cur, got, curScP, null, true);
+        return;
+      }
+      var curSig = diffClauseSig(cur, id);
+      var curSc = curScoreOf(c, id);
+      var curHas = !!(curSig || (curSc != null && curSc > 0));
+      var impHas = !!(got && typeof got === 'object' && clauseImportHasContent(got, id));
+      if (!curHas && !impHas) return;
+      if (impHas && !curHas) {
+        pushEntry('add', c, id, cur, got, curSc, diffImpScore(c, got, full));
+        return;
+      }
+      if (curHas && !impHas) {
+        pushEntry('del', c, id, cur, got, curSc, null);
+        return;
+      }
+      var impSig = diffClauseSig(got, id);
+      var impSc = diffImpScore(c, got, full);
+      var scoreChanged = curSc != null && impSc != null && Math.abs(Number(curSc) - Number(impSc)) >= 0.01;
+      if (curSig !== impSig || scoreChanged) pushEntry('mod', c, id, cur, got, curSc, impSc);
+    });
+    out.entries = out.added.concat(out.modified, out.deleted);
+    return out;
+  }
+
   /* 导入预览统计：不修改任何状态，只把解析结果汇总给用户确认 */
   function importSummary(r, full, ctx) {
     ctx = ctx || {};
-    var BY = ctx.BY;
-    var sum = { fields: 0, clauses: 0, ctlY: 0, ctlN: 0, ev: 0, score: 0, mt: 0, att: 0, scene: 0, tb724: 0, tb728: 0, ins: 0, dupName: 0 };
+    var BY = ctx.BY || {};
+    var sum = { fields: 0, clauses: 0, ctlY: 0, ctlN: 0, ev: 0, score: 0, mt: 0, att: 0, scene: 0, tb724: 0, tb728: 0, ins: 0, dupName: 0, tech: 0, hasContent: false };
     if (full && r && r.scene && typeof r.scene === 'object') {
       ['img1', 'img2'].forEach(function (k) {
         var im = r.scene[k];
@@ -1584,42 +2129,56 @@
     }
     var P = (r && r.project) || {};
     Object.keys(P).forEach(function (k) {
-      if (P[k] != null && String(P[k]).trim() !== '') sum.fields++;
+      if (cleanImportValue(P[k])) sum.fields++;
+    });
+    var tech = (r && r.tech) || {};
+    Object.keys(tech).forEach(function (k) {
+      var t = tech[k];
+      if (!t || typeof t !== 'object') return;
+      if (cleanImportValue(t.a) || cleanImportValue(t.b)) sum.tech++;
     });
     Object.keys((r && r.c) || {}).forEach(function (id) {
       var got = r.c[id];
       if (!BY[id] || !got || typeof got !== 'object') return;
       var hit = got.__hit && typeof got.__hit === 'object' ? got.__hit : null;
       var hitGroups = hit && hit.groups && typeof hit.groups === 'object' ? hit.groups : {};
-      if (!full && !(got.v === 'y' || got.v === 'n') && !Object.keys(hitGroups).length) return;
-      sum.clauses++;
-      if (got.v === 'y') sum.ctlY++;
-      else if (got.v === 'n') sum.ctlN++;
       if (!full) {
+        if (!(got.v === 'y' || got.v === 'n') && !Object.keys(hitGroups).length) return;
+        sum.clauses++;
+        if (got.v === 'y') sum.ctlY++;
+        else if (got.v === 'n') sum.ctlN++;
         Object.keys(got.ev || {}).forEach(function (k) {
           var km = /^o(\d+)_/.exec(k);
           if (km && hitGroups[km[1]]) sum.ev++;
         });
         return;
       }
+      if (!clauseImportHasContent(got, id)) return;
+      sum.clauses++;
+      if (got.v === 'y') sum.ctlY++;
+      else if (got.v === 'n') sum.ctlN++;
       var dd = got.__dup || {};
+      if (got.ev) sum.ev += Object.keys(got.ev).length;
       sum.tb724 += dd.tb724 || 0;
       sum.tb728 += dd.tb728 || 0;
       sum.ins += dd.ins || 0;
       sum.dupName += dd.dupName || 0;
       if (Array.isArray(got.s)) sum.score += got.s.filter(function (x) { return x !== '' && x != null && Number(x) > 0; }).length;
       if (got.mt) sum.mt += Object.keys(got.mt).length;
-      if (Array.isArray(got.att)) got.att.forEach(function (row) {
-        (row || []).forEach(function (v) { if (v) sum.att++; });
-      });
+      if (Array.isArray(got.att)) sum.att += countAttRows(got.att);
     });
+    sum.hasContent = !!(sum.fields || sum.tech || sum.clauses || sum.ctlY || sum.ctlN || sum.ev || sum.score ||
+      sum.mt || sum.att || sum.scene || sum.tb724 || sum.tb728 || sum.ins);
     return sum;
   }
 
 
+  function currentStdId() {
+    return (window.GBWindowContext && window.GBWindowContext.stdId) || window.GB_STD_ID || 'gb50378-2024';
+  }
   function serializeOf(st, view) {
     return JSON.stringify({
-      app: 'gbrpt', v: 1, savedAt: new Date().toISOString(),
+      app: 'gbrpt', stdId: currentStdId(), v: 1, savedAt: new Date().toISOString(),
       project: st.project, c: st.c, tech: st.tech || {},
       scene: st.scene || {},
       view: view || undefined          /* 保存时停留的页面，只跟着这份文件走 */
@@ -1629,6 +2188,12 @@
   function parseReport(text) {
     var d = JSON.parse(text);
     if (!d || d.app !== 'gbrpt') throw new Error('不是本系统的项目文件（.gbr）');
+    var cur = currentStdId();
+    var sid = (typeof d.stdId === 'string' && d.stdId.trim()) ? d.stdId.trim() : 'gb50378-2024';
+    if (sid !== cur) {
+      var nm = (window.GBWindowContext && window.GBWindowContext.standard && window.GBWindowContext.standard.shortName) || cur;
+      throw new Error('这份 .gbr 报告属于规范「' + sid + '」，不能在当前规范窗口（' + nm + '）中打开');
+    }
     return {
       project: d.project || {}, c: d.c || {}, tech: d.tech || {}, file: '',
       scene: d.scene || {},
@@ -1643,6 +2208,7 @@
     parsePdfReport: parsePdfReport,
     applyImported: applyImported,
     importSummary: importSummary,
+    importDiff: importDiff,
     serializeOf: serializeOf,
     parseReport: parseReport,
     _unescXml: unescXml

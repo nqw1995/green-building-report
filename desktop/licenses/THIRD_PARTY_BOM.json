@@ -1,0 +1,64 @@
+{
+  "product": "绿色建筑自评估报告",
+  "version": "1.1.0",
+  "generatedAt": "2026-12-28",
+  "components": [
+    {
+      "name": "@mlightcad/libredwg-web",
+      "version": "0.9.10",
+      "license": "GPL-3.0",
+      "author": "MLight Lee <mlight.lee@outlook.com>",
+      "source": "https://github.com/mlightcad/libredwg-web",
+      "sourceArchive": "https://registry.npmjs.org/@mlightcad/libredwg-web/-/libredwg-web-0.9.10.tgz",
+      "licenseFile": "licenses/GPL-3.0.txt",
+      "noticeFile": "licenses/THIRD_PARTY_NOTICES.txt",
+      "bundledIn": "app.asar/node_modules/@mlightcad/libredwg-web (wasm 解包至 app.asar.unpacked)",
+      "modified": false,
+      "correspondingSourceOffer": "上游仓库 / npm 0.9.10 源码包；公开地址不可用时，分发后三年内可向发布者索取对应源码副本"
+    },
+    {
+      "name": "electron",
+      "version": "33.2.0",
+      "license": "MIT",
+      "copyright": "Copyright (c) Electron contributors; Copyright (c) 2013-2020 GitHub Inc.",
+      "source": "https://github.com/electron/electron",
+      "licenseFile": "licenses/Electron-LICENSE.txt"
+    },
+    {
+      "name": "pdfjs-dist (PDF.js)",
+      "version": "3.11.174",
+      "license": "Apache-2.0",
+      "copyright": "Copyright 2012 Mozilla Foundation",
+      "source": "https://github.com/mozilla/pdf.js",
+      "licenseFile": "licenses/PDFJS-LICENSE.txt",
+      "bundledIn": "lib/pdfjs/pdf.min.js, lib/pdfjs/pdf.worker.min.js"
+    },
+    {
+      "name": "jszip",
+      "version": "3.10.2",
+      "license": "MIT OR GPL-3.0",
+      "licenseUsed": "MIT",
+      "copyright": "Copyright (c) 2009-2016 Stuart Knightley",
+      "source": "https://github.com/Stuk/jszip",
+      "licenseFile": "licenses/JSZip-LICENSE.txt",
+      "bundledIn": "lib/jszip.min.js"
+    },
+    {
+      "name": "word-extractor",
+      "version": "1.0.4",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2016-2021 Stuart Watt",
+      "source": "https://github.com/morungos/node-word-extractor",
+      "licenseFile": "licenses/word-extractor-LICENSE.txt",
+      "bundledIn": "lib/word-extractor",
+      "bundledDependencies": [
+        { "name": "buffer-crc32", "version": "0.2.13", "license": "MIT" },
+        { "name": "fd-slicer", "version": "1.1.0", "license": "MIT" },
+        { "name": "pend", "version": "1.2.0", "license": "MIT" },
+        { "name": "saxes", "version": "5.0.1", "license": "ISC" },
+        { "name": "xmlchars", "version": "2.2.0", "license": "MIT" },
+        { "name": "yauzl", "version": "2.10.0", "license": "MIT" }
+      ]
+    }
+  ]
+}

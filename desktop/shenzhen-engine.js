@@ -134,25 +134,6 @@ function fillBlankRuns(pRaw, values) {
   return { raw: out, filled };
 }
 
-/* 在当前 run 内替换子串；跨 run 时降级成整段重建 */
-function replaceParaSubstr(pRaw, search, repl) {
-  if (!search) return pRaw;
-  const runs = paraRuns(pRaw);
-  for (const r of runs) {
-    if (r.text.indexOf(search) >= 0) {
-      const nt = r.text.replace(search, repl);
-      return pRaw.slice(0, r.start) + setRunText(r.raw, nt) + pRaw.slice(r.end);
-    }
-  }
-  const full = segText(pRaw);
-  if (full.indexOf(search) >= 0) return setParaText(pRaw, full.replace(search, repl));
-  return pRaw;
-}
-function tickOption(pRaw, option) {
-  if (!option) return pRaw;
-  return replaceParaSubstr(pRaw, '□' + option, '☑' + option);
-}
-
 /* 表格行 / 单元格 */
 function rowRanges(tblRaw) {
   const rows = [];
@@ -226,13 +207,13 @@ const MAT_RULES = [
   { re: /土壤氡|氡/, keys: ['土壤氡', '氡浓度', '氡检测', '氡'] },
   { re: /勘察/, keys: ['勘察', '岩土'] },
   { re: /地形图/, keys: ['地形图'] },
-  { re: /实验室检验报告|检测报告/, keys: ['实验室', '检验报告', '检测报告'] },
-  { re: /隔声性能分析报告|隔声分析/, keys: ['隔声性能分析报告', '隔声分析报告', '隔声性能分析', '分析报告'] },
+  { re: /实验室检验报告|检测报告/, keys: ['实验室', '检验报告', '隔声检测报告', '隔声性能检测报告'] },
+  { re: /隔声性能分析报告|隔声分析/, keys: ['隔声性能分析报告', '隔声分析报告', '隔声性能分析', '隔声检测报告', '隔声性能检测报告'] },
   { re: /隔声|声环境/, keys: ['隔声', '声学'] },
   { re: /空气质量|空气污染|预评估/, keys: ['空气质量', '空气污染', '污染物', '预评估'] },
   { re: /节能计算/, keys: ['节能计算', '热工计算', '节能报告', '能耗计算'] },
   { re: /负荷计算/, keys: ['负荷计算'] },
-  { re: /能耗模拟|能耗计算/, keys: ['能耗模拟', '能耗计算', '能耗'] },
+  { re: /能耗模拟|能耗计算/, keys: ['能耗模拟', '能耗计算'] },
   { re: /碳排放/, keys: ['碳排放', '碳排'] },
   { re: /绿色建材/, keys: ['绿色建材', '建材应用'] },
   { re: /概预算|预算清单/, keys: ['概预算', '预算清单', '工程预算'] },
@@ -553,6 +534,15 @@ async function fillBuffer(templateBuf, data) {
   }
   if (transforms.some(Boolean)) xml = rebuildBlocks(xml, blocks, transforms);
   zip.file('word/document.xml', xml);
+  /* 专篇模板自带修订模式开关时，导出件打开会进入修订模式；导出结果统一关闭 trackRevisions */
+  try {
+    const stFile = zip.file('word/settings.xml');
+    if (stFile) {
+      const sx = await stFile.async('string');
+      const nx = sx.replace(/<w:trackRevisions\b[^>]*\/>/gi, '').replace(/<w:trackRevisions\b[^>]*>[\s\S]*?<\/w:trackRevisions>/gi, '');
+      if (nx !== sx) zip.file('word/settings.xml', nx);
+    }
+  } catch (eSt) { }
   const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
   /* 自检：输出必须还能被 JSZip 正常打开并含 document.xml */
   const z2 = await zipSafe.loadZipSafe(buf, zipSafe.LIMITS.EXTRACT);

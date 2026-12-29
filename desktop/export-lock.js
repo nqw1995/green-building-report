@@ -67,16 +67,27 @@ function safeUniqueTarget(target, used) {
   return path.join(dir, EXPORT_UTIL.uniquePathFor(dir, base, used));
 }
 
+/* 主进程跨窗口导出互斥：所有导出入口都排进同一个队列，避免两个窗口同时写同一目录/文件。 */
+let exportTail = Promise.resolve();
+function runExportExclusive(task) {
+  if (typeof task !== 'function') throw new TypeError('runExportExclusive 需要函数');
+  const run = exportTail.then(function () { return task(); });
+  exportTail = run.then(function () { }, function () { });
+  return run;
+}
+
 /* 把已经生成好的内容写到 target：
    - data 可以是 Buffer/string，也可以是返回 Promise 的工厂函数；工厂只在首次需要时调用一次，
      这样重试/自动改名都不会重新生成整份报告。
    - opts.prompt(outPath, info) 返回 Promise<'retry'|'rename'|'cancel'>。
    - opts.write(outPath, data) 默认用 atomic-write；失败若为占用错误会进入重试弹窗。
+   - opts.used 传入批量导出已占用的文件名集合（小写 Set），自动改名时避开同批其他报告。
    返回 { ok:true, path, renamed } 或 { ok:false, canceled:true }。 */
 async function writeWithOccupancyPrompt(target, data, opts) {
   const o = opts || {};
   const write = o.write || function (p, d) { require('./atomic-write.js').writeFileAtomicSync(p, d); };
   const prompt = o.prompt;
+  const used = o.used || null;
   if (typeof prompt !== 'function') throw new Error('缺少占用处理回调');
   let outPath = path.resolve(String(target || ''));
   if (!target) throw new Error('导出路径无效');
@@ -99,7 +110,7 @@ async function writeWithOccupancyPrompt(target, data, opts) {
     const choice = await prompt(outPath, info);
     if (choice === 'cancel') return { ok: false, canceled: true };
     if (choice === 'rename') {
-      outPath = safeUniqueTarget(outPath);
+      outPath = safeUniqueTarget(outPath, used);
       renamed = true;
     }
     /* retry：重新检测并尝试写入 */
@@ -114,5 +125,6 @@ module.exports = {
   findWordLock: findWordLock,
   detectDocxLock: detectDocxLock,
   safeUniqueTarget: safeUniqueTarget,
+  runExportExclusive: runExportExclusive,
   writeWithOccupancyPrompt: writeWithOccupancyPrompt
 };

@@ -1,0 +1,20 @@
+{
+  "id": "gb50878-2013",
+  "name": "GB/T 50878-2013（绿色工业建筑评价标准）· 设计阶段",
+  "shortName": "GB/T 50878",
+  "title": "绿色工业建筑评价标准",
+  "scripts": [
+    "standards/gb50878-2013/data.js",
+    "standards/gb50878-2013/ind-score.js",
+    "standards/gb50878-2013/ind-state.js",
+    "standards/gb50878-2013/report-io-ind.js",
+    "standards/gb50878-2013/rules.js"
+  ],
+  "main": "standards/gb50878-2013/ind-app.js",
+  "docSignatures": [
+    "GB/T 50878-2013",
+    "GB/T 50878",
+    "50878-2013",
+    "绿色工业建筑评价标准"
+  ]
+}

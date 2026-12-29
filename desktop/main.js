@@ -13,15 +13,48 @@ const crypto = require('crypto');
 const https = require('https');
 const netGuard = require('./net-guard.js');
 const STABILITY = require('./stability.js');
+const PROJECT_SAVE = require('./project-save.js');
 const EXPORT_UTIL = require('./export-util.js');
 const EXPORT_LOCK = require('./export-lock.js');
 const TEMPLATE_STORE = require('./template-store.js');
 const TEMPLATE_ENGINE = require('./template-engine.js');
-const { writeFileAtomicSync: writeFileAtomic } = require('./atomic-write.js');
+const TOC_UPDATE = require('./toc-update.js');
+const { writeFileAtomicSync: writeFileAtomic, writeFileAtomic: writeFileAtomicAsync } = require('./atomic-write.js');
+const STANDARDS = require('./standards.js');
+const WIN_POLICY = require('./win-policy.js');
+const CLOSE_POLICY = require('./close-policy.js');
+const SECRET_POLICY = require('./secret-policy.js');
+const AUTOSAVE_GUARD = require('./autosave-guard.js');
+const SHARED_PREFS = require('./shared-prefs.js');
+const { createPathCaps } = require('./path-caps.js');
+const PATH_CAP = createPathCaps();
+const DEFAULT_STD_ID = STANDARDS.DEFAULT_STD_ID;
 
-function activeExportTemplate(kind) {
-  try { return TEMPLATE_STORE.getActiveTemplate(app.getPath('userData'), kind); }
+/* 每个规范的模板/存档根目录：50378 保留原 userData 根路径兼容老数据，其他规范放 standards/<stdId>/ 下 */
+function stdDataRoot(stdId) {
+  const base = app.getPath('userData');
+  const sid = STANDARDS.normalizeId(APP_DIR, stdId);
+  return sid === DEFAULT_STD_ID ? base : path.join(base, 'standards', sid);
+}
+function activeExportTemplate(kind, stdId) {
+  try { return TEMPLATE_STORE.getActiveTemplate(stdDataRoot(stdId), kind); }
   catch (e) { return { id: 'builtin', name: '内置模板', builtin: true }; }
+}
+/* 50378 专用导出 IPC 的规范守卫：工业等其它规范窗口与 50378 共用同一份 preload，
+   必须在主进程按窗口规范拒绝，不能只靠隐藏菜单。 */
+function defaultStdDenied(w) {
+  if (!w || w.isDestroyed()) return { ok: false, error: '当前窗口无效，已拒绝操作' };
+  const m = STANDARDS.get(APP_DIR, w.__stdId);
+  if (!m || m.id !== DEFAULT_STD_ID) return { ok: false, error: '当前窗口不是绿色建筑评价标准（GB/T 50378）规范窗口，不支持该操作' };
+  return null;
+}
+/* 模板库是多规范共用的本机能力：每个规范按 stdDataRoot(w.__stdId) 独立存模板，
+   只拒绝没有绑定有效规范窗口的调用，不能再用 50378 守卫挡掉工业模板上传。 */
+function templateStdDenied(w) {
+  if (!w || w.isDestroyed()) return { ok: false, error: '当前窗口无效，已拒绝操作' };
+  const m = STANDARDS.get(APP_DIR, w.__stdId);
+  if (!m) return { ok: false, error: '当前窗口规范无效，已拒绝操作' };
+  return null;
 }
 
 const ROOT = __dirname;
@@ -32,6 +65,10 @@ const APP_DIR = app.isPackaged ? path.join(ROOT, 'app') : path.join(ROOT, '..', 
    以前是 60 / 80 / 120MB 三套，一份 100MB 的报告能存能备份，却打不开也恢复不了。 */
 const MAX_REPORT_FILE = 120 * 1024 * 1024;
 const MAX_TEXT_FILE = MAX_REPORT_FILE;   /* .gbr / 备份等文本文件上限 */
+/* 范例库批量上传：一次选择文件数量 / 总大小上限，避免多选大文件把主进程内存和 IPC 撑爆 */
+const SNIPPET_PICK_MAX_FILES = 20;
+const SNIPPET_PICK_MAX_BYTES = 200 * 1024 * 1024;
+const SNIPPET_PICK_JOBS = new Map();
 const ICON = path.join(ROOT, 'build', 'icon.ico');
 const SMOKE = process.env.GB_SMOKE || '';
 
@@ -135,12 +172,43 @@ const ipcMain = {
   }
 };
 
-let win = null;                 /* 主窗口（界面记忆、更新只针对它） */
+let win = null;                 /* 最近聚焦的窗口（只用于对话框父窗口/更新提示/冒烟，不再代表唯一主窗） */
 const wins = new Set();         /* 所有窗口 */
 let winSeq = 0;                 /* 窗口序号（也用于新窗口的独立分区） */
-let primaryAssigned = false;    /* 第一个窗口才是主窗口；主窗口关掉后新开的副窗口不能篡夺界面记忆 */
-const pendingContent = new Map(); /* 新窗口待载入的文件内容（拿不到路径时用） */
+let loadGenSeq = 0;             /* 窗口加载世代：创建/切规范/复用重载各递增一次，拒绝旧页面迟到的自动存档 */
 
+/* 标准包相关辅助：窗口规范 ID 只信主进程绑定的 w.__stdId，不接受渲染层传参越权 */
+function manifestOf(stdId) { return STANDARDS.get(APP_DIR, stdId) || STANDARDS.get(APP_DIR, DEFAULT_STD_ID); }
+function publicStandard(m) {
+  if (!m) return null;
+  function strList(arr) { return Array.isArray(arr) ? arr.slice() : []; }
+  return {
+    id: m.id, name: m.name, shortName: m.shortName, title: m.title,
+    scripts: strList(m.scripts),
+    dataParts: strList(m.dataParts), ruleParts: strList(m.ruleParts),
+    appParts: strList(m.appParts), industrialParts: strList(m.industrialParts),
+    main: m.main || ''
+  };
+}
+function windowContext(w) {
+  const m = manifestOf(w && w.__stdId);
+  return {
+    stdId: m ? m.id : DEFAULT_STD_ID,
+    wid: (w && w.__wid) || 0,
+    loadGen: Number((w && w.__loadGen) || 0),
+    persist: !!(w && w.__persist),
+    defaultSession: !!(w && w.__defaultSession),
+    prefs: sharedPrefsSnapshot(),
+    standard: publicStandard(m)
+  };
+}
+function stdWindowTitle(sd, fallback) {
+  return '绿色建筑自评估报告 - ' + ((sd && (sd.shortName || sd.id)) || fallback || DEFAULT_STD_ID);
+}
+function fallbackContext() {
+  const m = manifestOf(DEFAULT_STD_ID);
+  return { stdId: DEFAULT_STD_ID, wid: 0, loadGen: 0, persist: false, standard: publicStandard(m) };
+}
 /* 校验 IPC 发送方：必须是已登记的 BrowserWindow 主框架，且 URL 精确为本应用 index.html。
    即使页面被额外注入 iframe 或导航到别的本地文件，也拿不到文件/更新/模型调用权限。 */
 function isTrustedIpcSender(e) {
@@ -191,13 +259,51 @@ function assertSafeReportTarget(target) {
   }
   return abs;
 }
+/* 主进程路径 capability：只有系统对话框、preload 验证过的真实拖拽文件、系统启动参数
+   交给主进程的路径才登记；渲染层回传路径时先查表，不再无条件信任。 */
+function grantFileCap(p) {
+  try { return PATH_CAP.grantFile(assertLocalPath(p, '文件')); } catch (e) { return ''; }
+}
+function grantDirCap(p) {
+  try { return PATH_CAP.grantDir(assertLocalPath(p, '文件夹')); } catch (e) { return ''; }
+}
+function requireFileCap(p, label) {
+  const abs = assertLocalPath(p, label || '文件');
+  if (!PATH_CAP.hasFile(abs)) throw new Error('未授权的文件访问：请通过“选择文件”或拖拽选择' + (label || '文件'));
+  return abs;
+}
+function requireDirCap(p, label) {
+  const abs = assertLocalPath(p, label || '文件夹');
+  if (!PATH_CAP.hasDir(abs)) throw new Error('未授权的文件夹访问：请通过“选择文件夹”或导出文件夹浏览进入' + (label || '文件夹'));
+  return abs;
+}
+/* preload 的 pathOf(file)/pathsOf(files) 只在拿到真实 File 路径时登记，防止渲染层凭空伪造路径。
+   这里不做同步 fs.statSync：拖拽事件调用方不等回复，慢盘/网络盘/批量文件不能阻塞主进程；
+   真正的读取入口会再检查文件是否存在、是否为普通文件。 */
+ipcMain.on('path:grant', (e, filePath) => {
+  try {
+    const abs = assertLocalPath(String(filePath || ''), '文件');
+    if (abs) PATH_CAP.grantFile(abs);
+  } catch (err) { }
+});
 
 /* ===== 跨窗口文件占用锁 + 保存前 mtime 校验 =====
    openFileLocks: 规范化路径 -> { wid, path, mtimeMs, size }；windowFileLocks: 窗口 webContents.id -> Set(路径键)。
    同一文件同时只允许一个窗口持有；保存时若文件被外部程序改过，拒绝覆盖并提示另存为或重新打开。 */
 const openFileLocks = new Map();
 const windowFileLocks = new Map();
-function lockOwnerKey(wid) { return wid; }
+/* 同一路径的异步保存/恢复排队执行，避免两次保存同时 await 备份/写盘时互相覆盖或交叉读旧文件 */
+const saveQueues = new Map();
+function withSaveQueue(key, task) {
+  const prev = saveQueues.get(key) || Promise.resolve();
+  const p = prev.then(task, task);
+  const tail = p.then(function () { }, function () { });
+  saveQueues.set(key, tail);
+  tail.then(function () {
+    if (saveQueues.get(key) === tail) saveQueues.delete(key);
+  });
+  return p;
+}
 function releaseWindowLocks(wid) {
   const set = windowFileLocks.get(wid);
   if (set) {
@@ -258,11 +364,14 @@ function winList() {
   const list = [];
   wins.forEach((w) => {
     if (!w || w.isDestroyed()) return;
+    const m = manifestOf(w.__stdId);
     list.push({
       id: w.__wid || 0,
       label: w.__label || '未命名报告',
       file: w.__file || '',
-      primary: !!w.__rememberUi
+      stdId: m ? m.id : DEFAULT_STD_ID,
+      stdName: m ? m.shortName : '',
+      persist: !!w.__persist
     });
   });
   list.sort((a, b) => a.id - b.id);
@@ -280,26 +389,103 @@ function winById(id) {
   wins.forEach((w) => { if (w && !w.isDestroyed() && w.__wid === id) hit = w; });
   return hit;
 }
+function liveWinsOfStd(stdId) {
+  const out = [];
+  wins.forEach((w) => { if (WIN_POLICY.isLiveWindow(w) && w.__stdId === stdId) out.push(w); });
+  out.sort((a, b) => (Number(!!b.__persist) - Number(!!a.__persist)) || ((a.__wid || 0) - (b.__wid || 0)));
+  return out;
+}
+function findStdWindow(stdId, preferFocus) {
+  const list = liveWinsOfStd(stdId);
+  if (!list.length) return null;
+  const f = BrowserWindow.getFocusedWindow();
+  if (preferFocus && f && list.indexOf(f) >= 0) return f;
+  return list[0];
+}
+function hasPersistWindow(stdId) {
+  return liveWinsOfStd(stdId).some(function (w) { return !!w.__persist; });
+}
+function focusWindow(w) {
+  if (!w || w.isDestroyed()) return false;
+  try {
+    if (w.isMinimized()) w.restore();
+    if (!w.isVisible()) w.show();
+    w.focus();
+  } catch (e) { }
+  return true;
+}
+function rememberLastStd(stdId) {
+  const sid = STANDARDS.normalizeId(APP_DIR, stdId);
+  try {
+    const st = readUiState() || {};
+    if (st.lastStdId === sid) return;
+    st.lastStdId = sid;
+    st.savedAt = new Date().toISOString();
+    writeFileAtomic(uiStatePath(), JSON.stringify(st), 'utf8');
+  } catch (e) { }
+}
 
-/* ===== 界面记忆：上次停留在哪一页、滚到哪、窗口多大 ===== */
+/* ===== 界面记忆：上次停留在哪一页、滚到哪、窗口多大（按 stdId 分槽） ===== */
 function uiStatePath() { return path.join(app.getPath('userData'), 'ui-state.json'); }
+/* 全局偏好（主题 / AI 识别配置 / 说明已读）跨窗口共享文件：临时分区窗口的 localStorage 互相隔离，
+   放主进程 userData 下才能让所有窗口及独立分区窗口读取同一份设置。 */
+function sharedSettingsPath() { return path.join(app.getPath('userData'), 'shared-settings.json'); }
+function sharedPrefsSnapshot() {
+  try { return SHARED_PREFS.snapshot(sharedSettingsPath()); } catch (e) { return {}; }
+}
+function broadcastSharedPrefs(patch) {
+  wins.forEach(function (w) {
+    try {
+      if (w && !w.isDestroyed() && w.webContents && !w.webContents.isDestroyed()) w.webContents.send('prefs:changed', patch || {});
+    } catch (e) { }
+  });
+}
 function readUiState() {
   try { return JSON.parse(fs.readFileSync(uiStatePath(), 'utf8')) || {}; } catch (e) { return {}; }
 }
-function writeUiState(patch, target) {
-  const st = readUiState() || {};
-  if (patch && typeof patch === 'object') {
-    if (typeof patch.hash === 'string') st.hash = patch.hash;
-    if (typeof patch.scroll === 'number' && isFinite(patch.scroll)) st.scroll = Math.round(patch.scroll);
-    if (typeof patch.file === 'string') st.file = patch.file;
+function stdViewOf(st, stdId) {
+  const src = (st && typeof st === 'object') ? st : {};
+  const map = (src.stdUi && typeof src.stdUi === 'object') ? src.stdUi : {};
+  let cur = (map[stdId] && typeof map[stdId] === 'object') ? map[stdId] : null;
+  if (!cur && stdId === DEFAULT_STD_ID) {
+    cur = {};
+    if (typeof src.hash === 'string') cur.hash = src.hash;
+    if (typeof src.scroll === 'number' && isFinite(src.scroll)) cur.scroll = Math.round(src.scroll);
+    if (typeof src.file === 'string') cur.file = src.file;
   }
-  try {
-    const w = (target && !target.isDestroyed()) ? target : win;
-    if (w && !w.isDestroyed()) {
-      st.bounds = w.getNormalBounds ? w.getNormalBounds() : w.getBounds();
-      st.maximized = w.isMaximized();
+  return cur || {};
+}
+function writeUiState(patch, target, opts) {
+  opts = opts || {};
+  const st = readUiState() || {};
+  const w = (target && !target.isDestroyed()) ? target : null;
+  const stdId = STANDARDS.normalizeId(APP_DIR, (w && w.__stdId) || (patch && patch.stdId) || st.lastStdId || DEFAULT_STD_ID);
+  if (patch && typeof patch === 'object') {
+    if (typeof patch.lastStdId === 'string') st.lastStdId = STANDARDS.normalizeId(APP_DIR, patch.lastStdId);
+    const cur = Object.assign({}, stdViewOf(st, stdId));
+    let viewChanged = false;
+    if (typeof patch.hash === 'string') { cur.hash = patch.hash; viewChanged = true; }
+    if (typeof patch.scroll === 'number' && isFinite(patch.scroll)) { cur.scroll = Math.round(patch.scroll); viewChanged = true; }
+    if (typeof patch.file === 'string') { cur.file = patch.file; viewChanged = true; }
+    if (viewChanged) {
+      if (!st.stdUi || typeof st.stdUi !== 'object') st.stdUi = {};
+      st.stdUi[stdId] = cur;
+      /* 顶层三字段保留给老版本读到 50378 的停留页，其余规范只写 stdUi */
+      if (stdId === DEFAULT_STD_ID) {
+        if (typeof cur.hash === 'string') st.hash = cur.hash;
+        if (typeof cur.scroll === 'number' && isFinite(cur.scroll)) st.scroll = Math.round(cur.scroll);
+        if (typeof cur.file === 'string') st.file = cur.file;
+      }
     }
-  } catch (e) { }
+  }
+  if (!opts.keepBounds) {
+    try {
+      if (w && !w.isDestroyed()) {
+        st.bounds = w.getNormalBounds ? w.getNormalBounds() : w.getBounds();
+        st.maximized = w.isMaximized();
+      }
+    } catch (e) { }
+  }
   st.savedAt = new Date().toISOString();
   try { writeFileAtomic(uiStatePath(), JSON.stringify(st), 'utf8'); return true; } catch (e) { return false; }
 }
@@ -319,24 +505,29 @@ function validBounds(b) {
   } catch (e) { return null; }
 }
 
-/* opts: { file: 启动即打开的 .gbr, partition: 独立会话分区（多窗口互不覆盖数据） } */
+/* opts: { file: 启动即打开的 .gbr, stdId: 规范ID, persist: 是否共享默认持久分区, bounds: 指定窗口位置, newTab: 载入后新开空白标签 }
+   共享默认 default partition：每个规范的第一个存活窗口为持久窗口（w.__persist=true），
+   同一规范再开第二个窗口才用一次性内存分区。全局偏好（主题/AI 配置/说明已读）走主进程共享文件，不依赖分区。 */
 function createWindow(opts) {
   opts = opts || {};
-  const isPrimary = !primaryAssigned && !opts.partition;
-  if (isPrimary) primaryAssigned = true;
-  const saved = isPrimary ? readUiState() : {};
-  const b = isPrimary ? validBounds(saved.bounds) : null;
+  const sd = manifestOf(opts.stdId);
+  const stdId = sd ? sd.id : DEFAULT_STD_ID;
+  const persist = (typeof opts.persist === 'boolean') ? opts.persist : !hasPersistWindow(stdId);
+  const saved = persist ? readUiState() : {};
+  const b = opts.bounds && opts.bounds.width ? opts.bounds : (persist ? validBounds(saved.bounds) : null);
+  /* 显式传入 bounds 时按来源窗口状态恢复最大化（跨规范替换空副窗）；普通新窗口仍沿用本规范上次界面 */
+  const wantMax = (opts.bounds && opts.bounds.width)
+    ? !!(opts.bounds.maximized && !opts.bounds.noMax)
+    : !!(persist && saved.maximized);
   const wid = ++winSeq;
-  /* 副窗口用一次性内存分区：每个窗口独一份 localStorage，应用重启/重开窗口也不会
-     复用上次残留的旧持久分区数据。需要持久化的只有主窗口（默认 default 分区）。 */
-  const partition = opts.partition ? (opts.partition === true ? 'gbw-' + process.pid + '-' + wid + '-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex') : opts.partition) : '';
+  const partition = persist ? '' : ('gbw-' + process.pid + '-' + wid + '-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'));
   const w = new BrowserWindow({
     width: b ? b.width : 1440,
     height: b ? b.height : 960,
-    ...(b ? { x: b.x, y: b.y } : {}),
+    ...(b && typeof b.x === 'number' && typeof b.y === 'number' ? { x: b.x, y: b.y } : {}),
     minWidth: 1080,
     minHeight: 680,
-    title: '绿色建筑自评估报告',
+    title: stdWindowTitle(sd, DEFAULT_STD_ID),
     backgroundColor: '#eef2f5',
     icon: fs.existsSync(ICON) ? ICON : undefined,
     show: false,
@@ -351,85 +542,158 @@ function createWindow(opts) {
     }
   });
 
-  /* 副窗口用独立分区，词典要单独注入，否则 COP/APF 会满屏波浪线 */
+  /* 临时分区用独立 session，词典要单独注入，否则 COP/APF 会满屏波浪线 */
   try {
     const sesW = w.webContents.session;
     sesW.setSpellCheckerLanguages(['en-US']);
     ['COP', 'IPLV', 'APF', 'SCOP', 'VRF', 'VRV', 'GB', 'kW', 'LSJZ'].forEach(function (x) { sesW.addWordToSpellCheckerDictionary(x); });
   } catch (e) { }
 
-  w.__rememberUi = isPrimary;
-  w.__isPrimary = isPrimary;
+  w.__stdId = stdId;
+  w.__persist = !!persist;
+  w.__defaultSession = !!persist;
   w.__closing = false;
+  w.__forceClose = false;
   w.__wid = wid;
+  w.__loadGen = ++loadGenSeq;
   w.__wcId = w.webContents.id;
   w.__label = '';
   w.__file = '';
-  if (opts.content) pendingContent.set(wid, { name: opts.name || '', content: opts.content });
+  /* 渲染层首次 win:label 到达前不能确认是纯空窗：先按非空处理，避免恢复自动存档期间被跨规范文件误关或复用 */
+  w.__blank = false;
+  w.__pendingOpenPaths = [];
+  w.__pendingNewTab = !!opts.newTab;
   wins.add(w);
-  if (isPrimary) win = w;
+  win = w;
   broadcastWins();
 
-  if (opts.file) w.loadFile(path.join(APP_DIR, 'index.html'), { query: { open: opts.file } });
+  if (opts.file) { grantFileCap(opts.file); w.loadFile(path.join(APP_DIR, 'index.html'), { query: { open: opts.file } }); }
   else w.loadFile(path.join(APP_DIR, 'index.html'));
 
-  // 标题由页面设置（显示当前文件名），此处不再拦截
-
+  w.on('focus', () => {
+    win = w;
+    rememberLastStd(w.__stdId);
+  });
   w.once('ready-to-show', () => {
     w.show();
-    if (saved.maximized) { try { w.maximize(); } catch (e) { } }
+    if (persist && wantMax) { try { w.maximize(); } catch (e) { } }
     if (SMOKE) runSmoke();
   });
-  w.webContents.on('did-finish-load', () => broadcastWins());
+  w.webContents.on('did-finish-load', () => {
+    broadcastWins();
+    /* 目标窗口还在加载时收到的打开/新标签请求先排队，等页面脚本与监听器就绪再发，避免消息丢失 */
+    try {
+      if (Array.isArray(w.__pendingOpenPaths) && w.__pendingOpenPaths.length) {
+        const pendList = w.__pendingOpenPaths.splice(0);
+        pendList.forEach(function (pend) {
+          try { w.webContents.send('win:open-file', pend); } catch (eOne) { }
+        });
+      }
+      if (w.__pendingNewTab) {
+        w.__pendingNewTab = false;
+        w.webContents.send('win:new-tab');
+      }
+      /* 加载中途点过关闭：app:ask-close 可能早于页面监听器发出，加载完成后补发一次 */
+      if (w.__askClosePending && !w.__askCloseAcked && !w.__closing && !w.__forceClose) {
+        w.__askCloseAt = Date.now();
+        w.webContents.send('app:ask-close', { persist: !!w.__persist, stdId: w.__stdId });
+      }
+    } catch (ePend) { }
+  });
 
-  /* 关闭时先问：要不要保存（主窗口记界面，其他窗口只存文件） */
+  /* 关闭时先问：持久窗口记界面，临时窗口只存文件 */
   w.__unresponsive = false;
   w.__askCloseAt = 0;
   w.__askCloseAcked = false;
+  w.__askClosePending = false;
   w.__closeWatch = null;
+  w.__closePromptOpen = false;
   function clearCloseWatch() {
     if (w.__closeWatch) { clearTimeout(w.__closeWatch); w.__closeWatch = null; }
   }
   w.__clearCloseWatch = clearCloseWatch;
+  function askForceCloseAfterTimeout() {
+    w.__closeWatch = null;
+    if (w.isDestroyed() || w.__closing || w.__forceClose || w.__closePromptOpen) return;
+    /* 已进确认层但渲染进程仍正常响应时不要误弹；只有无响应时（或尚未回执时）才继续兜底 */
+    if (w.__askCloseAcked && !w.__unresponsive) return;
+    const unresponsiveAtPrompt = !!w.__unresponsive;
+    w.__closePromptOpen = true;
+    let box = null;
+    try {
+      box = dialog.showMessageBox(w, {
+        type: 'warning',
+        buttons: ['继续等待', '强制关闭'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: '窗口暂时没有响应',
+        message: '窗口暂时没有响应，可能还有未保存的修改。',
+        detail: '建议先点“继续等待”，等窗口恢复后按提示保存；强制关闭会丢弃尚未写入 .gbr 的改动。'
+      });
+    } catch (eDlg) {
+      w.__closePromptOpen = false;
+      return;
+    }
+    Promise.resolve(box).then(function (res) {
+      w.__closePromptOpen = false;
+      if (!w || w.isDestroyed()) return;
+      const resp = res && typeof res.response === 'number' ? res.response : 0;
+      if (CLOSE_POLICY.shouldForceDestroyAfterPrompt(resp, {
+        acked: !!w.__askCloseAcked,
+        unresponsive: unresponsiveAtPrompt || !!w.__unresponsive,
+        closing: !!w.__closing,
+        destroyed: w.isDestroyed()
+      })) {
+        w.__closing = true;
+        w.__askClosePending = false;
+        try { w.destroy(); } catch (err) { }
+      }
+    }).catch(function () { w.__closePromptOpen = false; });
+  }
   w.on('close', (e) => {
+    if (w.__forceClose) { w.__closing = true; return; }
     if (w.__closing || SMOKE) return;
-    if (w.webContents.isDestroyed() || w.webContents.isLoading() || w.__unresponsive) {
+    if (CLOSE_POLICY.canCloseImmediately(w, w.webContents)) {
       w.__closing = true;
       return;
     }
-    /* 只有渲染进程真的崩了/无响应才允许直接关；不再按 1.5 秒强关，
-       否则用户思考超过 1.5 秒再点关闭就会绕过保存弹窗丢数据 */
     e.preventDefault();
     if (!w.__askCloseAcked) {
-      w.__askCloseAt = Date.now();
-      w.webContents.send('app:ask-close', { primary: !!w.__rememberUi });
-      /* 渲染进程卡死时连 close-ack 都不会发；4 秒内没收到确认说明弹窗根本没出来，
-         强制销毁窗口，避免窗口永远关不掉。收到 ack 后由用户慢慢选，不设超时。 */
-      if (!w.__closeWatch) {
-        w.__closeWatch = setTimeout(function () {
-          w.__closeWatch = null;
-          if (w.isDestroyed() || w.__closing || w.__askCloseAcked) return;
-          w.__closing = true;
-          try { w.destroy(); } catch (err) { }
-        }, 4000);
+      if (!w.__askClosePending) {
+        w.__askCloseAt = Date.now();
+        w.__askClosePending = true;
+        try { w.webContents.send('app:ask-close', { persist: !!w.__persist, stdId: w.__stdId }); } catch (eSend) { }
       }
+      if (!w.__closeWatch && !w.__closePromptOpen) {
+        w.__closeWatch = setTimeout(askForceCloseAfterTimeout, CLOSE_POLICY.askCloseWatchMs(w));
+      }
+    } else if (CLOSE_POLICY.shouldWatchAckedHang(w)) {
+      /* 已进确认层后渲染进程卡死，点关闭时重新补看门狗 */
+      w.__closeWatch = setTimeout(askForceCloseAfterTimeout, CLOSE_POLICY.askCloseWatchMs(w));
     }
   });
 
-  /* 页面崩了或无响应时允许直接关窗 */
+  /* 渲染进程崩溃允许直接关窗；短暂无响应不再直接放行，由关窗流程弹原生确认让用户决定 */
   w.webContents.on('render-process-gone', (ev, details) => {
     const wasClosing = !!w.__closing;
     w.__closing = true;
     if (!wasClosing) {
-      try {
-        logFatal('render-process-gone', new Error(JSON.stringify(details || {})));
-      } catch (e) { }
+      try { logFatal('render-process-gone', new Error(JSON.stringify(details || {}))); } catch (e) { }
     }
   });
-  w.webContents.on('unresponsive', () => { w.__unresponsive = true; });
-  w.webContents.on('responsive', () => { w.__unresponsive = false; });
+  w.webContents.on('unresponsive', () => {
+    w.__unresponsive = true;
+    try { logFatal('renderer-unresponsive', new Error('窗口 ' + w.__wid + ' 渲染进程无响应（std=' + w.__stdId + '，blank=' + !!w.__blank + '）')); } catch (e) { }
+    if (CLOSE_POLICY.shouldWatchAckedHang(w)) {
+      w.__closeWatch = setTimeout(askForceCloseAfterTimeout, CLOSE_POLICY.askCloseWatchMs(w));
+    }
+  });
+  w.webContents.on('responsive', () => {
+    w.__unresponsive = false;
+    if (w.__askCloseAcked && w.__closeWatch && !w.__closePromptOpen && w.__clearCloseWatch) w.__clearCloseWatch();
+  });
 
-  // 外部链接交给系统浏览器；仅允许加载本应用 index.html，防止拖放任意本地文件覆盖应用
   const appIndexHref = require('url').pathToFileURL(path.join(APP_DIR, 'index.html')).href.toLowerCase();
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
@@ -443,23 +707,213 @@ function createWindow(opts) {
   w.on('closed', () => {
     clearCloseWatch();
     wins.delete(w);
-    try { releaseWindowLocks(w.__wcId); } catch (eLock) { }
-    if (w.__wid != null) pendingContent.delete(w.__wid);
+    if (w.__clearCloseWatch) w.__clearCloseWatch();
+  try { releaseWindowLocks(w.__wcId); } catch (eLock) { }
     if (win === w) win = null;
-    /* 主窗口关掉后要让位：否则这个进程里再开的窗口永远拿不到主进程自动存档和界面记忆，
-       自动存档会一直退回临时内存。 */
-    if (w.__isPrimary) primaryAssigned = false;
     broadcastWins();
   });
   return w;
 }
 
-/* 新开一个独立窗口（各自独立的本地数据，互不覆盖） */
-function openNewWindow(file) {
-  return createWindow({ file: file || '', partition: true });
+function closeBlankWindow(w) {
+  if (!w || w.isDestroyed()) return;
+  w.__forceClose = true;
+  try { w.close(); } catch (e) { }
 }
 
-/* 命令行 / 双击 .gbr 打开：启动前收到的路径先缓存，窗口就绪后由渲染层按 ?open= 接管 */
+/* 在当前窗口切到另一个规范：更新主进程绑定的 __stdId 后整体重载页面（保留位置/尺寸/分区）。
+   注意：临时分区窗口的 Electron session 创建后不能改成默认持久分区，不能直接升级为持久窗；
+   目标规范没有持久窗时改为新建真正的持久窗并关掉旧临时窗，避免假持久窗导致偏好不共享、关窗即丢。 */
+function reuseWindowForStd(w, stdId) {
+  const sd = STANDARDS.get(APP_DIR, stdId);
+  if (!w || w.isDestroyed() || !sd) return null;
+  const persistNext = WIN_POLICY.nextPersistOnSwitch(w, sd.id, Array.from(wins));
+  if (persistNext && !w.__defaultSession) {
+    const nw = createWindow({ stdId: sd.id, persist: true, bounds: cloneBounds(w, false, { keepMax: true }) });
+    if (!nw) return null;
+    if (w.__clearCloseWatch) w.__clearCloseWatch();
+  try { releaseWindowLocks(w.__wcId); } catch (eLock) { }
+    rememberLastStd(sd.id);
+    focusWindow(nw);
+    /* 旧临时窗切换前已经过渲染层保存流程，隐藏后强制关闭，避免再弹一次关闭询问 */
+    w.__forceClose = true;
+    try { w.hide(); } catch (eHide) { }
+    setTimeout(function () { try { if (!w.isDestroyed()) w.close(); } catch (eClose) { } }, 120);
+    return nw;
+  }
+  if (w.__clearCloseWatch) w.__clearCloseWatch();
+  try { releaseWindowLocks(w.__wcId); } catch (eLock) { }
+  w.__stdId = sd.id;
+  w.__loadGen = ++loadGenSeq;
+  /* 目标规范已有别的持久窗口时当前窗口降为临时窗，不能双写同一份自动存档；
+     目标规范空闲时当前窗口接管持久存档（仅默认分区的窗口可以接管）。 */
+  w.__persist = persistNext;
+  w.__closing = false;
+  w.__forceClose = false;
+  w.__askCloseAcked = false;
+  w.__askClosePending = false;
+  w.__closePromptOpen = false;
+  w.__label = '';
+  w.__file = '';
+  w.__blank = false;
+  w.__pendingOpenPaths = [];
+  w.__pendingNewTab = false;
+  try { w.setTitle(stdWindowTitle(sd)); } catch (eTitle) { }
+  rememberLastStd(sd.id);
+  try { w.loadFile(path.join(APP_DIR, 'index.html')); } catch (e) { }
+  focusWindow(w);
+  return w;
+}
+/* 读取并校验 .gbr，拿到顶层 stdId（老文件缺省按 50378；未知规范报错）。
+   异步读取避免大文件（最大 120MB）在打开/路由时卡住主进程界面。 */
+async function readReportFileChecked(abs) {
+  let st;
+  try { st = await fs.promises.stat(abs); } catch (e) { throw new Error('文件不存在或已被移动'); }
+  if (!st.isFile()) throw new Error('目标不是有效文件');
+  if (st.size > MAX_TEXT_FILE) throw new Error('文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）');
+  let text;
+  try { text = await fs.promises.readFile(abs, 'utf8'); } catch (eR) { throw new Error('读取文件失败：' + String((eR && eR.message) || eR)); }
+  const info = STANDARDS.reportInfo(text, APP_DIR);
+  if (!info.ok) throw new Error(info.error || '报告文件格式无效');
+  return { abs, text, info };
+}
+
+function cloneBounds(w, offset, opts) {
+  try {
+    if (!w || w.isDestroyed()) return null;
+    const b = w.getNormalBounds ? w.getNormalBounds() : w.getBounds();
+    if (!b || !(b.width > 0)) return null;
+    const off = offset ? 28 : 0;
+    const keepMax = !!(opts && opts.keepMax);
+    const maximized = keepMax && typeof w.isMaximized === 'function' && !!w.isMaximized();
+    return {
+      x: b.x + off, y: b.y + off, width: b.width, height: b.height,
+      maximized: maximized, noMax: !maximized
+    };
+  } catch (e) { return null; }
+}
+
+function sendOpenPathToWindow(target, abs) {
+  if (!target || target.isDestroyed()) return false;
+  grantFileCap(abs);
+  try {
+    if (target.webContents.isLoading()) {
+      if (!Array.isArray(target.__pendingOpenPaths)) target.__pendingOpenPaths = [];
+      target.__pendingOpenPaths.push(String(abs || ''));
+      return true;
+    }
+    target.webContents.send('win:open-file', abs); return true;
+  } catch (e) { return false; }
+}
+function sendNewTabToWindow(target) {
+  if (!target || target.isDestroyed()) return false;
+  try {
+    if (target.webContents.isLoading()) {
+      target.__pendingNewTab = true;
+      return true;
+    }
+    target.webContents.send('win:new-tab'); return true;
+  } catch (e) { return false; }
+}
+
+/* 统一路由入口：打开 / 双击 / 拖入 / 菜单 / 备份恢复共用。
+   返回 { ok, routed, stdId, same, text?, abs?, targetW? }
+   - 同规范：routed=false，调用方自行把 text 交给当前窗口（当前窗口新标签打开）。
+   - 不同规范：优先路由到已打开的目标规范窗口并置前；目标窗不存在时，若当前是纯净空持久窗则复用当前窗整体重载，否则新开该规范持久窗。 */
+async function routeOpenReport(abs, sourceWin, opts) {
+  opts = opts || {};
+  let rd;
+  try { rd = await readReportFileChecked(abs); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  const sid = rd.info.stdId;
+  const sw = (sourceWin && !sourceWin.isDestroyed()) ? sourceWin : null;
+  const curStd = sw ? STANDARDS.normalizeId(APP_DIR, sw.__stdId) : '';
+  if (sw && curStd === sid && !opts.forceRoute) {
+    return { ok: true, routed: false, same: true, stdId: sid, text: rd.text, abs: rd.abs };
+  }
+  const target = findStdWindow(sid, false);
+  if (target) {
+    /* 只置前目标规范窗口并投递文件，不关闭来源空窗：
+       用户拖文件进来时当前窗口突然消失会被当成闪退，也容易丢掉未保存的空白标签状态。 */
+    focusWindow(target);
+    sendOpenPathToWindow(target, rd.abs);
+    rememberLastStd(sid);
+    return { ok: true, routed: true, stdId: sid, targetW: target, existed: true };
+  }
+  /* 没有该规范窗口：纯空持久窗直接复用，保留位置、尺寸和默认分区 */
+  if (sw && sw.__persist && sw.__blank && !opts.forceNewWindow) {
+    if (sw.__clearCloseWatch) sw.__clearCloseWatch();
+    try { releaseWindowLocks(sw.__wcId); } catch (eLock) { }
+    const sd = manifestOf(sid);
+    sw.__stdId = sd.id;
+    sw.__loadGen = ++loadGenSeq;
+    sw.__closing = false; sw.__forceClose = false; sw.__askCloseAcked = false;
+    sw.__askClosePending = false; sw.__closePromptOpen = false;
+    sw.__label = ''; sw.__file = ''; sw.__blank = false;
+    sw.__pendingOpenPaths = []; sw.__pendingNewTab = false;
+    try { sw.setTitle(stdWindowTitle(sd)); } catch (eTitle) { }
+    rememberLastStd(sid);
+    try { sw.loadFile(path.join(APP_DIR, 'index.html'), { query: { open: rd.abs } }); } catch (e) { }
+    focusWindow(sw);
+    return { ok: true, routed: true, stdId: sid, targetW: sw, reused: true };
+  }
+  /* 纯空临时副窗：不能冒充持久窗口，新建该规范的第一个持久窗，再关掉旧空窗 */
+  const wasBlankTemp = !!(sw && sw.__blank && !sw.__persist);
+  const nw = createWindow({ stdId: sid, persist: true, file: rd.abs, bounds: cloneBounds(sw, false, { keepMax: true }) });
+  if (wasBlankTemp) closeBlankWindow(sw);
+  return { ok: true, routed: true, stdId: sid, targetW: nw, created: true };
+}
+
+/* 系统入口（启动参数 / 双击 / 第二实例）：没有当前窗口来源 */
+async function openReportFromSystem(abs) {
+  let fp = '';
+  try { fp = assertLocalPath(abs, '报告'); } catch (e) { return { ok: false, error: String(e.message || e) }; }
+  grantFileCap(fp);
+  return await routeOpenReport(fp, null, {});
+}
+/* 系统入口打开失败时聚焦已有窗口并明确告知原因（损坏文件 / 未安装规范等），不能静默无反应 */
+function notifyOpenReportFailed(fp, reason, parent) {
+  let target = (parent && !parent.isDestroyed()) ? parent
+    : ((win && !win.isDestroyed()) ? win : (BrowserWindow.getAllWindows().find(x => !x.isDestroyed()) || null));
+  if (target) focusWindow(target);
+  const detail = (fp ? path.basename(String(fp)) + '\n' : '') + (reason || '文件无法读取，或所属规范尚未安装');
+  try {
+    const p = dialog.showMessageBox(target || undefined, {
+      type: 'warning', title: '无法打开报告', message: '无法打开这份 .gbr 文件',
+      detail: detail, buttons: ['知道了'], defaultId: 0, noLink: true
+    });
+    if (p && typeof p.catch === 'function') p.catch(function () { });
+  } catch (e) { }
+}
+async function openReportFromSystemWithFeedback(fp) {
+  try {
+    const r = await openReportFromSystem(fp);
+    if (!r || !r.ok) notifyOpenReportFailed(fp, r && r.error);
+    return r;
+  } catch (e) {
+    const r = { ok: false, error: String((e && e.message) || e) };
+    notifyOpenReportFailed(fp, r.error);
+    return r;
+  }
+}
+
+/* 新开一个独立窗口：仍按文件所属规范选择窗口规范；首个该规范窗口自动成为持久窗口 */
+async function openNewWindow(file, opts) {
+  opts = opts || {};
+  let stdId = opts.stdId || '';
+  let fp = file || '';
+  if (fp) {
+    try {
+      const r = await readReportFileChecked(fp);
+      stdId = stdId || r.info.stdId;
+    } catch (e) {
+      stdId = stdId || (win && win.__stdId) || DEFAULT_STD_ID;
+    }
+  }
+  stdId = STANDARDS.normalizeId(APP_DIR, stdId || (win && win.__stdId) || DEFAULT_STD_ID);
+  return createWindow({ stdId: stdId, file: fp, persist: !hasPersistWindow(stdId), bounds: opts.bounds || null });
+}
+
+/* 命令行 / 双击 .gbr 打开：启动前收到的路径先缓存，窗口就绪后再按 stdId 路由 */
 let pendingOpenFile = '';
 let bootReady = false;
 function handleOpenFileEvent(filePath) {
@@ -467,10 +921,10 @@ function handleOpenFileEvent(filePath) {
   try { fp = pickOpenFileArg(['', filePath], path.dirname(String(filePath || ''))); } catch (e) { fp = ''; }
   if (!fp) return;
   if (!bootReady) { pendingOpenFile = fp; return; }
-  openNewWindow(fp);
+  openReportFromSystemWithFeedback(fp);
 }
 
-/* 在新窗口里打开一份报告（先选文件） */
+/* 菜单「在新窗口打开…」：明确要求新窗口时保留新窗口语义，但窗口按文件所属规范创建 */
 async function openInNewWindow() {
   const cur = anyWin();
   const r = await dialog.showOpenDialog(cur || undefined, {
@@ -479,9 +933,9 @@ async function openInNewWindow() {
     filters: [{ name: '绿建自评估数据', extensions: ['gbr', 'json'] }]
   });
   if (r.canceled || !r.filePaths.length) return;
-  openNewWindow(r.filePaths[0]);
+  grantFileCap(r.filePaths[0]);
+  await openNewWindow(r.filePaths[0], { bounds: cloneBounds(cur, true) });
 }
-
 function focusSend(ch) {
   const t = anyWin();
   if (t && !t.isDestroyed()) t.webContents.send(ch);
@@ -554,10 +1008,10 @@ function buildMenu() {
         { label: '新建窗口', accelerator: 'CmdOrCtrl+Shift+N', click: () => openNewWindow('') },
         { label: '在新窗口打开…', accelerator: 'CmdOrCtrl+Shift+O', click: () => openInNewWindow() },
         { type: 'separator' },
-        { label: '导入历史报告（.docx / .pdf）…', click: () => send('menu:importReport') },
+        { label: '导入历史报告…', click: () => send('menu:importReport') },
         { label: '从自动备份恢复…', click: () => send('menu:help') },
-        { label: '导出报告…（自评估 / 绿建专篇 / 审查报告）', accelerator: 'CmdOrCtrl+E', click: () => send('menu:report') },
-                { type: 'separator' },
+        { label: '导出报告…', accelerator: 'CmdOrCtrl+E', click: () => send('menu:report') },
+        { type: 'separator' },
         { label: '退出', role: 'quit' }
       ]
     },
@@ -573,6 +1027,7 @@ function buildMenu() {
       label: '视图',
       submenu: [
         { label: '返回总览', accelerator: 'Alt+Home', click: () => { const t = BrowserWindow.getFocusedWindow(); if (t) t.webContents.executeJavaScript("location.hash='#/'"); } },
+        { label: '刷新页面', accelerator: 'CmdOrCtrl+R', role: 'reload' },
         { type: 'separator' },
         { label: '实际大小', role: 'resetZoom' },
         { label: '放大', role: 'zoomIn' },
@@ -591,15 +1046,20 @@ function buildMenu() {
         { type: 'separator' },
         {
           label: '关于本软件',
-          click: () => dialog.showMessageBox(BrowserWindow.getFocusedWindow() || win, {
-            type: 'info',
-            title: '关于',
-            message: '绿色建筑自评估报告生成系统 v' + appVer(),
-            detail: '依据《绿色建筑评价标准》GB/T 50378-2019（2024年版）\n' +
-              '预评价阶段自评估报告 · 117 条条文全覆盖\n\n' +
-              '数据仅保存在本机（用户数据目录），不会上传。',
-            buttons: ['确定']
-          })
+          click: () => {
+            const aboutW = BrowserWindow.getFocusedWindow() || win;
+            const aboutStd = manifestOf(aboutW && aboutW.__stdId) || STANDARDS.DEFAULT_STD;
+            const stdLine = [aboutStd.title ? '《' + aboutStd.title + '》' : '', aboutStd.shortName || ''].filter(Boolean).join(' ');
+            return dialog.showMessageBox(aboutW || undefined, {
+              type: 'info',
+              title: '关于',
+              message: '绿色建筑自评估报告生成系统 v' + appVer(),
+              detail: '当前规范：' + (aboutStd.name || aboutStd.shortName || '') + '\n' +
+                (stdLine ? stdLine + '\n' : '') + '\n' +
+                '数据仅保存在本机（用户数据目录），不会上传。',
+              buttons: ['确定']
+            });
+          }
         }
       ]
     }
@@ -620,55 +1080,71 @@ const winOf = (e) => {
 ipcMain.handle('save-project', async (e, payload) => {
   try {
     const { path: filePath, content, openPaths } = payload || {};
+    /* 保存前先按与打开/读取相同的 120MB 上限校验：避免写成功后重新打开被拒 */
+    const sizeCheck = PROJECT_SAVE.checkProjectContent(content, MAX_TEXT_FILE);
+    if (!sizeCheck.ok) return { ok: false, error: sizeCheck.error };
     let target = filePath;
+    let pickedByDialog = false;
     if (!target) {
-      const r = await dialog.showSaveDialog(winOf(e), {
+      const wSave = winOf(e);
+      const r = await dialog.showSaveDialog(wSave || undefined, {
         title: '保存报告数据',
-        defaultPath: path.join(app.getPath('documents'), '绿色建筑自评估.gbr'),
+        defaultPath: path.join(app.getPath('documents'), STANDARDS.defaultReportFileName(wSave && wSave.__stdId, payload && payload.projectName)),
         filters: [{ name: '绿建自评估数据', extensions: ['gbr'] }]
       });
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
       target = r.filePath;
+      pickedByDialog = true;
     }
     try { target = assertSafeReportTarget(target); }
     catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+    if (pickedByDialog) grantFileCap(target);
+    else if (!PATH_CAP.hasFile(target)) return { ok: false, error: '未授权的保存路径：请通过“保存/另存为”对话框选择' };
     /* 另存为不能绑定到另一个标签或其他窗口已经打开的文件，避免两处互相覆盖 */
     const normOpenPath = p => normPathKey(p);
     const targetKey = normOpenPath(target);
-    if (Array.isArray(openPaths) && openPaths.some(p => p && normOpenPath(p) === targetKey)) {
-      return {
-        ok: false, conflict: true, path: target,
-        error: '该文件已在另一个标签打开：' + path.basename(target) + '，请换一个文件名或先关闭那个标签'
-      };
-    }
-    const wid = e.sender.id;
-    const held = openFileLocks.get(targetKey);
-    if (held && held.wid !== wid) {
-      return { ok: false, conflict: true, path: target, error: '该文件已在另一个窗口打开：' + path.basename(target) + '，请先关闭那个窗口中的标签或另存为其他文件名' };
-    }
-    /* mtime 校验：本窗口打开过该文件时记录了基线；若磁盘文件已被其他程序修改/删除，拒绝直接覆盖 */
-    if (held && held.wid === wid && held.mtimeMs != null) {
-      let st0 = null;
-      try { st0 = fs.statSync(target); } catch (errS) { st0 = null; }
-      if (!st0 || !st0.isFile() || st0.mtimeMs !== held.mtimeMs || st0.size !== held.size) {
-        return { ok: false, stale: true, path: target, error: '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新打开该文件，或使用“另存为”保存到新文件名' };
+    return await withSaveQueue(targetKey, async function () {
+      if (Array.isArray(openPaths) && openPaths.some(p => p && normOpenPath(p) === targetKey)) {
+        return {
+          ok: false, conflict: true, path: target,
+          error: '该文件已在另一个标签打开：' + path.basename(target) + '，请换一个文件名或先关闭那个标签'
+        };
       }
-    }
-    if (Array.isArray(openPaths)) {
-      const sync = syncWindowFiles(wid, openPaths, target);
-      if (!sync.ok) return { ok: false, conflict: true, path: target, error: sync.error };
-    }
-    /* 覆盖已有 .gbr 前先把旧版本存进本机自动备份；备份失败不阻断正常保存 */
-    try { STABILITY.createBackup(backupDirPath(), target, { maxBytes: MAX_REPORT_FILE }); }
-    catch (errBak) { try { logFatal('auto-backup', errBak); } catch (eBak) { } }
-    writeFileAtomic(target, content, 'utf8');
-    let stAfter = null;
-    try { stAfter = fs.statSync(target); } catch (eS) { }
-    const set = windowFileLocks.get(wid) || new Set();
-    set.add(targetKey);
-    windowFileLocks.set(wid, set);
-    openFileLocks.set(targetKey, { wid: wid, path: target, mtimeMs: stAfter ? stAfter.mtimeMs : null, size: stAfter ? stAfter.size : null });
-    return { ok: true, path: target };
+      const wid = e.sender.id;
+      const held = openFileLocks.get(targetKey);
+      if (held && held.wid !== wid) {
+        return { ok: false, conflict: true, path: target, error: '该文件已在另一个窗口打开：' + path.basename(target) + '，请先关闭那个窗口中的标签或另存为其他文件名' };
+      }
+      /* mtime 校验：本窗口打开过该文件时记录了基线；若磁盘文件已被其他程序修改/删除，拒绝直接覆盖 */
+      if (held && held.wid === wid && held.mtimeMs != null) {
+        let st0 = null;
+        try { st0 = await fs.promises.stat(target); } catch (errS) { st0 = null; }
+        if (!st0 || !st0.isFile() || st0.mtimeMs !== held.mtimeMs || st0.size !== held.size) {
+          return { ok: false, stale: true, path: target, error: '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新打开该文件，或使用“另存为”保存到新文件名' };
+        }
+      }
+      if (Array.isArray(openPaths)) {
+        const sync = syncWindowFiles(wid, openPaths, target);
+        if (!sync.ok) return { ok: false, conflict: true, path: target, error: sync.error };
+      }
+      /* 覆盖已有 .gbr 前先把旧版本存进本机自动备份；备份失败不阻断正常保存，
+         但必须把失败原因返回给界面明确提示，不能只写日志让用户以为备份成功。
+         大报告改为异步流式哈希/复制与异步原子写，避免同步读写整份 120MB 文件卡住主进程。 */
+      let backupWarning = '';
+      try { await STABILITY.createBackupAsync(backupDirPath(), target, { maxBytes: MAX_REPORT_FILE }); }
+      catch (errBak) {
+        backupWarning = PROJECT_SAVE.backupFailureText(errBak);
+        try { logFatal('auto-backup', errBak); } catch (eBak) { }
+      }
+      await writeFileAtomicAsync(target, content, 'utf8');
+      let stAfter = null;
+      try { stAfter = await fs.promises.stat(target); } catch (eS) { }
+      const set = windowFileLocks.get(wid) || new Set();
+      set.add(targetKey);
+      windowFileLocks.set(wid, set);
+      openFileLocks.set(targetKey, { wid: wid, path: target, mtimeMs: stAfter ? stAfter.mtimeMs : null, size: stAfter ? stAfter.size : null });
+      return { ok: true, path: target, backupWarning: backupWarning };
+    });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
   }
@@ -692,13 +1168,47 @@ ipcMain.handle('file:release', async (e, filePath) => {
 });
 
 /* ===== .gbr 自动备份：查看最近备份 / 恢复为副本（不直接覆盖当前打开的文件） ===== */
+/* 备份列表只 peek 文件头部的 stdId（老备份没有 stdId 默认 50378），不读整份大文件 */
+function peekBackupStdId(fp) {
+  let fd = null;
+  try {
+    fd = fs.openSync(fp, 'r');
+    const buf = Buffer.alloc(16384);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    return STANDARDS.peekStdIdFromText(buf.slice(0, n).toString('utf8'));
+  } catch (e) { return DEFAULT_STD_ID; }
+  finally { try { if (fd !== null) fs.closeSync(fd); } catch (e2) { } }
+}
 ipcMain.handle('backup:list', async () => {
   try {
-    const dir = backupDirPath();
-    try { STABILITY.compactBackups(dir); } catch (e0) { }
-    return { ok: true, dir: dir, items: STABILITY.listBackups(dir) };
+    return await STABILITY.enqueueBackupOp(async function () {
+      const dir = backupDirPath();
+      try { STABILITY.compactBackups(dir); } catch (e0) { }
+      const items = STABILITY.listBackups(dir).map(function (it) {
+        let sid = DEFAULT_STD_ID;
+        try {
+          const fp = STABILITY.backupFilePath(dir, it.id);
+          if (fp && fs.existsSync(fp)) sid = peekBackupStdId(fp);
+        } catch (e1) { }
+        const m = manifestOf(sid);
+        return Object.assign({}, it, { stdId: sid, stdName: m ? m.shortName : sid });
+      });
+      return { ok: true, dir: dir, items: items };
+    });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err), items: [] };
+  }
+});
+ipcMain.handle('backup:read', async (e, payload) => {
+  try {
+    const id = String((payload && payload.id) || '');
+    const rd = await STABILITY.enqueueBackupOp(function () {
+      return STABILITY.readBackupAsync(backupDirPath(), id, { maxBytes: MAX_REPORT_FILE });
+    });
+    if (!rd.ok) return { ok: false, error: rd.error || '读取备份失败' };
+    return { ok: true, content: rd.content, item: rd.item || {} };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
   }
 });
 ipcMain.handle('backup:open-dir', async (e, payload) => {
@@ -707,7 +1217,7 @@ ipcMain.handle('backup:open-dir', async (e, payload) => {
     STABILITY.ensureDir(dir);
     const id = String((payload && payload.id) || '');
     if (id) {
-      const fp = STABILITY.backupFilePath(dir, id);
+      const fp = await STABILITY.enqueueBackupOp(function () { return STABILITY.backupFilePath(dir, id); });
       if (!fp || !fs.existsSync(fp)) return { ok: false, error: '备份文件已不存在' };
       shell.showItemInFolder(fp);
       return { ok: true, dir: dir, file: fp };
@@ -722,8 +1232,14 @@ ipcMain.handle('backup:open-dir', async (e, payload) => {
 ipcMain.handle('backup:restore', async (e, payload) => {
   try {
     const id = String((payload && payload.id) || '');
-    const rd = STABILITY.readBackup(backupDirPath(), id, { maxBytes: MAX_REPORT_FILE });
+    const rd = await STABILITY.enqueueBackupOp(function () {
+      return STABILITY.readBackupAsync(backupDirPath(), id, { maxBytes: MAX_REPORT_FILE });
+    });
     if (!rd.ok) return { ok: false, error: rd.error || '读取备份失败' };
+    /* 先校验备份内容再让用户选保存位置：坏 JSON、非 .gbr 或未安装规范直接拒绝，避免先把无效内容写盘 */
+    const restInfo = STANDARDS.reportInfo(rd.content, APP_DIR);
+    if (!restInfo.ok) return { ok: false, error: '备份文件无法恢复：' + (restInfo.error || '内容无效') };
+    const restStd = restInfo.stdId;
     const it = rd.item || {};
     const orig = String(it.origPath || '');
     let defaultDir = '';
@@ -741,19 +1257,30 @@ ipcMain.handle('backup:restore', async (e, payload) => {
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
     let target;
     try { target = assertSafeReportTarget(r.filePath); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+    grantFileCap(target);
     const key = normPathKey(target);
-    const held = openFileLocks.get(key);
-    if (held && held.wid !== e.sender.id) return { ok: false, conflict: true, error: '该文件已在另一个窗口打开，请换一个文件名恢复，或先关闭那个窗口' };
-    if (Array.isArray(payload && payload.openPaths) && payload.openPaths.some(p => p && normPathKey(p) === key)) {
-      return { ok: false, conflict: true, error: '该文件正在软件中打开，请换一个文件名恢复，或先关闭那个标签' };
-    }
-    try { if (fs.existsSync(target)) STABILITY.createBackup(backupDirPath(), target, { maxBytes: MAX_REPORT_FILE }); } catch (e2) { }
-    writeFileAtomic(target, rd.content, 'utf8');
-    let stR = null; try { stR = fs.statSync(target); } catch (eR) { }
-    const setR = windowFileLocks.get(e.sender.id) || new Set();
-    setR.add(key); windowFileLocks.set(e.sender.id, setR);
-    openFileLocks.set(key, { wid: e.sender.id, path: target, mtimeMs: stR ? stR.mtimeMs : null, size: stR ? stR.size : null });
-    return { ok: true, path: target, content: rd.content };
+    return await withSaveQueue(key, async function () {
+      const held = openFileLocks.get(key);
+      if (held && held.wid !== e.sender.id) return { ok: false, conflict: true, error: '该文件已在另一个窗口打开，请换一个文件名恢复，或先关闭那个窗口' };
+      if (Array.isArray(payload && payload.openPaths) && payload.openPaths.some(p => p && normPathKey(p) === key)) {
+        return { ok: false, conflict: true, error: '该文件正在软件中打开，请换一个文件名恢复，或先关闭那个标签' };
+      }
+      try { if (fs.existsSync(target)) await STABILITY.createBackupAsync(backupDirPath(), target, { maxBytes: MAX_REPORT_FILE }); } catch (e2) { }
+      await writeFileAtomicAsync(target, rd.content, 'utf8');
+      /* 备份按其中 .gbr 的 stdId 路由：跨规范恢复时在对应规范窗口打开（同为副本路径，不覆盖原文件） */
+      const wSrc = winOf(e);
+      const srcStd = wSrc ? STANDARDS.normalizeId(APP_DIR, wSrc.__stdId) : DEFAULT_STD_ID;
+      if (restStd !== srcStd) {
+        const rt = await routeOpenReport(target, wSrc, {});
+        if (!rt.ok) return { ok: false, error: rt.error || '备份副本已保存，但打开失败' };
+        return { ok: true, routed: true, path: target, stdId: restStd };
+      }
+      let stR = null; try { stR = await fs.promises.stat(target); } catch (eR) { }
+      const setR = windowFileLocks.get(e.sender.id) || new Set();
+      setR.add(key); windowFileLocks.set(e.sender.id, setR);
+      openFileLocks.set(key, { wid: e.sender.id, path: target, mtimeMs: stR ? stR.mtimeMs : null, size: stR ? stR.size : null });
+      return { ok: true, path: target, content: rd.content };
+    });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
   }
@@ -768,11 +1295,14 @@ ipcMain.handle('open-project', async (e) => {
   if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
   try {
     const abs = assertLocalPath(r.filePaths[0], '报告');
-    const st = fs.statSync(abs);
-    if (st.size > MAX_TEXT_FILE) return { ok: false, error: '文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB），请确认选的是报告数据而不是其他大文件' };
+    grantFileCap(abs);
+    const w = winOf(e);
+    const rt = await routeOpenReport(abs, w, {});
+    if (!rt.ok) return { ok: false, error: rt.error || '打开失败' };
+    if (rt.routed) return { ok: true, routed: true, stdId: rt.stdId };
     const cl = claimOpenFile(e.sender.id, abs);
     if (!cl.ok) return cl;
-    return { ok: true, path: abs, content: fs.readFileSync(abs, 'utf8') };
+    return { ok: true, path: abs, content: rt.text };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -783,15 +1313,19 @@ ipcMain.handle('file:read', async (e, filePath) => {
   try {
     if (!filePath || typeof filePath !== 'string') return { ok: false, error: '文件不存在或已被移动' };
     let abs;
-    try { abs = assertLocalPath(filePath, '报告'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+    try { abs = requireFileCap(filePath, '报告'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
     if (!/\.(gbr|json)$/i.test(abs)) return { ok: false, error: '仅支持读取 .gbr 或 .json 报告文件' };
     if (!fs.existsSync(abs)) return { ok: false, error: '文件不存在或已被移动' };
     const st = fs.statSync(abs);
     if (!st.isFile()) return { ok: false, error: '目标不是有效文件' };
     if (st.size > MAX_TEXT_FILE) return { ok: false, error: '文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）' };
+    const w = winOf(e);
+    const rt = await routeOpenReport(abs, w, {});
+    if (!rt.ok) return { ok: false, error: rt.error || '读取失败' };
+    if (rt.routed) return { ok: true, routed: true, stdId: rt.stdId };
     const cl = claimOpenFile(e.sender.id, abs);
     if (!cl.ok) return cl;
-    return { ok: true, path: abs, name: path.basename(abs), content: fs.readFileSync(abs, 'utf8') };
+    return { ok: true, path: abs, name: path.basename(abs), content: rt.text };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -804,9 +1338,9 @@ ipcMain.handle('app:close', async (e, payload) => {
   w.__closing = true;
   try {
     const keep = payload && (payload.save || payload.remember);
-    if (keep && w.__rememberUi) writeUiState(payload.state || {}, w);
-    else if (payload && payload.forget && w.__rememberUi) {
-      /* “不保存”只把下次停留页重置回总览；窗口大小/位置记忆要保留（不再整份删掉 ui-state.json） */
+    if (keep && w.__persist) writeUiState(payload.state || {}, w);
+    else if (payload && payload.forget && w.__persist) {
+      /* “不保存”只把当前规范下次停留页重置回总览；窗口大小/位置与其他规范槽位保留 */
       writeUiState({ hash: '#/', scroll: 0, file: '' }, w);
     }
   } catch (err) { }
@@ -819,16 +1353,18 @@ ipcMain.on('app:close-ack', (e) => {
   const w = winOf(e);
   if (w && !w.isDestroyed()) {
     w.__askCloseAcked = true;
+    w.__askClosePending = false;
     if (w.__clearCloseWatch) w.__clearCloseWatch();
   }
 });
 
-/* 用户点了“取消”：清掉强关计时与确认标记，下次关闭重新走确认 */
+/* 用户点了“取消”：清掉确认标记，下次关闭重新走确认 */
 ipcMain.on('app:close-cancel', (e) => {
   const w = winOf(e);
   if (w && !w.isDestroyed()) {
     w.__askCloseAt = 0;
     w.__askCloseAcked = false;
+    w.__askClosePending = false;
     if (w.__clearCloseWatch) w.__clearCloseWatch();
   }
 });
@@ -839,17 +1375,34 @@ ipcMain.on('win:request-close', (e) => {
   if (w && !w.isDestroyed()) w.close();
 });
 
-/* 只有主窗口参与“上次界面”记忆 */
+/* 只有持久窗口参与“上次界面”记忆（每个规范各有一份槽位） */
 ipcMain.handle('ui-state:get', async (e) => {
   const w = winOf(e);
-  if (!w || !w.__rememberUi) return null;
-  return readUiState();
+  if (!w || !w.__persist) return null;
+  const st = readUiState() || {};
+  const view = stdViewOf(st, w.__stdId);
+  return Object.assign({}, st, view, { stdId: w.__stdId });
 });
 ipcMain.handle('ui-state:set', async (e, patch) => {
   const w = winOf(e);
-  if (!w || !w.__rememberUi) return { ok: false };
+  if (!w || !w.__persist) return { ok: false };
   const ok = writeUiState(patch || {}, w);
   return { ok: ok, path: uiStatePath() };
+});
+
+/* ===== 跨窗口共享偏好：主题 / AI 识别配置（绝不含明文 Key）/ 说明已读 ===== */
+ipcMain.handle('prefs:get', async (e) => {
+  const w = winOf(e);
+  if (!w || w.isDestroyed()) return { ok: false, error: '窗口无效' };
+  return { ok: true, prefs: sharedPrefsSnapshot() };
+});
+ipcMain.handle('prefs:set', async (e, payload) => {
+  const w = winOf(e);
+  if (!w || w.isDestroyed()) return { ok: false, error: '窗口无效' };
+  const res = SHARED_PREFS.apply(sharedSettingsPath(), payload || {});
+  if (!res.ok) return res;
+  broadcastSharedPrefs(res.patch);
+  return { ok: true, prefs: res.prefs };
 });
 
 /* ===== 本机自动存档：主窗口写主进程文件，不受 localStorage 5MB 配额限制 =====
@@ -857,63 +1410,176 @@ ipcMain.handle('ui-state:set', async (e, patch) => {
    v2 按标签拆文件保存：每次只重写改动过的标签正文，其余标签只更新很小的 manifest。 */
 const AUTOSAVE_MAX = 120 * 1024 * 1024;
 const AUTOSAVE_DOC_ID = /^[A-Za-z0-9_-]{1,80}$/;
-function autosavePath() { return path.join(app.getPath('userData'), 'autosave.json'); }
-function autosaveV2Dir() { return path.join(app.getPath('userData'), 'autosave-v2'); }
-function autosaveV2ManifestPath() { return path.join(autosaveV2Dir(), 'manifest.json'); }
-function autosaveV2DocsDir() { return path.join(autosaveV2Dir(), 'docs'); }
-function autosaveV2DocPath(id) { return path.join(autosaveV2DocsDir(), String(id) + '.json'); }
-function readAutosaveV2Manifest() {
-  try {
-    const j = JSON.parse(fs.readFileSync(autosaveV2ManifestPath(), 'utf8'));
-    if (!j || j.v !== 2 || !Array.isArray(j.order) || !j.meta || typeof j.meta !== 'object') return null;
-    return j;
-  } catch (e) { return null; }
+/* 自动存档按规范隔离：50378 保留 userData/autosave.json 与 autosave-v2 原路径兼容老数据；
+   其他规范放 userData/standards/<stdId>/ 下。只有各规范的持久窗口（w.__persist）才读写主进程存档。 */
+function autosaveBaseDir(stdId) {
+  const sid = STANDARDS.normalizeId(APP_DIR, stdId);
+  const base = app.getPath('userData');
+  return sid === DEFAULT_STD_ID ? base : path.join(base, 'standards', sid);
 }
-function readAutosaveV2() {
-  const m = readAutosaveV2Manifest();
-  if (!m) return null;
+function autosavePath(stdId) { return path.join(autosaveBaseDir(stdId), 'autosave.json'); }
+function autosaveV2Dir(stdId) { return path.join(autosaveBaseDir(stdId), 'autosave-v2'); }
+function autosaveV2ManifestPath(stdId) { return path.join(autosaveV2Dir(stdId), 'manifest.json'); }
+function autosaveV2DocsDir(stdId) { return path.join(autosaveV2Dir(stdId), 'docs'); }
+function autosaveV2DocPath(stdId, id) { return path.join(autosaveV2DocsDir(stdId), String(id) + '.json'); }
+function autosaveV2KeepPath(stdId) { return path.join(autosaveV2Dir(stdId), 'keep.json'); }
+function readAutosaveKeep(stdId) {
   try {
-    const docs = [];
+    const j = JSON.parse(fs.readFileSync(autosaveV2KeepPath(stdId), 'utf8'));
+    const arr = Array.isArray(j) ? j : (j && Array.isArray(j.items) ? j.items : []);
+    const out = [], seen = new Set();
+    arr.forEach(function (x) {
+      const id = String((x && x.id) || '');
+      if (!AUTOSAVE_DOC_ID.test(id) || seen.has(id)) return;
+      seen.add(id);
+      out.push({ id: id, reason: String((x && x.reason) || '').slice(0, 200), at: Number(x && x.at) || 0 });
+    });
+    return out;
+  } catch (e) { return []; }
+}
+function writeAutosaveKeep(stdId, items) {
+  const clean = [], seen = new Set();
+  (items || []).forEach(function (x) {
+    const id = String((x && x.id) || '');
+    if (!AUTOSAVE_DOC_ID.test(id) || seen.has(id)) return;
+    seen.add(id);
+    clean.push({ id: id, reason: String((x && x.reason) || '').slice(0, 200), at: Number(x && x.at) || Date.now() });
+  });
+  if (!clean.length) {
+    try { if (fs.existsSync(autosaveV2KeepPath(stdId))) fs.unlinkSync(autosaveV2KeepPath(stdId)); } catch (e0) { }
+    return;
+  }
+  fs.mkdirSync(autosaveV2Dir(stdId), { recursive: true });
+  writeFileAtomic(autosaveV2KeepPath(stdId), JSON.stringify({ v: 1, items: clean }), 'utf8');
+}
+/* 读取失败/解析失败的标签正文加入保护清单：下次自动保存清理旧正文时必须跳过，并继续尝试恢复 */
+function autosaveKeepAdd(stdId, ids, reason) {
+  const items = readAutosaveKeep(stdId);
+  const seen = new Set(items.map(function (x) { return x.id; }));
+  let changed = false;
+  (ids || []).forEach(function (raw) {
+    const id = String(raw || '');
+    if (!AUTOSAVE_DOC_ID.test(id) || seen.has(id)) return;
+    seen.add(id);
+    items.push({ id: id, reason: String(reason || '自动存档恢复失败').slice(0, 200), at: Date.now() });
+    changed = true;
+  });
+  if (changed) { try { writeAutosaveKeep(stdId, items); } catch (e) { } }
+}
+function readAutosaveV2ManifestState(stdId) {
+  const p = autosaveV2ManifestPath(stdId);
+  let text = '';
+  try {
+    if (!fs.existsSync(p)) return { exists: false, manifest: null, error: '' };
+    text = fs.readFileSync(p, 'utf8');
+  } catch (e) {
+    return { exists: true, manifest: null, error: String((e && e.message) || e) };
+  }
+  try {
+    const j = JSON.parse(text);
+    if (!j || j.v !== 2 || !Array.isArray(j.order) || !j.meta || typeof j.meta !== 'object') {
+      return { exists: true, manifest: null, error: '清单字段不完整' };
+    }
+    return { exists: true, manifest: j, error: '' };
+  } catch (e2) {
+    return { exists: true, manifest: null, error: '清单不是有效 JSON' };
+  }
+}
+function readAutosaveV2(stdId) {
+  const st = readAutosaveV2ManifestState(stdId);
+  const keepItems = readAutosaveKeep(stdId);
+  const docsDir = autosaveV2DocsDir(stdId);
+  const scannedIds = [];
+  try {
+    if (fs.existsSync(docsDir)) {
+      fs.readdirSync(docsDir).forEach(function (n) {
+        const mm = /^([A-Za-z0-9_-]{1,80})\.json$/.exec(n);
+        if (mm) scannedIds.push(mm[1]);
+      });
+      scannedIds.sort();
+    }
+  } catch (eScan) { }
+  if (!st.exists && !keepItems.length && !scannedIds.length) return null;
+  try {
+    const m = st.manifest;
+    const ids = [], seen = new Set();
+    function addId(id) {
+      const s = String(id || '');
+      if (!AUTOSAVE_DOC_ID.test(s) || seen.has(s)) return;
+      seen.add(s);
+      ids.push(s);
+    }
+    if (m) (m.order || []).forEach(addId);
+    else scannedIds.forEach(addId);
+    keepItems.forEach(function (x) { addId(x.id); });
+    const docs = [], failed = [];
     let total = 0;
-    for (const id of m.order) {
-      if (!AUTOSAVE_DOC_ID.test(String(id || ''))) continue;
-      const p = autosaveV2DocPath(id);
+    for (let ii = 0; ii < ids.length; ii++) {
+      const id = ids[ii];
+      const p = autosaveV2DocPath(stdId, id);
       let sz = 0;
       try {
-        const st = fs.statSync(p);
-        if (!st.isFile()) continue;
-        sz = st.size;
-      } catch (_) { continue; }
+        const fst = fs.statSync(p);
+        if (!fst.isFile()) { failed.push({ id: id, reason: '正文文件不存在' }); continue; }
+        sz = fst.size;
+      } catch (eStat) { failed.push({ id: id, reason: '正文文件不存在或无法读取' }); continue; }
       total += sz;
-      if (total > AUTOSAVE_MAX) return null;
+      if (total > AUTOSAVE_MAX) {
+        return { ok: false, format: 2, error: '自动存档超过 120MB 上限，已跳过读取并暂停自动保存以保护原存档' };
+      }
       let body = '';
-      try { body = fs.readFileSync(p, 'utf8'); } catch (_) { continue; }
-      const mi = (m.meta && m.meta[id]) || {};
+      try { body = fs.readFileSync(p, 'utf8'); }
+      catch (eRead) {
+        const rsn = '读取失败：' + String((eRead && eRead.message) || eRead);
+        failed.push({ id: id, reason: rsn });
+        autosaveKeepAdd(stdId, [id], rsn);
+        continue;
+      }
+      const mi = (m && m.meta && m.meta[id]) ? m.meta[id] : { dirty: true };
       docs.push({
         id: id, body: body,
         sig: typeof mi.sig === 'string' ? mi.sig : '',
         hash: (typeof mi.hash === 'string' && /^#\//.test(mi.hash)) ? mi.hash : '#/',
-        scroll: (typeof mi.scroll === 'number' && isFinite(mi.scroll)) ? Math.max(0, Math.round(mi.scroll)) : 0
+        scroll: (typeof mi.scroll === 'number' && isFinite(mi.scroll)) ? Math.max(0, Math.round(mi.scroll)) : 0,
+        file: typeof mi.file === 'string' ? mi.file : '',
+        dirty: !!mi.dirty
       });
     }
-    if (!docs.length) return null;
+    const recovery = [];
+    if (!m) recovery.push(st.exists ? ('自动存档清单损坏（' + (st.error || '无法解析') + '），已尝试从标签正文文件恢复') : '自动存档清单缺失，已尝试从标签正文文件恢复');
+    if (failed.length) recovery.push('有 ' + failed.length + ' 个自动存档标签未能读取，原文件已保留');
+    if (!docs.length && !failed.length && !m) recovery.push('未找到可恢复的自动存档标签');
     let active = 0;
-    if (m.activeId) {
-      const ai = docs.findIndex(function (d) { return d.id === m.activeId; });
-      if (ai >= 0) active = ai;
-    } else {
-      active = Math.max(0, Math.min(docs.length - 1, parseInt(m.active, 10) || 0));
+    if (m) {
+      if (m.activeId) {
+        const ai = docs.findIndex(function (d) { return d.id === m.activeId; });
+        if (ai >= 0) active = ai;
+      } else {
+        active = Math.max(0, Math.min(Math.max(0, docs.length - 1), parseInt(m.active, 10) || 0));
+      }
     }
-    return { ok: true, format: 2, active: active, docs: docs };
-  } catch (e) { return null; }
+    return { ok: true, format: 2, active: active, docs: docs, failed: failed, recoveryError: recovery.join('；') };
+  } catch (eOuter) {
+    return { ok: false, format: 2, error: '读取自动存档失败：' + String((eOuter && eOuter.message) || eOuter) };
+  }
 }
 ipcMain.handle('autosave:get', async (e) => {
   const w = winOf(e);
-  if (!w || !w.__rememberUi) return { ok: false, local: true };
-  const v2 = readAutosaveV2();
-  if (v2) return v2;
+  if (!w || !w.__persist) return { ok: false, local: true };
+  const sid = STANDARDS.normalizeId(APP_DIR, w.__stdId);
+  const v2 = readAutosaveV2(sid);
+  if (v2) {
+    if (v2.ok === false) return v2;
+    /* 上次会话打开的 .gbr 路径由主进程自动存档带出，启动恢复后允许继续保存回原文件 */
+    (v2.docs || []).forEach(function (d) { if (d && d.file) grantFileCap(d.file); });
+    if (Array.isArray(v2.failed) && v2.failed.length) {
+      if (!w.__autosaveProtected) w.__autosaveProtected = new Set();
+      v2.failed.forEach(function (x) { if (x && AUTOSAVE_DOC_ID.test(String(x.id || ''))) w.__autosaveProtected.add(String(x.id)); });
+    }
+    return v2;
+  }
   try {
-    const f = autosavePath();
+    const f = autosavePath(sid);
     if (!fs.existsSync(f)) return { ok: true, format: 1, content: '' };
     if (fs.statSync(f).size > AUTOSAVE_MAX) return { ok: false, error: '自动存档超过 120MB 上限，已跳过读取' };
     return { ok: true, format: 1, content: fs.readFileSync(f, 'utf8') };
@@ -921,21 +1587,95 @@ ipcMain.handle('autosave:get', async (e) => {
     return { ok: false, error: String((err && err.message) || err) };
   }
 });
-/* 数据异常时的自救：清掉主进程这边全部自动存档（v2 目录 + 旧版整份文件），
-   渲染层的 localStorage 由页面自己清。只动自动存档，不碰用户的 .gbr 和备份。 */
-ipcMain.handle('autosave:clear', async () => {
-  try {
-    try { fs.rmSync(autosaveV2Dir(), { recursive: true, force: true }); } catch (e1) { }
-    try { if (fs.existsSync(autosavePath())) fs.rmSync(autosavePath(), { force: true }); } catch (e2) { }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+/* 渲染层解析 v2 标签正文失败时上报标签编号：主进程把对应正文文件加入保护清单，避免下次自动保存清理时被删除 */
+ipcMain.handle('autosave:protect', async (e, ids) => {
+  const w = winOf(e);
+  if (!w || !w.__persist) return { ok: false, local: true };
+  const sid = STANDARDS.normalizeId(APP_DIR, w.__stdId);
+  const list = Array.isArray(ids) ? ids : [];
+  const kept = [];
+  if (!w.__autosaveProtected) w.__autosaveProtected = new Set();
+  list.forEach(function (raw) {
+    const id = String(raw || '');
+    if (!AUTOSAVE_DOC_ID.test(id)) return;
+    try {
+      const fst = fs.statSync(autosaveV2DocPath(sid, id));
+      if (!fst.isFile()) return;
+      w.__autosaveProtected.add(id);
+      kept.push(id);
+    } catch (e0) { }
+  });
+  if (kept.length) autosaveKeepAdd(sid, kept, '标签内容解析失败');
+  return { ok: true, kept: kept };
+});
+/* 数据异常时的自救：只清当前窗口所属规范的主进程自动存档（v2 目录 + 旧版整份文件），
+   不碰其他规范的存档，也不碰用户的 .gbr 和备份。必须校验持久窗口，副窗口不能清主存档。 */
+/* 自动存档事务辅助：v1/v2 切换和增量写入失败时回滚，清理失败不再静默当作成功。
+   tx 备份放在同级临时路径，不进入 docs 或 manifest 的识别范围。 */
+function autosaveTxId() {
+  return process.pid + '-' + Date.now().toString(36) + '-' + crypto.randomBytes(4).toString('hex');
+}
+function autosaveSetBegin(sid) {
+  const base = autosaveBaseDir(sid);
+  fs.mkdirSync(base, { recursive: true });
+  const tx = { id: autosaveTxId(), v1: autosavePath(sid), v1Existed: false, v1Backup: '', oldV2: '' };
+  if (fs.existsSync(tx.v1)) {
+    tx.v1Existed = true;
+    tx.v1Backup = tx.v1 + '.tx-' + tx.id + '.bak';
+    fs.copyFileSync(tx.v1, tx.v1Backup);
   }
+  return tx;
+}
+function autosaveSetRollback(sid, tx) {
+  if (!tx) return;
+  try {
+    if (tx.v1Existed && tx.v1Backup && fs.existsSync(tx.v1Backup)) fs.copyFileSync(tx.v1Backup, tx.v1);
+    else if (!tx.v1Existed && fs.existsSync(tx.v1)) fs.unlinkSync(tx.v1);
+  } catch (e) { }
+  if (tx.oldV2 && fs.existsSync(tx.oldV2) && !fs.existsSync(autosaveV2Dir(sid))) {
+    try { fs.renameSync(tx.oldV2, autosaveV2Dir(sid)); } catch (e) { }
+  }
+  try { if (tx.v1Backup && fs.existsSync(tx.v1Backup)) fs.unlinkSync(tx.v1Backup); } catch (e) { }
+}
+function autosaveSetMoveV2Aside(sid, tx) {
+  const v2 = autosaveV2Dir(sid);
+  if (!fs.existsSync(v2)) return '';
+  const old = v2 + '.old-' + tx.id;
+  fs.renameSync(v2, old);
+  tx.oldV2 = old;
+  return old;
+}
+function autosaveSetCleanup(sid, tx, movedV2) {
+  const errs = [];
+  if (movedV2) {
+    try { fs.rmSync(movedV2, { recursive: true, force: true }); }
+    catch (e) { errs.push('删除旧版 v2 自动存档失败：' + String((e && e.message) || e)); }
+  }
+  try { if (tx && tx.v1Backup && fs.existsSync(tx.v1Backup)) fs.unlinkSync(tx.v1Backup); }
+  catch (e) { errs.push('清理旧自动存档备份失败：' + String((e && e.message) || e)); }
+  if (errs.length) return { ok: false, committed: true, error: '自动存档已写入，但清理旧文件失败：' + errs.join('；') };
+  return { ok: true };
+}
+ipcMain.handle('autosave:clear', async (e) => {
+  const w = winOf(e);
+  if (!w || !w.__persist) return { ok: false, error: '仅持久窗口可以清理本机自动存档' };
+  const sid = STANDARDS.normalizeId(APP_DIR, w.__stdId);
+  if (w.__autosaveProtected) w.__autosaveProtected.clear();
+  const errs = [];
+  try { fs.rmSync(autosaveV2Dir(sid), { recursive: true, force: true }); }
+  catch (e1) { errs.push('清理 v2 自动存档失败：' + String((e1 && e1.message) || e1)); }
+  try { if (fs.existsSync(autosavePath(sid))) fs.rmSync(autosavePath(sid), { force: true }); }
+  catch (e2) { errs.push('清理旧版自动存档失败：' + String((e2 && e2.message) || e2)); }
+  if (errs.length) return { ok: false, error: errs.join('；') };
+  return { ok: true };
 });
 /* 增量保存：changed 里只带改过的标签正文，manifest 只记录小元数据 */
 ipcMain.handle('autosave:patch', async (e, patch) => {
   const w = winOf(e);
-  if (!w || !w.__rememberUi) return { ok: false, local: true };
+  const ctxErr = AUTOSAVE_GUARD.autosaveContextError(w, patch);
+  if (ctxErr) return { ok: false, stale: true, error: ctxErr };
+  if (!w || !w.__persist) return { ok: false, local: true };
+  const sid = STANDARDS.normalizeId(APP_DIR, w.__stdId);
   try {
     if (!patch || typeof patch !== 'object') return { ok: false, error: '自动存档数据无效' };
     const order = (Array.isArray(patch.order) ? patch.order : []).map(function (x) { return String(x || ''); });
@@ -945,7 +1685,25 @@ ipcMain.handle('autosave:patch', async (e, patch) => {
       if (!AUTOSAVE_DOC_ID.test(id) || seen.has(id)) return { ok: false, error: '自动存档标签编号无效' };
       seen.add(id);
     }
-    const old = readAutosaveV2Manifest() || { v: 2, active: 0, order: [], meta: {} };
+    const oldState = readAutosaveV2ManifestState(sid);
+    const old = oldState.manifest || { v: 2, active: 0, order: [], meta: {} };
+    const keepNow = new Set();
+    readAutosaveKeep(sid).forEach(function (x) { keepNow.add(x.id); });
+    if (w.__autosaveProtected) w.__autosaveProtected.forEach(function (id) { keepNow.add(id); });
+    if (!oldState.manifest) {
+      /* 旧清单缺失/损坏时，先把目录里已有的正文都视为受保护，清理阶段绝不能顺手删掉 */
+      const orphanIds = [];
+      try {
+        const d0 = autosaveV2DocsDir(sid);
+        if (fs.existsSync(d0)) {
+          fs.readdirSync(d0).forEach(function (n) {
+            const mm = /^([A-Za-z0-9_-]{1,80})\.json$/.exec(n);
+            if (mm && !seen.has(mm[1])) { keepNow.add(mm[1]); orphanIds.push(mm[1]); }
+          });
+        }
+      } catch (eKeepOld) { }
+      if (orphanIds.length) autosaveKeepAdd(sid, orphanIds, '旧自动存档清单缺失或损坏时保留');
+    }
     const changed = new Map();
     if (Array.isArray(patch.changed)) {
       patch.changed.forEach(function (x) {
@@ -963,52 +1721,125 @@ ipcMain.handle('autosave:patch', async (e, patch) => {
       let size = 0;
       if (changed.has(id)) size = Buffer.byteLength(changed.get(id), 'utf8');
       else {
-        const fp = autosaveV2DocPath(id);
+        const fp = autosaveV2DocPath(sid, id);
         if (!fs.existsSync(fp)) return { ok: false, error: '自动存档标签数据缺失' };
         size = fs.statSync(fp).size;
       }
       total += size;
+      let fileOut = typeof mi.file === 'string' ? mi.file : (typeof oldMi.file === 'string' ? oldMi.file : '');
+      /* 只持久化主进程已授权的文件路径，避免渲染层借自动存档注入任意路径后在新会话获得能力 */
+      if (fileOut && !PATH_CAP.hasFile(fileOut) && !(oldMi.file && normPathKey(fileOut) === normPathKey(oldMi.file))) fileOut = '';
       meta[id] = {
         sig: typeof mi.sig === 'string' ? mi.sig : (oldMi.sig || ''),
         hash: (typeof mi.hash === 'string' && /^#\//.test(mi.hash)) ? mi.hash : (oldMi.hash || '#/'),
         scroll: (typeof mi.scroll === 'number' && isFinite(mi.scroll)) ? Math.max(0, Math.round(mi.scroll)) : (oldMi.scroll || 0),
+        file: fileOut,
+        dirty: typeof mi.dirty === 'boolean' ? mi.dirty : !!oldMi.dirty,
         size: size,
         updatedAt: Date.now()
       };
     }
     if (total > AUTOSAVE_MAX) return { ok: false, error: '自动存档超过 120MB 上限' };
-    const dir = autosaveV2DocsDir();
+    const dir = autosaveV2DocsDir(sid);
     fs.mkdirSync(dir, { recursive: true });
-    changed.forEach(function (body, id) {
-      writeFileAtomic(autosaveV2DocPath(id), body, 'utf8');
-    });
-    const active = Math.max(0, Math.min(order.length - 1, parseInt(patch.active, 10) || 0));
-    const manifest = { v: 2, active: active, activeId: order[active], order: order, meta: meta, savedAt: new Date().toISOString() };
-    writeFileAtomic(autosaveV2ManifestPath(), JSON.stringify(manifest), 'utf8');
-    /* 删掉已经不在标签列表里的旧正文文件 */
+    const txid = autosaveTxId();
+    const txDir = path.join(autosaveV2Dir(sid), '.tx-' + txid);
+    const targets = [];
+    changed.forEach(function (body, id) { targets.push(autosaveV2DocPath(sid, id)); });
+    targets.push(autosaveV2ManifestPath(sid));
+    const backups = [];
+    try {
+      fs.mkdirSync(txDir, { recursive: true });
+      for (let i = 0; i < targets.length; i++) {
+        const tgt = targets[i];
+        if (fs.existsSync(tgt)) {
+          const bfp = path.join(txDir, 'b' + i);
+          fs.copyFileSync(tgt, bfp);
+          backups.push({ target: tgt, backup: bfp });
+        } else {
+          backups.push({ target: tgt, backup: '' });
+        }
+      }
+    } catch (preErr) {
+      try { fs.rmSync(txDir, { recursive: true, force: true }); } catch (_) { }
+      return { ok: false, error: '自动存档事务准备失败：' + String((preErr && preErr.message) || preErr) };
+    }
+    try {
+      changed.forEach(function (body, id) {
+        writeFileAtomic(autosaveV2DocPath(sid, id), body, 'utf8');
+      });
+      const active = Math.max(0, Math.min(order.length - 1, parseInt(patch.active, 10) || 0));
+      const manifest = { v: 2, active: active, activeId: order[active], order: order, meta: meta, savedAt: new Date().toISOString() };
+      writeFileAtomic(autosaveV2ManifestPath(sid), JSON.stringify(manifest), 'utf8');
+    } catch (writeErr) {
+      /* 正文或 manifest 任一写入失败：把已改写的正文和旧 manifest 一起回滚到事务前状态 */
+      const rollErrs = [];
+      backups.forEach(function (b) {
+        try {
+          if (b.backup) fs.copyFileSync(b.backup, b.target);
+          else if (fs.existsSync(b.target)) fs.unlinkSync(b.target);
+        } catch (e1) { rollErrs.push(String((e1 && e1.message) || e1)); }
+      });
+      try { fs.rmSync(txDir, { recursive: true, force: true }); } catch (_) { }
+      return {
+        ok: false,
+        error: '自动存档写入失败：' + String((writeErr && writeErr.message) || writeErr) +
+          (rollErrs.length ? '；回滚失败：' + rollErrs.join('；') : '')
+      };
+    }
+    const cleanErrs = [];
+    /* 删掉已经不在标签列表里的旧正文文件；读取/解析失败的标签受保护，不能因恢复时没加载到就被删掉 */
     try {
       fs.readdirSync(dir).forEach(function (n) {
         const m = /^([A-Za-z0-9_-]+)\.json$/.exec(n);
-        if (m && !seen.has(m[1])) { try { fs.unlinkSync(path.join(dir, n)); } catch (_) { } }
+        if (m && !seen.has(m[1]) && !keepNow.has(m[1])) {
+          try { fs.unlinkSync(path.join(dir, n)); }
+          catch (e1) { cleanErrs.push('删除旧正文 ' + n + ' 失败：' + String((e1 && e1.message) || e1)); }
+        }
       });
-    } catch (_) { }
+    } catch (e2) { cleanErrs.push('读取自动存档目录失败：' + String((e2 && e2.message) || e2)); }
+    /* 恢复成功并进入本次标签列表的旧保护项解除保护；仍失败的继续留在保护清单里 */
+    try {
+      const keepAll = readAutosaveKeep(sid);
+      const remain = keepAll.filter(function (x) { return !seen.has(x.id); });
+      if (remain.length !== keepAll.length) writeAutosaveKeep(sid, remain);
+      if (w.__autosaveProtected) seen.forEach(function (id) { w.__autosaveProtected.delete(id); });
+    } catch (eKeep) { cleanErrs.push('更新自动存档保护清单失败：' + String((eKeep && eKeep.message) || eKeep)); }
     /* v2 成功后清掉旧版整份存档，避免下次误读旧数据 */
-    try { fs.unlinkSync(autosavePath()); } catch (_) { }
+    try { if (fs.existsSync(autosavePath(sid))) fs.unlinkSync(autosavePath(sid)); }
+    catch (e3) { cleanErrs.push('删除旧版自动存档失败：' + String((e3 && e3.message) || e3)); }
+    try { fs.rmSync(txDir, { recursive: true, force: true }); }
+    catch (e4) { cleanErrs.push('清理事务备份失败：' + String((e4 && e4.message) || e4)); }
+    if (cleanErrs.length) return { ok: false, committed: true, error: '自动存档已保存，但清理旧文件失败：' + cleanErrs.join('；') };
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
   }
 });
-ipcMain.handle('autosave:set', async (e, content) => {
+ipcMain.handle('autosave:set', async (e, payload) => {
   const w = winOf(e);
-  if (!w || !w.__rememberUi) return { ok: false, local: true };
-  const s = String(content == null ? '' : content);
+  const env = (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : null;
+  const ctxErr = AUTOSAVE_GUARD.autosaveContextError(w, env);
+  if (ctxErr) return { ok: false, stale: true, error: ctxErr };
+  if (!w || !w.__persist) return { ok: false, local: true };
+  const sid = STANDARDS.normalizeId(APP_DIR, w.__stdId);
+  const s = String(env && typeof env.content === 'string' ? env.content : '');
   if (Buffer.byteLength(s, 'utf8') > AUTOSAVE_MAX) return { ok: false, error: '自动存档超过 120MB 上限' };
-  try { writeFileAtomic(autosavePath(), s, 'utf8'); return { ok: true }; }
-  catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+  let tx = null;
+  try {
+    tx = autosaveSetBegin(sid);
+    writeFileAtomic(autosavePath(sid), s, 'utf8');
+    /* 旧版整份存档写成功后清掉残留的 v2 目录：先整目录改名移出活动路径，再清删除；
+       否则 autosave:get 优先读 v2，会让旧 v2 覆盖新的 v1。清理失败回滚 v1 并报错。 */
+    const movedV2 = autosaveSetMoveV2Aside(sid, tx);
+    fs.rmSync(autosaveV2Dir(sid), { recursive: true, force: true });
+    return autosaveSetCleanup(sid, tx, movedV2);
+  } catch (err) {
+    autosaveSetRollback(sid, tx);
+    return { ok: false, error: String((err && err.message) || err) };
+  }
 });
-
-/* ===== 多窗口：清单 / 切换 / 新窗口打开 ===== */
+/* ===== 多窗口：清单 / 切换 / 新窗口打开 / 规范切换 ===== */
 ipcMain.handle('win:query', async (e) => {
   const w = winOf(e);
   return { self: w ? w.__wid : 0, list: winList() };
@@ -1018,46 +1849,83 @@ ipcMain.on('win:label', (e, p) => {
   if (!w || w.isDestroyed()) return;
   const label = (p && p.label) ? String(p.label).slice(0, 40) : '未命名报告';
   const file = (p && p.file) ? String(p.file) : '';
-  if (w.__label === label && w.__file === file) return;
+  const blank = p && typeof p.blank === 'boolean' ? p.blank : w.__blank;
+  if (w.__label === label && w.__file === file && w.__blank === blank) return;
   w.__label = label;
   w.__file = file;
+  w.__blank = !!blank;
   broadcastWins();
 });
 ipcMain.handle('win:focus', async (e, id) => {
   const t = winById(id);
   if (!t) return { ok: false };
+  return { ok: focusWindow(t) };
+});
+/* 冷启动同步上下文：preload 在页面脚本执行前调用；此时页面 URL 可能还没落到 index.html，
+   不走 isTrustedIpcSender 的 URL 精确校验，只认「已登记的 BrowserWindow 主 webContents」。 */
+rawIpcMain.on('win:context', (e) => {
   try {
-    if (t.isMinimized()) t.restore();
-    t.show();
-    t.focus();
-  } catch (err) { }
-  return { ok: true };
-});
-ipcMain.handle('win:open-new', async (e, filePath) => {
-  let fp = '';
-  if (filePath) {
-    try { fp = assertLocalPath(String(filePath), '文件'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
-    if (!/\.(gbr|json)$/i.test(fp)) return { ok: false, error: '仅支持在新窗口打开 .gbr 或 .json 报告文件' };
+    const w = BrowserWindow.fromWebContents(e.sender);
+    e.returnValue = (w && !w.isDestroyed() && wins.has(w)) ? windowContext(w) : fallbackContext();
+  } catch (err) {
+    e.returnValue = fallbackContext();
   }
-  openNewWindow(fp);
-  return { ok: true };
-});
-/* 拿不到文件路径（浏览器 File 对象）时：把内容交给新窗口载入 */
-ipcMain.handle('win:open-new-content', async (e, { name, content } = {}) => {
-  if (typeof content !== 'string' || !content) return { ok: false, error: '内容为空' };
-  createWindow({ content: content, name: name || '', partition: true });
-  return { ok: true };
-});
-/* 新窗口启动时取走待载入内容，取完即删 */
-ipcMain.handle('win:bootstrap', async (e) => {
-  const w = winOf(e);
-  if (!w || w.isDestroyed()) return { ok: false };
-  const hit = pendingContent.get(w.__wid);
-  if (!hit) return { ok: false };
-  pendingContent.delete(w.__wid);
-  return { ok: true, name: hit.name, content: hit.content };
 });
 
+function standardListForWindow(w) {
+  const cur = w && w.__stdId ? STANDARDS.normalizeId(APP_DIR, w.__stdId) : DEFAULT_STD_ID;
+  return STANDARDS.list(APP_DIR).map(function (m) {
+    return Object.assign({}, m, {
+      open: !!findStdWindow(m.id, false),
+      persistOpen: hasPersistWindow(m.id),
+      current: m.id === cur
+    });
+  });
+}
+ipcMain.handle('standard:list', async (e) => {
+  const w = winOf(e);
+  const cur = w ? STANDARDS.normalizeId(APP_DIR, w.__stdId) : DEFAULT_STD_ID;
+  return { ok: true, current: cur, standards: standardListForWindow(w) };
+});
+
+/* 左上角规范 ▾：在当前窗口直接切换规范，不新建/关闭/聚焦其他窗口。 */
+function switchStandardForWindow(e, payload) {
+  const w = winOf(e);
+  if (!w || w.isDestroyed()) return { ok: false, error: '窗口无效' };
+  const p = payload || {};
+  const target = STANDARDS.get(APP_DIR, p.stdId);
+  if (!target) return { ok: false, error: '没有安装这个规范包' };
+  const curStd = STANDARDS.normalizeId(APP_DIR, w.__stdId);
+  if (target.id === curStd) return { ok: true, same: true };
+  const sw = reuseWindowForStd(w, target.id);
+  if (!sw) return { ok: false, error: '切换规范失败' };
+  if (sw !== w) return { ok: true, reloaded: false, sameWindow: false, newWindow: true, targetStdId: target.id };
+  return { ok: true, reloaded: true, sameWindow: true, targetStdId: target.id };
+}
+/* 新建 ▾：同规范在当前窗口新建空白标签；其他规范新开独立窗口，当前窗口保持不动。 */
+function newStandardWindow(e, payload) {
+  const w = winOf(e);
+  if (!w || w.isDestroyed()) return { ok: false, error: '窗口无效' };
+  const p = payload || {};
+  const target = STANDARDS.get(APP_DIR, p.stdId);
+  if (!target) return { ok: false, error: '没有安装这个规范包' };
+  const curStd = STANDARDS.normalizeId(APP_DIR, w.__stdId);
+  if (target.id === curStd) {
+    sendNewTabToWindow(w);
+    return { ok: true, same: true, newTab: true };
+  }
+  const nw = createWindow({ stdId: target.id, persist: !hasPersistWindow(target.id), bounds: cloneBounds(w, true), newTab: true });
+  if (!nw) return { ok: false, error: '新建规范窗口失败' };
+  return { ok: true, created: true, newWindow: true, sameWindow: false, targetStdId: target.id };
+}
+ipcMain.handle('standard:switch', async (e, payload) => {
+  try { return switchStandardForWindow(e, payload); }
+  catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
+ipcMain.handle('standard:new', async (e, payload) => {
+  try { return newStandardWindow(e, payload); }
+  catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
 /* 模板管理：三类报告各自维护内置 + 自定义 .docx 模板，当前启用模板决定导出走内置引擎还是通用引擎 */
 function templateAiReady(rawCfg) {
   const raw = (rawCfg && typeof rawCfg === 'object') ? rawCfg : {};
@@ -1116,22 +1984,27 @@ async function runTemplateAiMap(userData, kind, id, rawCfg, forceSkipReason) {
     return { ok: false, ai: info, map: null, meta: metaOut };
   }
 }
-ipcMain.handle('tpl:list', async () => {
-  try { return TEMPLATE_STORE.listAll(app.getPath('userData')); }
-  catch (err) { return { ok: false, error: String(err.message || err) }; }
+ipcMain.handle('tpl:list', async (e) => {
+  try {
+    const w = winOf(e);
+    const deny = templateStdDenied(w); if (deny) return deny;
+    return TEMPLATE_STORE.listAll(stdDataRoot(w.__stdId));
+  } catch (err) { return { ok: false, error: String(err.message || err) }; }
 });
 ipcMain.handle('tpl:upload', async (e, { kind, cfg, aiChoice } = {}) => {
   try {
+    const w = winOf(e);
+    const deny = templateStdDenied(w); if (deny) return deny;
     const def = TEMPLATE_STORE.KIND_DEFS[kind];
     if (!def) return { ok: false, error: '未知的模板类型' };
-    const r = await dialog.showOpenDialog(winOf(e), {
+    const r = await dialog.showOpenDialog(w, {
       title: '上传' + def.label + '模板',
       defaultPath: app.getPath('documents'),
       properties: ['openFile'],
       filters: [{ name: 'Word 模板', extensions: ['docx'] }]
     });
     if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
-    const userData = app.getPath('userData');
+    const userData = stdDataRoot(w.__stdId);
     const res = await TEMPLATE_STORE.addTemplate(userData, kind, r.filePaths[0], '');
     if (res && res.ok && res.template) {
       /* 只有用户明确选择“调用模型补漏”才联网；其余情况只走本地规则 */
@@ -1148,10 +2021,12 @@ ipcMain.handle('tpl:upload', async (e, { kind, cfg, aiChoice } = {}) => {
     return { ok: false, error: String(err.message || err) };
   }
 });
-ipcMain.handle('tpl:remap', async (_e, { kind, id, cfg, aiChoice } = {}) => {
+ipcMain.handle('tpl:remap', async (e, { kind, id, cfg, aiChoice } = {}) => {
   try {
+    const w = winOf(e);
+    const deny = templateStdDenied(w); if (deny) return deny;
     if (aiChoice !== 'model') return { ok: false, error: '未确认调用模型补漏' };
-    const userData = app.getPath('userData');
+    const userData = stdDataRoot(w.__stdId);
     const res = await runTemplateAiMap(userData, kind, id, cfg);
     const out = { ok: !!res.ok, ai: res.ai };
     if (res.ok) out.templateList = TEMPLATE_STORE.listTemplates(userData, kind);
@@ -1162,25 +2037,30 @@ ipcMain.handle('tpl:remap', async (_e, { kind, id, cfg, aiChoice } = {}) => {
     return { ok: false, error: String(err.message || err) };
   }
 });
-ipcMain.handle('tpl:set-active', async (_e, { kind, id } = {}) => {
+ipcMain.handle('tpl:set-active', async (e, { kind, id } = {}) => {
   try {
-    const res = TEMPLATE_STORE.setActive(app.getPath('userData'), kind, id);
-    res.templateList = TEMPLATE_STORE.listTemplates(app.getPath('userData'), kind);
+    const w = winOf(e);
+    const deny = templateStdDenied(w); if (deny) return deny;
+    const userData = stdDataRoot(w.__stdId);
+    const res = TEMPLATE_STORE.setActive(userData, kind, id);
+    res.templateList = TEMPLATE_STORE.listTemplates(userData, kind);
     return res;
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
 });
-ipcMain.handle('tpl:remove', async (_e, { kind, id } = {}) => {
+ipcMain.handle('tpl:remove', async (e, { kind, id } = {}) => {
   try {
-    const res = TEMPLATE_STORE.removeTemplate(app.getPath('userData'), kind, id);
-    res.templateList = TEMPLATE_STORE.listTemplates(app.getPath('userData'), kind);
+    const w = winOf(e);
+    const deny = templateStdDenied(w); if (deny) return deny;
+    const userData = stdDataRoot(w.__stdId);
+    const res = TEMPLATE_STORE.removeTemplate(userData, kind, id);
+    res.templateList = TEMPLATE_STORE.listTemplates(userData, kind);
     return res;
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
 });
-
 /* Word 报告填充放到 worker_threads：docx 模板解包、19MB XML 反复扫描和重新压缩都不再阻塞主进程界面。
    fn 为引擎导出的函数名，modFile 相对 desktop/ 目录，args 为可结构化克隆的参数数组。 */
 function runDocxWorker(fn, modFile, args) {
@@ -1231,7 +2111,9 @@ async function askOccupiedChoice(e, outPath, info, batch) {
   return 'cancel';
 }
 
-async function preflightExportTarget(e, target, batch) {
+/* 批量导出在用户已选好文件夹后排队执行：如果等待期间同目录出现了用户没在界面上看到的新同名文件，
+   不能按旧的 overwrite 直接覆盖，改为自动另存为新名称（并避开本批已占用的名字）。 */
+async function preflightExportTarget(e, target, batch, used) {
   let out = path.resolve(String(target || ''));
   if (!target) return { ok: false, error: '导出路径无效' };
   for (let guard = 0; guard < 50; guard++) {
@@ -1239,7 +2121,7 @@ async function preflightExportTarget(e, target, batch) {
     if (!lock.locked) return { ok: true, target: out };
     const choice = await askOccupiedChoice(e, out, lock, !!batch);
     if (choice === 'cancel') return { ok: false, canceled: true };
-    if (choice === 'rename') { out = EXPORT_LOCK.safeUniqueTarget(out); continue; }
+    if (choice === 'rename') { out = EXPORT_LOCK.safeUniqueTarget(out, used); continue; }
   }
   return { ok: false, error: '多次重试仍未成功写入文件，请关闭占用程序后再试' };
 }
@@ -1252,14 +2134,51 @@ function cleanupExportStageDir(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { }
 }
 
+function sendExportProgress(e, info) {
+  try {
+    if (!e || !e.sender || e.sender.isDestroyed()) return;
+    e.sender.send('export:progress', info || {});
+  } catch (err) { }
+}
+
+/* 导出的自评估报告（50378 国标 / 50878 工业）带 Word 目录域：用本机 WPS/Word 重新分页后回写目录页码；
+   没有目录域的文档自动跳过，刷新失败也不阻断导出（会留 updateFields 兜底）。
+   等待 Office 分页可能较久，刷新期间向渲染层发送进度，避免界面长时间只显示“导出中”。 */
+async function refreshExportToc(stage, opts) {
+  opts = opts || {};
+  const info = { index: opts.index || 1, total: opts.total || 1, name: opts.name || '' };
+  let announced = false;
+  try {
+    return await TOC_UPDATE.updateDocxTocPages(stage, {
+      onTocStart: function (d) {
+        announced = true;
+        sendExportProgress(opts.e, {
+          phase: 'toc', active: true, index: info.index, total: info.total, name: info.name,
+          bookmarks: (d && d.total) || 0
+        });
+      }
+    });
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  } finally {
+    if (announced) {
+      sendExportProgress(opts.e, { phase: 'toc', active: false, index: info.index, total: info.total, name: info.name });
+    }
+  }
+}
+
 /* 单份报告导出：先生成到临时文件，再按占用提示提交到最终路径。writeStage(stagePath) 返回附加元数据。 */
 async function exportStagedSingle(e, target, writeStage) {
+  return EXPORT_LOCK.runExportExclusive(async function () {
   const pre = await preflightExportTarget(e, target, false);
   if (!pre.ok) return pre;
   const stageDir = makeExportStageDir();
   const stage = path.join(stageDir, 'out.docx');
+  const base = path.basename(pre.target);
   try {
+    sendExportProgress(e, { phase: 'file', active: true, index: 1, total: 1, name: base });
     const meta = await writeStage(stage) || {};
+    await refreshExportToc(stage, { e: e, index: 1, total: 1, name: base });
     const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(pre.target, function () { return fs.readFileSync(stage); }, {
       prompt: function (outPath, info) { return askOccupiedChoice(e, outPath, info, false); },
       write: function (outPath, buf) { writeFileAtomic(outPath, buf); }
@@ -1268,16 +2187,20 @@ async function exportStagedSingle(e, target, writeStage) {
     return Object.assign({}, meta, { ok: true, path: picked.path, dir: path.dirname(picked.path) });
   } finally {
     cleanupExportStageDir(stageDir);
+    sendExportProgress(e, { phase: 'done', active: false });
   }
+  });
 }
 
 /* 已生成好的 Buffer 导出（体检清单/证明材料汇总表）：占用重试或改名时不重新生成文档。 */
 async function exportBufferWithOccupancy(e, target, buf) {
+  return EXPORT_LOCK.runExportExclusive(async function () {
   const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(target, buf, {
     prompt: function (outPath, info) { return askOccupiedChoice(e, outPath, info, false); }
   });
   if (!picked.ok) return picked;
   return { ok: true, path: picked.path, dir: path.dirname(picked.path) };
+  });
 }
 
 ipcMain.handle('export:open-file', async (_e, { path: fp } = {}) => {
@@ -1306,10 +2229,12 @@ ipcMain.handle('export:open-dir', async (_e, { dir } = {}) => {
 /* 按原模板导出 .docx */
 ipcMain.handle('export-docx', async (e, { fills, fileName, semantic }) => {
   try {
-    const active = activeExportTemplate('self');
+    const w = winOf(e);
+    const deny = defaultStdDenied(w); if (deny) return deny;
+    const active = activeExportTemplate('self', w.__stdId);
     const tpl = active.builtin ? path.join(ROOT, 'assets', 'template.docx') : active.path;
     if (!tpl || !fs.existsSync(tpl)) return { ok: false, error: active.builtin ? '模板文件缺失（assets/template.docx）' : '当前自评估模板文件缺失' };
-    const r = await dialog.showSaveDialog(winOf(e), {
+    const r = await dialog.showSaveDialog(w, {
       title: '导出报告',
       defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '自评估报告.docx')),
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
@@ -1330,13 +2255,284 @@ ipcMain.handle('export-docx', async (e, { fills, fileName, semantic }) => {
   }
 });
 
+/* 工业规范 GB/T 50878-2013 自评估模板导出：内置模板按单元格序号填充，自定义模板走通用模板引擎 */
+ipcMain.handle('export-ind', async (e, { fills, fileName, semantic } = {}) => {
+  try {
+    const w = winOf(e);
+    if (!w || STANDARDS.normalizeId(APP_DIR, w.__stdId) !== 'gb50878-2013') return { ok: false, error: '当前窗口不是绿色工业建筑规范窗口' };
+    const active = activeExportTemplate('self', w.__stdId);
+    const tpl = active.builtin ? path.join(ROOT, 'assets', 'gb50878', 'template.docx') : active.path;
+    if (!tpl || !fs.existsSync(tpl)) {
+      return { ok: false, error: active.builtin ? '模板文件缺失（assets/gb50878/template.docx）' : '当前自评估模板文件缺失，请在「模板」里重新上传或恢复内置模板' };
+    }
+    const r = await dialog.showSaveDialog(w, {
+      title: '导出工业自评估报告',
+      defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '绿色工业建筑自评估报告.docx')),
+      filters: [{ name: 'Word 文档', extensions: ['docx'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    return await exportStagedSingle(e, r.filePath, async function (stage) {
+      if (!active.builtin) {
+        const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'self', semantic || {}, stage, active.aiMap || null]);
+        return {
+          template: { id: active.id, name: active.name, builtin: false }, stats: stats || {},
+          filled: ((stats && stats.fields) || 0) + ((stats && stats.placeholders) || 0) + ((stats && stats.clauseCells) || 0), skipped: 0, conflicts: []
+        };
+      }
+      const res = await runDocxWorker('fillTemplate', './docx-engine.js', [tpl, fills || [], stage]);
+      return {
+        template: { id: active.id, name: active.name, builtin: true },
+        filled: res.filled, skipped: res.skipped || 0, conflicts: res.conflicts || []
+      };
+    });
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* 工业规范 GB/T 50878-2013 实际提交材料汇总表：按条文汇总已填写的实际提交材料，复用通用汇总表生成器 */
+ipcMain.handle('export-ind-materials', async (e, { fileName, data } = {}) => {
+  try {
+    const w = winOf(e);
+    if (!w || STANDARDS.normalizeId(APP_DIR, w.__stdId) !== 'gb50878-2013') return { ok: false, error: '当前窗口不是绿色工业建筑规范窗口' };
+    const r = await dialog.showSaveDialog(w, {
+      title: '导出实际提交材料汇总表',
+      defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '实际提交材料汇总表.docx')),
+      filters: [{ name: 'Word 文档', extensions: ['docx'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    const { buildMaterialsDocx } = require('./materials-export.js');
+    const buf = await buildMaterialsDocx(Object.assign({}, data || {}, { stdId: 'gb50878-2013' }));
+    return await exportBufferWithOccupancy(e, r.filePath, buf);
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* 工业规范 GB/T 50878-2013 绿色专篇（工业建筑·设计阶段）：内置模板按附件6填充，自定义模板走通用模板引擎 */
+ipcMain.handle('export-ind-shenzhen', async (e, { data, fileName, semantic } = {}) => {
+  try {
+    const w = winOf(e);
+    if (!w || STANDARDS.normalizeId(APP_DIR, w.__stdId) !== 'gb50878-2013') return { ok: false, error: '当前窗口不是绿色工业建筑规范窗口' };
+    const active = activeExportTemplate('shenzhen', w.__stdId);
+    const tpl = active.builtin ? path.join(ROOT, 'assets', 'gb50878', 'zhuangpian.docx') : active.path;
+    if (!tpl || !fs.existsSync(tpl)) {
+      return { ok: false, error: active.builtin ? '模板文件缺失（assets/gb50878/zhuangpian.docx）' : '当前绿色专篇模板文件缺失，请在「模板」里重新上传或恢复内置模板' };
+    }
+    const r = await dialog.showSaveDialog(w, {
+      title: '导出绿色专篇（工业建筑·设计阶段）',
+      defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '绿色专篇-工业建筑（设计阶段）.docx')),
+      filters: [{ name: 'Word 文档', extensions: ['docx'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    return await exportStagedSingle(e, r.filePath, async function (stage) {
+      if (!active.builtin) {
+        const stats = await runDocxWorker('fillToFile', './template-engine.js', [tpl, 'shenzhen', semantic || {}, stage, active.aiMap || null]);
+        return { template: { id: active.id, name: active.name, builtin: false }, stats: stats || {} };
+      }
+      const stats = await runDocxWorker('fillTemplate', './ind-shenzhen-engine.js', [tpl, data || {}, stage]);
+      return { template: { id: active.id, name: active.name, builtin: true }, stats: stats || {} };
+    });
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* 工业规范 GB/T 50878-2013 全部一起导出（2 份）：自评估报告 + 绿色专篇（工业建筑·设计阶段） */
+async function handleExportIndAll(e, { items, dir: chosenDir, conflictMode: requestedMode, knownExisting } = {}) {
+  try {
+    const w = winOf(e);
+    if (!w || STANDARDS.normalizeId(APP_DIR, w.__stdId) !== 'gb50878-2013') return { ok: false, error: '当前窗口不是绿色工业建筑规范窗口' };
+    const defs = {
+      self: {
+        label: '绿色工业建筑自评估报告', tplPath: path.join(ROOT, 'assets', 'gb50878', 'template.docx'), mod: './docx-engine.js',
+        id: 'builtin-50878', name: 'GB/T 50878-2013 工业自评估模板'
+      },
+      shenzhen: {
+        label: '绿色专篇（工业建筑·设计阶段）', tplPath: path.join(ROOT, 'assets', 'gb50878', 'zhuangpian.docx'), mod: './ind-shenzhen-engine.js',
+        id: 'builtin-50878-zhuangpian', name: 'GB/T 50878-2013 工业建筑绿色专篇模板'
+      }
+    };
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return { ok: false, error: '没有可导出的报告' };
+    const activeMap = {
+      self: activeExportTemplate('self', w.__stdId),
+      shenzhen: activeExportTemplate('shenzhen', w.__stdId)
+    };
+    for (const it of list) {
+      const def = defs[it && it.kind];
+      if (!def) return { ok: false, error: '未知的导出报告类型：' + String(it && it.kind || '') };
+      const ac = activeMap[it.kind];
+      if (ac.builtin) {
+        if (!fs.existsSync(def.tplPath)) return { ok: false, error: def.label + '模板文件缺失（assets/gb50878/' + path.basename(def.tplPath) + '）' };
+      } else if (!ac.path || !fs.existsSync(ac.path)) {
+        return { ok: false, error: def.label + '当前自定义模板文件缺失，请在「模板」里重新上传或恢复内置模板' };
+      }
+    }
+    let dir = '', plans = [], existing = [], conflictMode = 'overwrite';
+    const knownExistingLower = Array.isArray(knownExisting)
+      ? new Set(knownExisting.map(function (x) { return String(x || '').toLowerCase(); })) : null;
+    const inDir = typeof chosenDir === 'string' && chosenDir.trim() ? requireDirCap(chosenDir.trim(), '文件夹') : '';
+    if (inDir) {
+      if (!fs.existsSync(inDir) || !fs.statSync(inDir).isDirectory()) return { ok: false, error: '输出文件夹不存在：' + inDir };
+      dir = inDir;
+      plans = EXPORT_UTIL.planTargets(dir, list, defs);
+      existing = EXPORT_UTIL.scanExisting(plans);
+      conflictMode = requestedMode === 'rename' ? 'rename' : 'overwrite';
+    } else {
+      while (true) {
+        const r = await dialog.showOpenDialog(w, {
+          title: '一起导出报告 - 选择输出文件夹', defaultPath: lastExportDir(), buttonLabel: '选择此文件夹',
+          properties: ['openDirectory', 'createDirectory']
+        });
+        if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+        dir = r.filePaths[0];
+        grantDirCap(dir);
+        plans = EXPORT_UTIL.planTargets(dir, list, defs);
+        existing = EXPORT_UTIL.scanExisting(plans);
+        const docxInfo = EXPORT_UTIL.listDocx(dir, 15);
+        const dirHead = '输出文件夹：' + dir;
+        if (existing.length) {
+          const detail = dirHead +
+            '\n\n文件夹里已有的 Word 文档（共 ' + docxInfo.total + ' 个，按修改时间）：\n' + EXPORT_UTIL.fmtDocxList(docxInfo) +
+            '\n\n本次同名、将被覆盖的文件：\n' + EXPORT_UTIL.fmtExistingList(existing) +
+            '\n\n要覆盖旧文件，还是保留旧文件并把新报告自动改名另存？';
+          const pick = await dialog.showMessageBox(w, {
+            type: 'warning', title: '发现上次导出的同名文件', message: '这个文件夹里已经有同名的导出文件：', detail: detail,
+            buttons: ['覆盖旧文件', '保留旧文件，自动改名另存', '重新选择文件夹', '取消'], defaultId: 2, cancelId: 3, noLink: true
+          });
+          if (pick.response === 2) continue;
+          if (pick.response === 3) return { ok: false, canceled: true };
+          if (pick.response === 1) conflictMode = 'rename';
+        } else if (docxInfo.total) {
+          const detail = dirHead +
+            '\n\n文件夹里已有的 Word 文档（共 ' + docxInfo.total + ' 个，按修改时间）：\n' + EXPORT_UTIL.fmtDocxList(docxInfo) +
+            '\n\n本次将新建：\n' + plans.map(function (p) { return '· ' + p.name; }).join('\n') +
+            '\n\n没有同名文件，不会覆盖现有 Word 文档。';
+          const pick = await dialog.showMessageBox(w, {
+            type: 'info', title: '确认导出位置', message: '这个文件夹里已有 Word 文档：', detail: detail,
+            buttons: ['导出到此文件夹', '重新选择文件夹', '取消'], defaultId: 0, cancelId: 2, noLink: true
+          });
+          if (pick.response === 1) continue;
+          if (pick.response === 2) return { ok: false, canceled: true };
+        }
+        break;
+      }
+    }
+    rememberExportDir(dir);
+    const usedLower = new Set(plans.map(p => p.name.toLowerCase()));
+    const overwritten = [], renamed = [], out = [];
+    let stageDir = '';
+    try {
+      for (let pi = 0; pi < plans.length; pi++) {
+        const p = plans[pi];
+        const it = p.item;
+        const def = defs[it.kind];
+        let finalName = p.name, autoRenamed = false, stage = '';
+        const newName = EXPORT_UTIL.batchNewConflictName(dir, finalName, knownExistingLower, usedLower);
+        if (newName) {
+          finalName = newName;
+          autoRenamed = true;
+        } else if (conflictMode === 'rename' && existing.some(x => x.kind === p.kind && x.name === p.name)) {
+          finalName = EXPORT_UTIL.uniquePathFor(dir, p.name, usedLower);
+          autoRenamed = true;
+        } else if (!usedLower.has(finalName.toLowerCase())) {
+          usedLower.add(finalName.toLowerCase());
+        }
+        let outPath = path.join(dir, finalName);
+        try {
+          const pre = await preflightExportTarget(e, outPath, true, usedLower);
+          if (!pre.ok) {
+            if (pre.canceled) {
+              out.push({ kind: it.kind, ok: false, canceled: true, path: outPath, error: '已取消导出' });
+              continue;
+            }
+            throw new Error(pre.error || '无法写入文件');
+          }
+          if (pre.target !== outPath) {
+            outPath = pre.target;
+            finalName = path.basename(outPath);
+            usedLower.add(finalName.toLowerCase());
+            autoRenamed = true;
+          }
+          if (!stageDir) stageDir = makeExportStageDir();
+          stage = path.join(stageDir, 'r' + pi + '.docx');
+          const ac = activeMap[it.kind];
+          const tplForThis = ac.builtin ? def.tplPath : ac.path;
+          const tplInfo = { id: ac.id, name: ac.name, builtin: !!ac.builtin };
+          let meta;
+          sendExportProgress(e, { phase: 'file', active: true, index: pi + 1, total: plans.length, name: finalName });
+          if (!ac.builtin) {
+            const stats = await runDocxWorker('fillToFile', './template-engine.js', [tplForThis, it.kind, it.semantic || it.data || {}, stage, ac.aiMap || null]);
+            meta = {
+              template: tplInfo, stats: stats || {},
+              filled: ((stats && stats.fields) || 0) + ((stats && stats.placeholders) || 0) + ((stats && stats.clauseCells) || 0), skipped: 0
+            };
+          } else if (it.kind === 'self') {
+            const res = await runDocxWorker('fillTemplate', './docx-engine.js', [tplForThis, it.fills || [], stage]);
+            meta = { template: tplInfo, filled: res.filled, skipped: res.skipped || 0 };
+          } else {
+            const stats = await runDocxWorker('fillTemplate', def.mod, [tplForThis, it.data || {}, stage]);
+            meta = { template: tplInfo, stats: stats || {} };
+          }
+          if (it.kind === 'self' || !ac.builtin) await refreshExportToc(stage, { e: e, index: pi + 1, total: plans.length, name: finalName });
+          const existedBefore = fs.existsSync(outPath);
+          const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(outPath, function () { return fs.readFileSync(stage); }, {
+            prompt: function (op, info) { return askOccupiedChoice(e, op, info, true); },
+            write: function (op, buf) { writeFileAtomic(op, buf); },
+            used: usedLower
+          });
+          try { fs.unlinkSync(stage); } catch (e0) { }
+          stage = '';
+          if (!picked.ok) {
+            out.push({ kind: it.kind, ok: false, canceled: true, path: outPath, error: '已取消导出' });
+            continue;
+          }
+          const finalFile = path.basename(picked.path);
+          usedLower.add(finalFile.toLowerCase());
+          if (picked.renamed) autoRenamed = true;
+          if (autoRenamed && finalFile !== p.name) {
+            if (!renamed.some(x => x.from === p.name && x.to === finalFile)) renamed.push({ from: p.name, to: finalFile });
+          }
+          if (conflictMode === 'overwrite' && existedBefore && picked.path === outPath) overwritten.push(finalFile);
+          out.push(Object.assign({ kind: it.kind, ok: true, path: picked.path, dir: path.dirname(picked.path) }, meta));
+        } catch (err) {
+          if (stage) { try { fs.unlinkSync(stage); } catch (e0) { } }
+          out.push({ kind: it.kind, ok: false, path: outPath, error: String(err.message || err) });
+        }
+      }
+    } finally {
+      if (stageDir) cleanupExportStageDir(stageDir);
+      sendExportProgress(e, { phase: 'done', active: false });
+    }
+    const good = out.filter(f => f.ok);
+    const bad = out.find(f => !f.ok);
+    if (!good.length) {
+      if (out.length && out.every(f => f.canceled)) return { ok: false, canceled: true, dir, files: out, overwritten, renamed };
+      return { ok: false, dir, files: out, overwritten, renamed, error: (bad && bad.error) || '报告导出失败' };
+    }
+    return bad
+      ? { ok: false, partial: true, dir, files: out, overwritten, renamed, error: bad.error || '部分报告未导出' }
+      : { ok: true, dir, files: out, overwritten, renamed };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+ipcMain.handle('export-ind-all', (e, args) => {
+  return EXPORT_LOCK.runExportExclusive(function () {
+    return handleExportIndAll(e, args || {});
+  });
+});
+
 /* 按深圳市绿色专篇模板导出 .docx（只填项目概况、五（一）～（三）绿色建筑部分） */
 ipcMain.handle('export-shenzhen', async (e, { data, fileName, semantic }) => {
   try {
-    const active = activeExportTemplate('shenzhen');
+    const w = winOf(e);
+    const deny = defaultStdDenied(w); if (deny) return deny;
+    const active = activeExportTemplate('shenzhen', w.__stdId);
     const tpl = active.builtin ? path.join(ROOT, 'assets', 'shenzhen-zhuangpian.docx') : active.path;
     if (!tpl || !fs.existsSync(tpl)) return { ok: false, error: active.builtin ? '模板文件缺失（assets/shenzhen-zhuangpian.docx）' : '当前绿色专篇模板文件缺失' };
-    const r = await dialog.showSaveDialog(winOf(e), {
+    const r = await dialog.showSaveDialog(w, {
       title: '导出绿色专篇（设计阶段）',
       defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '绿色专篇.docx')),
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
@@ -1357,10 +2553,12 @@ ipcMain.handle('export-shenzhen', async (e, { data, fileName, semantic }) => {
 
 ipcMain.handle('export-review', async (e, { data, fileName, semantic }) => {
   try {
-    const active = activeExportTemplate('review');
+    const w = winOf(e);
+    const deny = defaultStdDenied(w); if (deny) return deny;
+    const active = activeExportTemplate('review', w.__stdId);
     const tpl = active.builtin ? path.join(ROOT, 'assets', 'green-review-report.docx') : active.path;
     if (!tpl || !fs.existsSync(tpl)) return { ok: false, error: active.builtin ? '模板文件缺失（assets/green-review-report.docx）' : '当前审查报告模板文件缺失' };
-    const r = await dialog.showSaveDialog(winOf(e), {
+    const r = await dialog.showSaveDialog(w, {
       title: '导出施工图审查报告',
       defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '绿色建筑施工图审查报告.docx')),
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
@@ -1382,7 +2580,9 @@ ipcMain.handle('export-review', async (e, { data, fileName, semantic }) => {
 /* 体检 / 导出前检查清单导出（独立于三类报告模板） */
 ipcMain.handle('export-checklist', async (e, { fileName, data } = {}) => {
   try {
-    const r = await dialog.showSaveDialog(winOf(e), {
+    const w = winOf(e);
+    const deny = defaultStdDenied(w); if (deny) return deny;
+    const r = await dialog.showSaveDialog(w, {
       title: '导出体检清单',
       defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '体检清单.docx')),
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
@@ -1399,7 +2599,9 @@ ipcMain.handle('export-checklist', async (e, { fileName, data } = {}) => {
 /* 证明材料汇总表导出：按条文汇总已勾选的证明材料与实际提交材料（独立于报告模板） */
 ipcMain.handle('export-materials', async (e, { fileName, data } = {}) => {
   try {
-    const r = await dialog.showSaveDialog(winOf(e), {
+    const w = winOf(e);
+    const deny = defaultStdDenied(w); if (deny) return deny;
+    const r = await dialog.showSaveDialog(w, {
       title: '导出证明材料汇总表',
       defaultPath: path.join(app.getPath('documents'), EXPORT_UTIL.safeDocxName(fileName, '证明材料汇总表.docx')),
       filters: [{ name: 'Word 文档', extensions: ['docx'] }]
@@ -1452,7 +2654,8 @@ function exportPlaces(rootDir) {
   return out;
 }
 
-/* 应用内导出位置窗口的数据源：列子文件夹 + 该目录已有 .docx（带修改时间/大小） */
+/* 应用内导出位置窗口的数据源：列子文件夹 + 该目录已有 .docx（带修改时间/大小）。
+   目录必须来自系统选择框、主进程初始目录、已知用户位置，或已列出过的子目录（capability 链式授予）。 */
 ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
   try {
     const asked = typeof dir === 'string' ? dir.trim() : '';
@@ -1460,12 +2663,18 @@ ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
     if (asked) {
       let abs;
       try { abs = assertLocalPath(asked, '文件夹'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+      const knownPlaces = exportPlaces(path.parse(abs).root).map(function (x) { return normPathKey(x.path); });
+      if (!PATH_CAP.hasDir(abs) && knownPlaces.indexOf(normPathKey(abs)) < 0) {
+        return { ok: false, error: '未授权的文件夹访问：请从导出窗口列出的位置进入文件夹' };
+      }
+      PATH_CAP.grantDir(abs);
       d = abs;
     } else d = lastExportDir();
     if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) {
       if (asked) return { ok: false, error: '文件夹不存在或无法访问：' + d };
       d = app.getPath('documents');
     }
+    PATH_CAP.grantDir(d);
     const dirs = [], docx = [];
     try {
       fs.readdirSync(d, { withFileTypes: true }).forEach(function (de) {
@@ -1484,8 +2693,10 @@ ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
       return { ok: false, error: '无法读取文件夹：' + String(e.message || e) };
     }
     dirs.sort(function (a, b) { return a.name.localeCompare(b.name, 'zh-CN'); });
+    dirs.forEach(function (x) { PATH_CAP.grantDir(x.path); });
     docx.sort(function (a, b) { return (b.mtime - a.mtime) || a.name.localeCompare(b.name, 'zh-CN'); });
     const parent = path.dirname(d);
+    if (parent && parent !== d) PATH_CAP.grantDir(parent);
     const root = path.parse(d).root;
     return { ok: true, dir: d, parent: parent && parent !== d ? parent : '', root: root, dirs: dirs, docx: docx, places: exportPlaces(root) };
   } catch (err) {
@@ -1496,7 +2707,7 @@ ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
 ipcMain.handle('export:mkdir', async (_e, { dir, name } = {}) => {
   try {
     let base;
-    try { base = assertLocalPath(String(dir || ''), '文件夹'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+    try { base = requireDirCap(String(dir || ''), '文件夹'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
     if (!dir || !fs.existsSync(base) || !fs.statSync(base).isDirectory()) return { ok: false, error: '当前文件夹不存在' };
     const nm = String(name || '').trim();
     if (!nm) return { ok: false, error: '请输入文件夹名称' };
@@ -1506,6 +2717,7 @@ ipcMain.handle('export:mkdir', async (_e, { dir, name } = {}) => {
     const target = path.join(base, nm);
     if (fs.existsSync(target)) return { ok: false, error: '同名文件或文件夹已存在' };
     fs.mkdirSync(target);
+    grantDirCap(target);
     return { ok: true, path: target };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
@@ -1514,8 +2726,10 @@ ipcMain.handle('export:mkdir', async (_e, { dir, name } = {}) => {
 
 /* 一次选择输出文件夹，同时生成自评估、绿建专篇、审查报告三份 .docx。
    常规路径由应用内导出窗口传入 dir 与 conflictMode；未传 dir 时保留系统文件夹选择框兜底。 */
-ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: requestedMode } = {}) => {
+async function handleExportAll(e, { items, dir: chosenDir, conflictMode: requestedMode, knownExisting } = {}) {
   try {
+    const w = winOf(e);
+    const deny = defaultStdDenied(w); if (deny) return deny;
     const defs = {
       self: { label: '自评估报告', tpl: 'template.docx', mod: './docx-engine' },
       shenzhen: { label: '绿色专篇（设计阶段）', tpl: 'shenzhen-zhuangpian.docx', mod: './shenzhen-engine' },
@@ -1524,9 +2738,9 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
     const list = Array.isArray(items) ? items : [];
     if (!list.length) return { ok: false, error: '没有可导出的报告' };
     const activeMap = {
-      self: activeExportTemplate('self'),
-      shenzhen: activeExportTemplate('shenzhen'),
-      review: activeExportTemplate('review')
+      self: activeExportTemplate('self', w.__stdId),
+      shenzhen: activeExportTemplate('shenzhen', w.__stdId),
+      review: activeExportTemplate('review', w.__stdId)
     };
     for (const it of list) {
       const def = defs[it && it.kind];
@@ -1541,7 +2755,9 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
       }
     }
     let dir = '', plans = [], existing = [], conflictMode = 'overwrite';
-    const inDir = typeof chosenDir === 'string' && chosenDir.trim() ? assertLocalPath(chosenDir.trim(), '文件夹') : '';
+    const knownExistingLower = Array.isArray(knownExisting)
+      ? new Set(knownExisting.map(function (x) { return String(x || '').toLowerCase(); })) : null;
+    const inDir = typeof chosenDir === 'string' && chosenDir.trim() ? requireDirCap(chosenDir.trim(), '文件夹') : '';
     if (inDir) {
       if (!fs.existsSync(inDir) || !fs.statSync(inDir).isDirectory()) return { ok: false, error: '输出文件夹不存在：' + inDir };
       dir = inDir;
@@ -1550,7 +2766,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
       conflictMode = requestedMode === 'rename' ? 'rename' : 'overwrite';
     } else {
       while (true) {
-        const r = await dialog.showOpenDialog(winOf(e), {
+        const r = await dialog.showOpenDialog(w, {
           title: '一起导出报告 - 选择输出文件夹',
           defaultPath: lastExportDir(),
           buttonLabel: '选择此文件夹',
@@ -1558,6 +2774,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
         });
         if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
         dir = r.filePaths[0];
+        grantDirCap(dir);
         plans = EXPORT_UTIL.planTargets(dir, list, defs);
         existing = EXPORT_UTIL.scanExisting(plans);
         const docxInfo = EXPORT_UTIL.listDocx(dir, 15);
@@ -1567,7 +2784,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
             '\n\n文件夹里已有的 Word 文档（共 ' + docxInfo.total + ' 个，按修改时间）：\n' + EXPORT_UTIL.fmtDocxList(docxInfo) +
             '\n\n本次同名、将被覆盖的文件：\n' + EXPORT_UTIL.fmtExistingList(existing) +
             '\n\n要覆盖旧文件，还是保留旧文件并把新报告自动改名另存？';
-          const pick = await dialog.showMessageBox(winOf(e), {
+          const pick = await dialog.showMessageBox(w, {
             type: 'warning',
             title: '发现上次导出的同名文件',
             message: '这个文件夹里已经有同名的导出文件：',
@@ -1585,7 +2802,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
             '\n\n文件夹里已有的 Word 文档（共 ' + docxInfo.total + ' 个，按修改时间）：\n' + EXPORT_UTIL.fmtDocxList(docxInfo) +
             '\n\n本次将新建：\n' + plans.map(function (p) { return '· ' + p.name; }).join('\n') +
             '\n\n没有同名文件，不会覆盖现有 Word 文档。';
-          const pick = await dialog.showMessageBox(winOf(e), {
+          const pick = await dialog.showMessageBox(w, {
             type: 'info',
             title: '确认导出位置',
             message: '这个文件夹里已有 Word 文档：',
@@ -1611,7 +2828,11 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
         const it = p.item;
         const def = defs[it.kind];
         let finalName = p.name, autoRenamed = false, stage = '';
-        if (conflictMode === 'rename' && existing.some(x => x.kind === p.kind && x.name === p.name)) {
+        const newName = EXPORT_UTIL.batchNewConflictName(dir, finalName, knownExistingLower, usedLower);
+        if (newName) {
+          finalName = newName;
+          autoRenamed = true;
+        } else if (conflictMode === 'rename' && existing.some(x => x.kind === p.kind && x.name === p.name)) {
           finalName = EXPORT_UTIL.uniquePathFor(dir, p.name, usedLower);
           autoRenamed = true;
         } else if (!usedLower.has(finalName.toLowerCase())) {
@@ -1619,7 +2840,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
         }
         let outPath = path.join(dir, finalName);
         try {
-          const pre = await preflightExportTarget(e, outPath, true);
+          const pre = await preflightExportTarget(e, outPath, true, usedLower);
           if (!pre.ok) {
             if (pre.canceled) {
               out.push({ kind: it.kind, ok: false, canceled: true, path: outPath, error: '已取消导出' });
@@ -1639,6 +2860,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
           const tplForThis = ac.builtin ? path.join(ROOT, 'assets', def.tpl) : ac.path;
           const tplInfo = { id: ac.id, name: ac.name, builtin: !!ac.builtin };
           let meta;
+          sendExportProgress(e, { phase: 'file', active: true, index: pi + 1, total: plans.length, name: finalName });
           if (!ac.builtin) {
             const stats = await runDocxWorker('fillToFile', './template-engine.js', [tplForThis, it.kind, it.semantic || it.data || {}, stage, ac.aiMap || null]);
             meta = { template: tplInfo, stats: stats,
@@ -1650,10 +2872,12 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
             const stats = await runDocxWorker('fillTemplate', def.mod, [tplForThis, it.data || {}, stage]);
             meta = { template: tplInfo, stats: stats || {} };
           }
+          if (it.kind === 'self' || !ac.builtin) await refreshExportToc(stage, { e: e, index: pi + 1, total: plans.length, name: finalName });
           const existedBefore = fs.existsSync(outPath);
           const picked = await EXPORT_LOCK.writeWithOccupancyPrompt(outPath, function () { return fs.readFileSync(stage); }, {
             prompt: function (op, info) { return askOccupiedChoice(e, op, info, true); },
-            write: function (op, buf) { writeFileAtomic(op, buf); }
+            write: function (op, buf) { writeFileAtomic(op, buf); },
+            used: usedLower
           });
           try { fs.unlinkSync(stage); } catch (e0) { }
           stage = '';
@@ -1662,6 +2886,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
             continue;
           }
           const finalFile = path.basename(picked.path);
+          usedLower.add(finalFile.toLowerCase());
           if (picked.renamed) autoRenamed = true;
           if (autoRenamed && finalFile !== p.name) {
             if (!renamed.some(x => x.from === p.name && x.to === finalFile)) renamed.push({ from: p.name, to: finalFile });
@@ -1675,6 +2900,7 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
       }
     } finally {
       if (stageDir) cleanupExportStageDir(stageDir);
+      sendExportProgress(e, { phase: 'done', active: false });
     }
     const good = out.filter(f => f.ok);
     const bad = out.find(f => !f.ok);
@@ -1688,6 +2914,13 @@ ipcMain.handle('export-all', async (e, { items, dir: chosenDir, conflictMode: re
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
+}
+ipcMain.handle('export-all', (e, args) => {
+  const w = winOf(e);
+  const deny = defaultStdDenied(w); if (deny) return deny;
+  return EXPORT_LOCK.runExportExclusive(function () {
+    return handleExportAll(e, args || {});
+  });
 });
 
 ipcMain.handle('save-file', async (e, { defaultName, content, mime, encoding }) => {
@@ -1710,27 +2943,11 @@ ipcMain.handle('save-file', async (e, { defaultName, content, mime, encoding }) 
   }
 });
 
-ipcMain.handle('open-backup', async (e) => {
-  const r = await dialog.showOpenDialog(winOf(e), {
-    title: '选择备份文件',
-    properties: ['openFile'],
-    filters: [{ name: '备份数据', extensions: ['json'] }]
-  });
-  if (r.canceled || !r.filePaths.length) return { ok: false };
-  try {
-    const st = fs.statSync(r.filePaths[0]);
-    if (st.size > MAX_TEXT_FILE) return { ok: false, error: '备份文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）' };
-    return { ok: true, content: fs.readFileSync(r.filePaths[0], 'utf8') };
-  } catch (err) {
-    return { ok: false, error: String(err.message || err) };
-  }
-});
-
 ipcMain.handle('open-pdf', async (e, { filePath, page }) => {
   try {
     if (!filePath || typeof filePath !== 'string') return { ok: false, needPick: true };
     let localPdf;
-    try { localPdf = assertLocalPath(filePath, 'PDF'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+    try { localPdf = requireFileCap(filePath, 'PDF'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
     let real;
     try { real = fs.realpathSync(localPdf); } catch (err) { return { ok: false, needPick: true }; }
     try { real = assertLocalPath(real, 'PDF'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
@@ -1760,16 +2977,6 @@ ipcMain.handle('open-pdf', async (e, { filePath, page }) => {
   }
 });
 
-ipcMain.handle('pick-pdf', async (e) => {
-  const r = await dialog.showOpenDialog(winOf(e), {
-    title: '选择《绿色建筑评价标准》PDF 文件',
-    properties: ['openFile'],
-    filters: [{ name: 'PDF 文件', extensions: ['pdf'] }]
-  });
-  if (r.canceled || !r.filePaths.length) return { ok: false };
-  return { ok: true, path: r.filePaths[0] };
-});
-
 /* 冒烟测试：截图后退出（仅测试用，正常启动不触发） */
 async function runSmoke() {
   try {
@@ -1797,7 +3004,6 @@ async function runSmoke() {
       // 验证 PDF 打开通道（不存在的路径应返回 needPick）
       info.pdfProbe = await win.webContents.executeJavaScript(
         "window.GBApi.openPdf('C:\\\\__nope__.pdf', 80)");
-      info.pdfPick = await win.webContents.executeJavaScript("typeof window.GBApi.pickPdf");
     }
 
     if (SMOKE === '4') {
@@ -1882,14 +3088,27 @@ app.on('open-file', (event, filePath) => {
   handleOpenFileEvent(filePath);
 });
 app.on('second-instance', (event, argv, workingDirectory) => {
-  const target = (win && !win.isDestroyed()) ? win : (BrowserWindow.getAllWindows().find(x => !x.isDestroyed()) || null);
-  if (target) { if (target.isMinimized()) target.restore(); target.focus(); }
-  /* 应用已开着时再双击另一个 .gbr：在新窗口打开，不覆盖当前窗口的数据分区 */
+  /* 应用已开着时再双击另一个 .gbr：按文件顶层 stdId 自动路由（同规范当前/已有窗口新标签，跨规范路由到对应规范窗口） */
   const fp = pickOpenFileArg(argv || [], workingDirectory || process.cwd());
-  if (fp) openNewWindow(fp);
+  if (fp) {
+    openReportFromSystemWithFeedback(fp);
+    return;
+  }
+  const target = (win && !win.isDestroyed()) ? win : (BrowserWindow.getAllWindows().find(x => !x.isDestroyed()) || null);
+  if (target) focusWindow(target);
 });
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   app.setAppUserModelId('com.workbuddy.greenbuilding');
+  /* 上次更新在复制/回滚途中被断电或强杀：先拉起恢复批处理，不在半更新目录上继续启动窗口 */
+  try {
+    const recUpd = updater.recoverPendingUpdate({
+      backupRoot: path.join(app.getPath('userData'), 'update-backups'),
+      waitPid: process.pid,
+      exeName: app.isPackaged ? path.basename(app.getPath('exe')) : ''
+    });
+    if (recUpd && recUpd.found && recUpd.error) logFatal('update-recover', new Error(recUpd.error));
+    if (recUpd && recUpd.recovered) { app.quit(); return; }
+  } catch (eRecUpd) { logFatal('update-recover', eRecUpd); }
   /* 英文拼写检查（中文不查）：COP / APF 这类专业缩写先加进词典，免得满屏波浪线 */
   try {
     const ses = session.defaultSession;
@@ -1900,17 +3119,31 @@ app.whenReady().then(() => {
   installContextMenu();
   const startupFile = pickOpenFileArg(process.argv, process.cwd()) || pendingOpenFile;
   bootReady = true;
-  createWindow(startupFile ? { file: startupFile } : undefined);
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  if (startupFile) {
+    let sid = DEFAULT_STD_ID;
+    try { const rd = await readReportFileChecked(startupFile); sid = rd.info.stdId; } catch (eS) { }
+    createWindow({ stdId: sid, persist: true, file: startupFile });
+  } else {
+    /* 冷启动无文件参数：默认打开上次关闭/聚焦的规范；规范包缺失时回退 50378 */
+    const us = readUiState() || {};
+    const lastStd = STANDARDS.normalizeId(APP_DIR, us.lastStdId);
+    createWindow({ stdId: lastStd, persist: true });
+  }
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      const us = readUiState() || {};
+      createWindow({ stdId: STANDARDS.normalizeId(APP_DIR, us.lastStdId), persist: true });
+    }
+  });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
 /* ===== 本地识别（完全离线）：抽文字交给渲染层 ===== */
-const { extractText, bigFileWarning, readPdfPageImages } = require('./extract.js');
+const { extractText, warningFields, bigFileWarning, readPdfPageImages, convertDocToDocx } = require('./extract.js');
 
 /* 抽取结果缓存：按文件内容 + 识别选项算 key；重复导入同一文件不再重跑 OCR/Office 转换。
    只缓存成功的纯文本/页面信息；图片缓存也限制大小，避免把 userData 撑爆。 */
-const EXTRACT_CACHE_VER = 5;
+const EXTRACT_CACHE_VER = 6;
 const EXTRACT_MAX_BYTES = 200 * 1024 * 1024;
 const QUICK_HASH_RE = /^[a-f0-9]{40}$/;
 function extractCacheDir() {
@@ -2148,56 +3381,411 @@ ipcMain.handle('pick-doc', async (e, opts) => {
     ]
   });
   if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+  grantFileCap(r.filePaths[0]);
   return readDoc(r.filePaths[0], opts || {});
 });
 
 /* 拖拽进来的文件：按路径直接读，不再弹选择框 */
 ipcMain.handle('read-doc', async (e, file, opts) => {
   let abs;
-  try { abs = assertLocalPath(file, '文件'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+  try { abs = requireFileCap(file, '文件'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
   if (!fs.existsSync(abs)) return { ok: false, error: '文件不存在或已被移动' };
   return readDoc(abs, opts || {});
 });
 
 /* 导入别人做好的自评估报告：.docx 交 document.xml，.pdf 交抽出来的文字 */
+function docxXmlPlainHead(xml, maxLen) {
+  try {
+    let s = String(xml || '');
+    s = s.replace(/<w:tab[^>]*\/>/g, ' ').replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '');
+    s = s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+    return s.slice(0, maxLen || 30000);
+  } catch (e) { return ''; }
+}
+/* Word/PDF 历史报告导入前的规范特征校验：明确属于其他规范直接弹窗拦截；识别不出规范时二次确认 */
+async function gateReportStandard(w, text) {
+  const curSid = w && w.__stdId ? STANDARDS.normalizeId(APP_DIR, w.__stdId) : DEFAULT_STD_ID;
+  const curM = manifestOf(curSid);
+  const curName = curM ? curM.name : curSid;
+  const d = STANDARDS.detectDocStandard(text, APP_DIR);
+  if (d.stdId && d.stdId !== curSid) {
+    const tip = d.installed === false
+      ? '本版本尚未安装该规范包，无法在当前软件中按对应规范解析。'
+      : '请先在左上角规范选择器切换到对应规范窗口，再导入这份报告。';
+    try {
+      await dialog.showMessageBox(w || undefined, {
+        type: 'warning', title: '规范不一致，已拦截',
+        message: '这份报告属于另一个规范，不能导入当前窗口',
+        detail: '报告识别为：' + d.name + '\n当前窗口：' + curName + '\n\n' + tip + '\n（计算书、检测报告、图纸等材料识别不受此限制）',
+        buttons: ['知道了'], defaultId: 0, noLink: true
+      });
+    } catch (e0) { }
+    return { ok: false, canceled: true, blocked: true };
+  }
+  if (!d.stdId) {
+    let r = { response: 1 };
+    try {
+      r = await dialog.showMessageBox(w || undefined, {
+        type: 'question', title: '无法识别报告所属规范',
+        message: '无法从这份报告中识别出规范名称',
+        detail: '继续将按当前窗口的规范格式解析：' + curName + '\n如果它属于其他规范，请点“取消”并先切换规范。',
+        buttons: ['按当前规范继续导入', '取消'], defaultId: 1, cancelId: 1, noLink: true
+      });
+    } catch (e1) { return { ok: false, canceled: true }; }
+    if (r.response !== 0) return { ok: false, canceled: true };
+  }
+  return { ok: true };
+}
 ipcMain.handle('pick-report', async (e, filePath) => {
   try {
+    const wPick = winOf(e);
+    const sidPick = wPick ? STANDARDS.normalizeId(APP_DIR, wPick.__stdId) : DEFAULT_STD_ID;
+    const indOnly = sidPick === 'gb50878-2013';
     let target = filePath;
+    let pickedByDialog = false;
     if (!target) {
-      const r = await dialog.showOpenDialog(winOf(e), {
-        title: '导入报告（.docx / .pdf）',
+      const r = await dialog.showOpenDialog(wPick, {
+        title: indOnly ? '导入工业自评估报告（.docx / .doc / .pdf）' : '导入报告（.docx / .pdf）',
         properties: ['openFile'],
-        filters: [
-          { name: '报告文件', extensions: ['docx', 'pdf'] },
-          { name: 'Word 文档', extensions: ['docx'] },
-          { name: 'PDF 文档', extensions: ['pdf'] }
-        ]
+        filters: indOnly
+          ? [
+            { name: '报告文件', extensions: ['docx', 'doc', 'pdf'] },
+            { name: 'Word 文档', extensions: ['docx', 'doc'] },
+            { name: 'PDF 文档', extensions: ['pdf'] }
+          ]
+          : [
+            { name: '报告文件', extensions: ['docx', 'pdf'] },
+            { name: 'Word 文档', extensions: ['docx'] },
+            { name: 'PDF 文档', extensions: ['pdf'] }
+          ]
       });
       if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
       target = r.filePaths[0];
+      pickedByDialog = true;
+    }
+    if (!pickedByDialog) {
+      try { target = requireFileCap(target, '报告'); } catch (errCap) { return { ok: false, error: String(errCap.message || errCap) }; }
     }
     if (!fs.existsSync(target)) return { ok: false, error: '文件不存在或已被移动' };
     try { target = assertLocalPath(target, '报告'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
+    if (pickedByDialog) grantFileCap(target);
     const ext = path.extname(target).toLowerCase();
-    if (ext === '.docx') {
-      const st = fs.statSync(target);
-      if (st.size > MAX_TEXT_FILE) return { ok: false, error: '报告文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）' };
-      const zipSafe = require('./zip-safe.js');
-      const zip = await zipSafe.loadZipSafe(fs.readFileSync(target), zipSafe.LIMITS.REPORT);
-      const f = zip.file('word/document.xml');
-      if (!f) return { ok: false, error: '这个 .docx 里没有正文（word/document.xml）' };
-      const xml = await f.async('string');
-      let images = {};
-      try { images = await require('./docx-engine').extractReportImages(xml, zip); } catch (eImg) { images = {}; }
-      return { ok: true, path: target, xml: xml, images: images };
+    const canDoc = indOnly && ext === '.doc';
+    if (ext === '.docx' || canDoc) {
+      let src = target, tmpDoc = '';
+      if (canDoc) {
+        let isZip = false;
+        try {
+          const fd = fs.openSync(target, 'r'), hb = Buffer.alloc(4);
+          const got = fs.readSync(fd, hb, 0, 4, 0); fs.closeSync(fd);
+          isZip = got >= 2 && hb[0] === 0x50 && hb[1] === 0x4B;
+        } catch (eH) { isZip = false; }
+        if (!isZip) {
+          try { tmpDoc = await convertDocToDocx(target); }
+          catch (eConv) {
+            /* Word/WPS 转换失败时退回纯文字解析，仍按文本回读工业报告 */
+            let txt = '', docWarn = null;
+            try { const rr = await extractText(target); txt = String((rr && rr.text) || ''); docWarn = warningFields(rr); } catch (e0) { txt = ''; }
+            if (!txt.trim()) return { ok: false, error: '读不了这个 .doc：' + String((eConv && eConv.message) || eConv) };
+            const gateD = await gateReportStandard(wPick, txt.slice(0, 60000));
+            if (!gateD.ok) return { ok: false, canceled: true, blocked: !!gateD.blocked, error: gateD.blocked ? '这份报告属于其他规范，已拦截' : '' };
+            return Object.assign({ ok: true, path: target, docText: txt }, docWarn || {});
+          }
+          src = tmpDoc;
+        }
+      }
+      try {
+        const st = await fs.promises.stat(src);
+        if (st.size > MAX_REPORT_FILE) return { ok: false, error: '报告文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）' };
+        const buf = await fs.promises.readFile(src);
+        /* stat 与 readFile 之间文件可能被替换/追加，读取后再按实际字节数兜底一次，避免绕过上限 */
+        if (buf.length > MAX_REPORT_FILE) return { ok: false, error: '报告文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）' };
+        const zipSafe = require('./zip-safe.js');
+        const zip = await zipSafe.loadZipSafe(buf, zipSafe.LIMITS.REPORT);
+        const f = zip.file('word/document.xml');
+        if (!f) return { ok: false, error: '这个 Word 文档里没有正文（word/document.xml）' };
+        const xml = await f.async('string');
+        const gate = await gateReportStandard(winOf(e), docxXmlPlainHead(xml, 60000));
+        if (!gate.ok) return { ok: false, canceled: true, blocked: !!gate.blocked, error: gate.blocked ? '这份 Word 报告属于其他规范，已拦截' : '' };
+        let images = {};
+        try {
+          const imgOpts = sidPick === 'gb50878-2013' ? { locs: { img1: 62 }, skipPlaceholder: false } : undefined;
+          images = await require('./docx-engine').extractReportImages(xml, zip, imgOpts);
+        } catch (eImg) { images = {}; }
+        return { ok: true, path: target, xml: xml, images: images };
+      } finally {
+        if (tmpDoc) { try { fs.unlinkSync(tmpDoc); } catch (eDel) { } }
+      }
     }
     if (ext === '.pdf') {
       const r = await extractText(target);
-      return { ok: true, path: target, pdfText: (r && r.text) || '' };
+      const pdfText = (r && r.text) || '';
+      const gateP = await gateReportStandard(winOf(e), pdfText.slice(0, 60000));
+      if (!gateP.ok) return { ok: false, canceled: true, blocked: !!gateP.blocked, error: gateP.blocked ? '这份 PDF 报告属于其他规范，已拦截' : '' };
+      return Object.assign({ ok: true, path: target, pdfText: pdfText }, warningFields(r));
     }
-    return { ok: false, error: '只支持 .docx / .pdf 报告' };
+    return { ok: false, error: indOnly ? '只支持 .docx / .doc / .pdf 报告' : '只支持 .docx / .pdf 报告' };
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* ===== 条文常用话术 / 历史范例库（纯离线 JSON，按窗口 __stdId 分槽） ===== */
+const SNIPPETS = require('./snippets-store.js');
+function snippetsPath() { return path.join(app.getPath('userData'), 'snippets.json'); }
+function winStdIdOf(e) {
+  const w = winOf(e);
+  return w ? STANDARDS.normalizeId(APP_DIR, w.__stdId) : DEFAULT_STD_ID;
+}
+ipcMain.handle('snippets:list', async (e) => {
+  try {
+    const sid = winStdIdOf(e);
+    return { ok: true, stdId: sid, data: SNIPPETS.list(snippetsPath(), sid) };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:add', async (e, payload) => {
+  try {
+    const sid = winStdIdOf(e);
+    const res = SNIPPETS.addItems(snippetsPath(), sid, payload && payload.items);
+    return { ok: true, added: res.added, skipped: res.skipped, oversized: res.oversized || 0, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:rename-project', async (e, p) => {
+  try {
+    const sid = winStdIdOf(e);
+    const res = SNIPPETS.renameProject(snippetsPath(), sid, p && p.title, p && p.newTitle);
+    return { ok: res.ok, error: res.error || '', changed: res.changed || 0, title: res.title || '', data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:update', async (e, p) => {
+  try {
+    const sid = winStdIdOf(e);
+    const patch = {};
+    if (p && Object.prototype.hasOwnProperty.call(p, 'text')) patch.text = p.text;
+    if (p && Object.prototype.hasOwnProperty.call(p, 'title')) patch.title = p.title;
+    if (p && Object.prototype.hasOwnProperty.call(p, 'bt')) patch.bt = p.bt;
+    const res = SNIPPETS.updateItem(snippetsPath(), sid, p && p.kind, p && p.clauseId, p && p.id, patch);
+    return { ok: res.ok, error: res.error || '', changed: !!res.changed, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:set-bt', async (e, p) => {
+  try {
+    const sid = winStdIdOf(e);
+    const res = SNIPPETS.setItemBt(snippetsPath(), sid, p && p.kind, p && p.clauseId, p && p.id, p && p.bt);
+    return { ok: res.ok, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:delete', async (e, p) => {
+  try {
+    const sid = winStdIdOf(e);
+    const res = SNIPPETS.deleteItem(snippetsPath(), sid, p && p.kind, p && p.clauseId, p && p.id);
+    return { ok: res.ok, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:delete-project', async (e, p) => {
+  try {
+    const sid = winStdIdOf(e);
+    const res = SNIPPETS.deleteProject(snippetsPath(), sid, p && p.title);
+    if (!res.ok) return { ok: false, error: '缺少项目名称', data: res.data };
+    return { ok: true, removed: res.removed, evRemoved: res.evRemoved, attRemoved: res.attRemoved, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:clear', async (e) => {
+  try {
+    const sid = winStdIdOf(e);
+    const res = SNIPPETS.clearStd(snippetsPath(), sid);
+    return { ok: true, removed: res.removed, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:export', async (e) => {
+  try {
+    const w = winOf(e);
+    const sid = winStdIdOf(e);
+    const sd = manifestOf(sid);
+    const pack = SNIPPETS.exportPack(snippetsPath(), sid, sd.name || sid);
+    const r = await dialog.showSaveDialog(w || undefined, {
+      title: '导出范例包（.json）',
+      defaultPath: '绿建范例库-' + (sd.shortName || sid).replace(/[\\/:*?"<>|]/g, '_') + '.json',
+      filters: [{ name: '范例包 JSON', extensions: ['json'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    const fp = assertLocalPath(r.filePath, '范例包');
+    fs.writeFileSync(fp, JSON.stringify(pack, null, 2), 'utf8');
+    return { ok: true, path: fp };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:import-pack', async (e, p) => {
+  try {
+    const w = winOf(e);
+    const sid = winStdIdOf(e);
+    const onlyCid = p && typeof p === 'object' ? String(p.clauseId || '').trim() : String(p || '').trim();
+    const r = await dialog.showOpenDialog(w || undefined, {
+      title: '导入范例包（.json）' + (onlyCid ? '（仅条文 ' + onlyCid + '）' : ''),
+      properties: ['openFile'],
+      filters: [{ name: '范例包 JSON', extensions: ['json'] }]
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    const fp = assertLocalPath(r.filePaths[0], '范例包');
+    const st = fs.statSync(fp);
+    if (st.size > 30 * 1024 * 1024) return { ok: false, error: '范例包文件过大（>30MB）' };
+    const raw = fs.readFileSync(fp, 'utf8');
+    const res = SNIPPETS.importPack(snippetsPath(), sid, raw, onlyCid);
+    if (!res.ok) return { ok: false, error: res.error || '导入失败' };
+    return { ok: true, added: res.added, skipped: res.skipped, oversized: res.oversized || 0, data: res.data };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+ipcMain.handle('snippets:cancel-pick', async (_e, p) => {
+  const jobId = String((p && p.jobId) || '');
+  const job = jobId ? SNIPPET_PICK_JOBS.get(jobId) : null;
+  if (job) job.canceled = true;
+  return { ok: true, found: !!job };
+});
+ipcMain.handle('snippets:pick-sources', async (e, payload) => {
+  const jobId = String((payload && payload.jobId) || '');
+  const job = { canceled: false };
+  if (jobId) SNIPPET_PICK_JOBS.set(jobId, job);
+  const isCanceled = () => !!job.canceled;
+  const sendProgress = (info) => {
+    if (!jobId || !e || !e.sender || e.sender.isDestroyed()) return;
+    try { e.sender.send('snippets:pick-progress', Object.assign({ jobId: jobId }, info || {})); } catch (eProg) { }
+  };
+  try {
+    const w = winOf(e);
+    const sid = winStdIdOf(e);
+    const curSd = manifestOf(sid);
+    const r = await dialog.showOpenDialog(w || undefined, {
+      title: '从历史项目导入范例（.gbr / .docx / .pdf）',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '历史项目与报告', extensions: ['gbr', 'docx', 'pdf'] },
+        { name: '项目文件 (.gbr)', extensions: ['gbr'] },
+        { name: 'Word 自评估报告 (.docx)', extensions: ['docx'] },
+        { name: 'PDF 文字版报告 (.pdf)', extensions: ['pdf'] }
+      ]
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    if (r.filePaths.length > SNIPPET_PICK_MAX_FILES) {
+      return { ok: false, error: '一次最多选择 ' + SNIPPET_PICK_MAX_FILES + ' 个历史文件，请分批上传' };
+    }
+    let totalBytes = 0;
+    for (const rawPath of r.filePaths) {
+      try {
+        const fpSize = assertLocalPath(rawPath, '历史项目');
+        const stSize = await fs.promises.stat(fpSize);
+        totalBytes += stSize.size;
+      } catch (eSize) { }
+    }
+    if (totalBytes > SNIPPET_PICK_MAX_BYTES) {
+      return { ok: false, error: '所选文件总大小超过 ' + Math.round(SNIPPET_PICK_MAX_BYTES / 1048576) + 'MB，请分批上传' };
+    }
+    const { readPdfText, xmlToText } = require('./extract.js');
+    const zipSafe = require('./zip-safe.js');
+    const files = [];
+    const total = r.filePaths.length;
+    let done = 0;
+    for (const rawPath of r.filePaths) {
+      if (isCanceled()) return { ok: false, canceled: true };
+      const name = path.basename(rawPath);
+      const ext = path.extname(rawPath).toLowerCase();
+      sendProgress({ phase: 'file', done: done, total: total, name: name });
+      try {
+        const fp = assertLocalPath(rawPath, '历史项目');
+        const st = await fs.promises.stat(fp);
+        if (st.size > MAX_TEXT_FILE) {
+          files.push({ name, ext, status: 'error', error: '文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）' });
+          done++;
+          continue;
+        }
+        if (ext === '.gbr') {
+          const text = await fs.promises.readFile(fp, 'utf8');
+          if (isCanceled()) return { ok: false, canceled: true };
+          const info = STANDARDS.reportInfo(text, APP_DIR);
+          if (!info.ok) { files.push({ name, ext, status: 'error', error: info.error || '项目文件格式无效' }); done++; continue; }
+          if (info.stdId !== sid) {
+            const other = manifestOf(info.stdId);
+            files.push({ name, ext, status: 'mismatch', error: '属于「' + (other.name || info.stdId) + '」，与当前规范（' + (curSd.shortName || sid) + '）不一致' });
+            done++;
+            continue;
+          }
+          files.push({ name, ext, status: 'ok', gbrText: text });
+        } else if (ext === '.docx') {
+          const buf = await fs.promises.readFile(fp);
+          if (isCanceled()) return { ok: false, canceled: true };
+          const zip = await zipSafe.loadZipSafe(buf, zipSafe.LIMITS.REPORT);
+          const fXml = zip.file('word/document.xml');
+          if (!fXml) { files.push({ name, ext, status: 'error', error: '缺少 word/document.xml 正文' }); done++; continue; }
+          const xml = await fXml.async('string');
+          if (isCanceled()) return { ok: false, canceled: true };
+          const head = docxXmlPlainHead(xml, 60000);
+          const det = STANDARDS.detectDocStandard(head, APP_DIR);
+          if (det.stdId && det.stdId !== sid) {
+            const other = manifestOf(det.stdId);
+            files.push({ name, ext, status: 'mismatch', error: '检测到属于「' + (other.name || det.stdId) + '」，已跳过避免跨规范混入' });
+            done++;
+            continue;
+          }
+          let plainText = '';
+          try { plainText = xmlToText(xml); } catch (eTxt) { plainText = ''; }
+          files.push({ name, ext, status: 'ok', xml: xml, plainText: plainText, unknownStd: !det.stdId });
+        } else if (ext === '.pdf') {
+          const pr = await readPdfText(fp, 300, isCanceled, function (page, pages) {
+            sendProgress({ phase: 'page', done: done, total: total, name: name, page: page, pages: pages });
+          });
+          if (isCanceled()) return { ok: false, canceled: true };
+          const pageTexts = (pr && pr.pageTexts) || [];
+          const pdfText = pageTexts.length ? pageTexts.join('\n\n') : String((pr && pr.text) || '');
+          const nonWs = pdfText.replace(/\s+/g, '').length;
+          if (nonWs < 30) {
+            files.push({ name, ext, status: 'scanOnly', error: '该 PDF 无文字层（扫描件），暂不支持直接导入范例库' });
+            done++;
+            continue;
+          }
+          const det = STANDARDS.detectDocStandard(pdfText.slice(0, 60000), APP_DIR);
+          if (det.stdId && det.stdId !== sid) {
+            const other = manifestOf(det.stdId);
+            files.push({ name, ext, status: 'mismatch', error: '检测到属于「' + (other.name || det.stdId) + '」，已跳过避免跨规范混入' });
+            done++;
+            continue;
+          }
+          /* 只回传 pageTexts，渲染层按同样规则 join 出 pdfText，避免同一份长文本经 IPC 传两遍 */
+          files.push({ name, ext, status: 'ok', pageTexts: pageTexts, unknownStd: !det.stdId });
+        } else {
+          files.push({ name, ext, status: 'error', error: '暂不支持该文件格式' });
+        }
+      } catch (errF) {
+        if (isCanceled()) return { ok: false, canceled: true };
+        files.push({ name, ext, status: 'error', error: String((errF && errF.message) || errF) });
+      }
+      done++;
+      sendProgress({ phase: 'file', done: done, total: total, name: name });
+    }
+    sendProgress({ phase: 'done', done: total, total: total });
+    return { ok: true, stdId: sid, files: files };
+  } catch (err) {
+    if (isCanceled()) return { ok: false, canceled: true };
+    return { ok: false, error: String((err && err.message) || err) };
+  } finally {
+    if (jobId) SNIPPET_PICK_JOBS.delete(jobId);
   }
 });
 
@@ -2220,19 +3808,22 @@ ipcMain.handle('pick-docs', async (e) => {
     filters: DOC_FILTERS
   });
   if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+  r.filePaths.forEach(function (p) { grantFileCap(p); });
   return { ok: true, paths: r.filePaths };
 });
 
 /* 视觉识别：把图片读成 data URL 交给模型。只在用户勾选「视觉模式」时由渲染层调用 */
 ipcMain.handle('read-image', async (e, file) => {
   try {
-    const p = assertLocalPath(String(file || ''), '图片');
+    const p = requireFileCap(String(file || ''), '图片');
     const ext = path.extname(p).toLowerCase();
     if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].indexOf(ext) < 0) return { ok: false, error: '不是可直读的图片（PNG/JPG/WebP/GIF）' };
-    const st = fs.statSync(p);
+    /* 异步 stat/读盘，避免最大 12MB 图片同步读取阻塞主进程事件循环 */
+    const st = await fs.promises.stat(p);
     if (st.size > 12 * 1024 * 1024) return { ok: false, error: '图片超过 12MB，请压缩后再识别' };
     const mime = (ext === '.jpg' || ext === '.jpeg') ? 'image/jpeg' : ext === '.png' ? 'image/png' : ext === '.gif' ? 'image/gif' : 'image/webp';
-    const dataUrl = 'data:' + mime + ';base64,' + fs.readFileSync(p).toString('base64');
+    const raw = await fs.promises.readFile(p);
+    const dataUrl = 'data:' + mime + ';base64,' + raw.toString('base64');
     return { ok: true, name: path.basename(p), dataUrl: shrinkDataUrl(dataUrl, { maxDim: 1600 }) };
   } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
 });
@@ -2240,7 +3831,7 @@ ipcMain.handle('read-image', async (e, file) => {
 /* 扫描版 PDF 的指定页转 PNG，交给视觉模型；只转缺文字的页，最多 8 页 */
 ipcMain.handle('read-pdf-images', async (e, file, pages) => {
   try {
-    const p = assertLocalPath(String(file || ''), 'PDF');
+    const p = requireFileCap(String(file || ''), 'PDF');
     if (path.extname(p).toLowerCase() !== '.pdf') return { ok: false, error: '不是 PDF 文件' };
     if (!fs.existsSync(p)) return { ok: false, error: '文件不存在或已被移动' };
     const list = (Array.isArray(pages) ? pages : []).map(Number)
@@ -2256,7 +3847,7 @@ ipcMain.handle('read-docs', async (e, files, opts) => {
   const rawList = (files || []).filter(Boolean);
   const list = [];
   for (const fp0 of rawList) {
-    try { list.push(assertLocalPath(String(fp0), '文件')); }
+    try { list.push(requireFileCap(String(fp0), '文件')); }
     catch (errP) { return { ok: false, error: String(errP.message || errP), files: [] }; }
   }
   const out = [];
@@ -2351,9 +3942,21 @@ ipcMain.handle('secret-save', async (e, value) => {
     return { ok: true };
   } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
 });
-ipcMain.handle('secret-has', async () => {
-  try { return { ok: true, has: !!readEncryptedSecret(aiSecretPath()) }; }
-  catch (err) { return { ok: false, has: false, error: String((err && err.message) || err) }; }
+ipcMain.handle('secret-has', async (e, baseArg) => {
+  try {
+    const file = aiSecretPath();
+    const has = !!readEncryptedSecret(file);
+    const rawBase = typeof baseArg === 'string'
+      ? baseArg.trim()
+      : (baseArg && typeof baseArg === 'object' && !Array.isArray(baseArg) ? String(baseArg.base || '').trim() : '');
+    let endpointId = '', invalidBase = false;
+    if (has && rawBase) {
+      try { endpointId = parseAiTarget(rawBase).endpointId; }
+      catch (errBase) { invalidBase = true; }
+    }
+    const st = SECRET_POLICY.judgeSecretOrigin(has, has ? readSecretOrigin(file) : '', endpointId, invalidBase);
+    return { ok: true, has: st.has, match: st.match, reason: st.reason };
+  } catch (err) { return { ok: false, has: false, match: false, error: String((err && err.message) || err) }; }
 });
 ipcMain.handle('secret-clear', async () => {
   try { fs.unlinkSync(aiSecretPath()); } catch (_) { }

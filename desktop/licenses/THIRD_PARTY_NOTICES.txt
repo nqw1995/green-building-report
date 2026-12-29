@@ -1,0 +1,47 @@
+“绿色建筑自评估报告”软件 第三方组件与开源许可证声明
+====================================================================
+
+本软件在运行和分发中包含以下第三方组件。各组件版权归其各自作者所有，并按其许可证条款使用。
+
+1. @mlightcad/libredwg-web 0.9.10
+   - 用途：DWG / DXF 图纸解析（JavaScript + WebAssembly）
+   - 包元数据许可证：GPL-3.0
+   - 作者：MLight Lee <mlight.lee@outlook.com>
+   - 上游仓库：https://github.com/mlightcad/libredwg-web
+   - 对应源码获取方式：
+     a) 上游仓库：https://github.com/mlightcad/libredwg-web
+     b) npm 源码包（0.9.10）：https://registry.npmjs.org/@mlightcad/libredwg-web/-/libredwg-web-0.9.10.tgz
+     c) 上游 GNU LibreDWG：https://www.gnu.org/software/libredwg/
+   - 许可证全文：见同目录 GPL-3.0.txt
+   - 本软件对该组件未作修改，按原样随应用打包分发。
+   - 源码提供承诺：如上述公开地址无法获取对应版本源码，可在分发之日起三年内向本软件发布者书面索取该组件的对应源码副本（仅收取必要的介质与分发成本）。
+
+2. Electron 33.2.0
+   - 用途：桌面应用运行时（含 Node.js / Chromium）
+   - 许可证：MIT
+   - 版权：Copyright (c) Electron contributors; Copyright (c) 2013-2020 GitHub Inc.
+   - 上游仓库：https://github.com/electron/electron
+   - 许可证全文：见同目录 Electron-LICENSE.txt
+
+3. PDF.js（pdfjs-dist 3.11.174 内核，随软件内置 pdf.min.js / pdf.worker.min.js）
+   - 用途：PDF 文本与页面解析
+   - 许可证：Apache-2.0
+   - 版权：Copyright 2012 Mozilla Foundation
+   - 上游仓库：https://github.com/mozilla/pdf.js
+   - 许可证全文：见同目录 PDFJS-LICENSE.txt
+
+4. JSZip 3.10.2
+   - 用途：读取与生成 .docx / .zip 压缩包（内置 jszip.min.js）
+   - 许可证：MIT 或 GPLv3 双许可（本软件按 MIT 许可使用）
+   - 版权：Copyright (c) 2009-2016 Stuart Knightley
+   - 上游仓库：https://github.com/Stuk/jszip
+   - 许可证全文：见同目录 JSZip-LICENSE.txt
+
+5. word-extractor 1.0.4
+   - 用途：旧版 .doc 文本提取（内置依赖 buffer-crc32 0.2.13、fd-slicer 1.1.0、pend 1.2.0、saxes 5.0.1、xmlchars 2.2.0、yauzl 2.10.0，遵循其各自 MIT/ISC 许可证）
+   - 许可证：MIT
+   - 版权：Copyright (c) 2016-2021 Stuart Watt
+   - 上游仓库：https://github.com/morungos/node-word-extractor
+   - 许可证全文：见同目录 word-extractor-LICENSE.txt；内置依赖许可证副本见 word-extractor-deps/ 目录
+
+结构化第三方物料清单（BOM）见同目录 THIRD_PARTY_BOM.json。
