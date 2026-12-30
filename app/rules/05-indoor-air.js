@@ -970,15 +970,15 @@
           evi[(q + 1) + '_1'] = { s: 'fill', q: qv, by: '报告未做' + IA_NAME[q] + '预评估，按「不参评」填「' + IA_MISS_FILL + '」（可改）' };
         }
       }
-      cells['6_1'] = bad ? '超标' : '未超标';
-      evi['6_1'] = { s: 'calc', q: qv, by: '按各污染物识别值对照限值判定：' + (bad ? '存在超标项' : '均未超标'), dep: valDep };
+      cells['6_1'] = bad ? '是' : '否';
+      evi['6_1'] = { s: 'calc', q: qv, by: '按各污染物识别值对照限值判定：' + (bad ? '存在超标项' : '无超标项'), dep: valDep };
       recs.push({ cells: cells, quote: qv, evi: evi });
-      done.push(r.room + '：' + iaFmt(r.v) + (bad ? '（有超标项）' : '（未超标）'));
+      done.push(r.room + '：' + iaFmt(r.v) + (bad ? '（存在超标项）' : '（无超标项）'));
     });
     if (rows.length > 5) done.push('报告共 ' + rows.length + ' 个房间，本次先取前 5 个，其余可再导入或用「＋增加一行」手填');
     var okN = 0;
     rows.forEach(function (r) { if (!iaOver(r.v)) okN++; });
-    if (okN === rows.length) done.push('全部 ' + rows.length + ' 个房间均未超标，控制项可判「达标」');
+    if (okN === rows.length) done.push('全部 ' + rows.length + ' 个房间均无超标项，控制项可判「达标」');
     else done.push((rows.length - okN) + ' 个房间存在超标项，请核对检测报告');
     var cv = iaCover(rows);
     if (cv.lack) done.push('本报告只含 ' + cv.have + '，' + cv.lack + ' 未做预评估，已按「' + IA_MISS_FILL + '」补齐（可改）');
@@ -1069,11 +1069,11 @@
         evi['2_1'] = { s: 'doc', q: qpm, by: '原文 PM10 年均浓度（限值 ≤50）' };
       }
       if (x.p25 != null || x.p10 != null) {
-        cells['3_1'] = bad ? '超标' : '未超标';
+        cells['3_1'] = bad ? '是' : '否';
         var pmDep = [];
         if (x.p25 != null) pmDep.push('@row:1_1');
         if (x.p10 != null) pmDep.push('@row:2_1');
-        evi['3_1'] = { s: 'calc', q: qpm, by: '按 PM2.5≤25、PM10≤50 判定：' + (bad ? '存在超标项' : '均未超标'), dep: pmDep };
+        evi['3_1'] = { s: 'calc', q: qpm, by: '按 PM2.5≤25、PM10≤50 判定：' + (bad ? '存在超标项' : '无超标项'), dep: pmDep };
       }
       if (Object.keys(cells).length) pmRecs.push({ cells: cells, quote: qpm, evi: evi });
       done.push('PM：' + x.room + ' PM2.5=' + (x.p25 == null ? '—' : x.p25) + ' PM10=' + (x.p10 == null ? '—' : x.p10) + (bad ? '（超标）' : ''));

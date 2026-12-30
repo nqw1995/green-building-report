@@ -259,7 +259,6 @@ module.exports = async function (ctx) {
       var s529 = window.__gbSt('5.2.9'); s529.s = []; s529.s[7] = '10'; s529.q = ''; s529.ql = 's';
       var s528 = window.__gbSt('5.2.8'); s528.s = []; s528.q = ''; s528.ql = 's';
       var s715 = window.__gbSt('7.2.15'); s715.s = []; s715.q = ''; s715.ql = 's';
-      var s712 = window.__gbSt('7.1.2'); s712.ev = s712.ev || {}; s712.ev.m22_0 = '4.6'; s712.ev.m22_1 = '4.41';
       return window.__gbFills();
     })()`);
     const out65 = path.join(PROFILE, 'roundtrip-65.docx');
@@ -283,7 +282,6 @@ module.exports = async function (ctx) {
         s529_7: p.c['5.2.9'].s[7], s529_0: gap(p.c['5.2.9'].s, 0), s529_11: gap(p.c['5.2.9'].s, 11),
         s528Empty: (p.c['5.2.8'].s || []).every(function(v){ return v == null; }),
         s715Empty: (p.c['7.2.15'].s || []).every(function(v){ return v == null; }),
-        m712_0: p.c['7.1.2'].ev && p.c['7.1.2'].ev.m22_0, m712_1: p.c['7.1.2'].ev && p.c['7.1.2'].ev.m22_1,
         zeroTexts: window.__gbFills().filter(function(x){ return x.t === 'text' && x.v === '0'; }).length
       };
     })()`);
@@ -302,10 +300,9 @@ module.exports = async function (ctx) {
       ok65a, JSON.stringify({ fresh65, freshAfter65, savedPath65 }));
     report('Word 往返：未填得分保持空白不再回读成 0，待确认控制项保持待确认、达标/不达标正确还原',
       ok65b, JSON.stringify({ skipped: fill65 && fill65.skipped, parsed65 }));
-    report('Word 往返：7.1.2 模板新增 SCOP 段落按两处下划线填入设计值/限值，回读为 m22_0/m22_1、无未匹配段落',
-      !!(parsed65 && String(parsed65.m712_0) === '4.6' && String(parsed65.m712_1) === '4.41' &&
-        fill65 && (!fill65.missPara || fill65.missPara.length === 0)),
-      JSON.stringify({ missPara: fill65 && fill65.missPara, m0: parsed65 && parsed65.m712_0, m1: parsed65 && parsed65.m712_1 }));
+    report('7.1.2 导出按原模板：不再包含程序追加的「SCOP 设计值 / SCOP 限值」段落',
+      !!(xml65.indexOf('SCOP 设计值') < 0 && xml65.indexOf('SCOP 限值') < 0 && !(fill65 && fill65.missPara && fill65.missPara.length)),
+      JSON.stringify({ missPara: fill65 && fill65.missPara, hasScop: xml65.indexOf('SCOP 设计值') >= 0 }));
   } catch (e) { report('空白窗口路径隔离与 Word 导出回读回归', false, String(e && e.stack || e)); }
 
   /* 66. 未保存判定补全控制项达标/证明材料；深圳专篇 5.2.1 房间列与 PM2.5 单位；三个引擎过滤非法 XML 字符 */
@@ -485,13 +482,27 @@ module.exports = async function (ctx) {
         var pk = 'PKPM预评估分析报告 131.50.09000（限值0.00000（限值0.00000（限值≤0.60 满足 RM02005普通教室 0.00000（限值0.00000（限值0.00000（限值≤0.60 满足 RM02006教室';
         window.__gbApplyClauseImport('5.1.1', pk, 'pk.txt', { kind:'txt' }, { quiet:true });
         var e511 = (window.__gbSt('5.1.1').ev || {});
-        out.pk1 = { has009: hasVal(e511,'0.09'), hasZero: hasVal(e511,'0'), over: hasVal(e511,'超标'), ok: hasVal(e511,'未超标'), room: hasKey(e511,function(k){ return String(e511[k]).indexOf('RM02005')>=0; }) };
+        out.pk1 = { has009: hasVal(e511,'0.09'), hasZero: hasVal(e511,'0'), over: hasVal(e511,'是'), ok: hasVal(e511,'否'), oldOver: hasVal(e511,'超标'), oldOk: hasVal(e511,'未超标'), room: hasKey(e511,function(k){ return String(e511[k]).indexOf('RM02005')>=0; }) };
 
         T.docNew();
         var pkpm = 'PKPM预评估分析报告 普通教室 131.56 0.00（限值≤25.00) 60.00（限值≤50.00) 满足 RM02005';
         window.__gbApplyClauseImport('5.2.1', pkpm, 'pkpm.txt', { kind:'txt' }, { quiet:true });
         var e521 = (window.__gbSt('5.2.1').ev || {});
-        out.pkpm = { zero: hasVal(e521,'0.00'), over: hasVal(e521,'60.00'), bad: hasVal(e521,'超标') };
+        out.pkpm = { zero: hasVal(e521,'0.00'), over: hasVal(e521,'60.00'), bad: hasVal(e521,'是'), oldBad: hasVal(e521,'超标'), oldOk: hasVal(e521,'未超标') };
+
+        T.docNew();
+        var pkok = 'PKPM预评估分析报告 普通教室 9.98（限值≤25.00) 16.01（限值≤50.00) 满足 RM01002 托小班 11.14（限值≤25.00) 17.88（限值≤50.00) 满足 3楼';
+        window.__gbApplyClauseImport('5.2.1', pkok, 'pkok.txt', { kind:'txt' }, { quiet:true });
+        var e521ok = (window.__gbSt('5.2.1').ev || {});
+        out.pkok = { ok: hasVal(e521ok,'否'), oldOk: hasVal(e521ok,'未超标'), isVal: hasVal(e521ok,'是') };
+
+        T.docNew();
+        T.aiApplyProbe({ clause:'5.1.1', rooms:[
+          { name:'普通教室', ammonia:0.1, formaldehyde:0.05, benzene:0.02, tvoc:0.2, radon:100 },
+          { name:'超标房间', ammonia:0.5, formaldehyde:0.2, benzene:0.05, tvoc:0.8, radon:500 }
+        ] });
+        var e511ai = (window.__gbSt('5.1.1').ev || {});
+        out.ai511 = { ok: hasVal(e511ai,'否'), bad: hasVal(e511ai,'是'), oldOk: hasVal(e511ai,'未超标'), oldBad: hasVal(e511ai,'超标') };
 
         T.docNew();
         var f1 = '住宅建筑主要功能空间采光\\n分析区域 达标面积 总面积 达标比例\\n房间1 600 1000 60';
@@ -542,8 +553,10 @@ module.exports = async function (ctx) {
       fix68.c623 && fix68.c623.s0 === '5' && fix68.c623.s2 === '' && fix68.c623.mc0 === '√' && !fix68.c623.mc9 && fix68.c623.q === '' && fix68.c623.ql === 's' &&
       fix68.c623none && fix68.c623none.s0 === '' && fix68.c623none.s2 === '5' && fix68.c623none.q === '5' && fix68.c623none.ql === 'q' && fix68.c623none.mc0 === '√' && !fix68.c623none.mc9 &&
       fix68.c623ai && fix68.c623ai.s0 === '5' && fix68.c623ai.q === '5' && fix68.c623ai.ql === 'q' && !fix68.c623ai.mc0 && !fix68.c623ai.mc9 &&
-      fix68.pk1 && fix68.pk1.has009 && fix68.pk1.hasZero && fix68.pk1.over && fix68.pk1.ok && fix68.pk1.room &&
-      fix68.pkpm && fix68.pkpm.zero && fix68.pkpm.over && fix68.pkpm.bad &&
+      fix68.pk1 && fix68.pk1.has009 && fix68.pk1.hasZero && fix68.pk1.over && fix68.pk1.ok && !fix68.pk1.oldOver && !fix68.pk1.oldOk && fix68.pk1.room &&
+      fix68.pkpm && fix68.pkpm.zero && fix68.pkpm.over && fix68.pkpm.bad && !fix68.pkpm.oldBad && !fix68.pkpm.oldOk &&
+      fix68.pkok && fix68.pkok.ok && !fix68.pkok.oldOk && !fix68.pkok.isVal &&
+      fix68.ai511 && fix68.ai511.ok && fix68.ai511.bad && !fix68.ai511.oldOk && !fix68.ai511.oldBad &&
       fix68.d528 && fix68.d528.scoreA === '12' && fix68.d528.scoreB === '' && fix68.d528.q === '' && fix68.d528.ql === 's' &&
       fix68.d528.totA1 === '700' && fix68.d528.totA2 === '2000' && fix68.d528.totP === '35%' &&
       fix68.c621part && fix68.c621part.s0 === '4' && fix68.c621part.s2 === '9' && fix68.c621part.m4 === '3' && fix68.c621part.q === '' && fix68.c621part.ql === 's' &&
@@ -551,7 +564,7 @@ module.exports = async function (ctx) {
       fix68.c624concl && fix68.c624concl.s0 === '3' && fix68.c624concl.s1 === '7' && fix68.c624concl.q === '' && fix68.c624concl.ql === 's' &&
       fix68.h724keep && fix68.h724keep.score === '10' && fix68.h724keep.q === '' && fix68.h724keep.ql === 's' &&
       fix68.h724aiKeep && fix68.h724aiKeep.score === '10' && fix68.h724aiKeep.q === '' && fix68.h724aiKeep.ql === 's');
-    report('rules.js 修复：fillEmpty 直写计数、7.2.8 负节能率、6.2.3 住宅不误判公建、PKPM 0/超标值入表、5.2.8 合并低分清除',
+    report('rules.js 修复：fillEmpty 直写计数、7.2.8 负节能率、6.2.3 住宅不误判公建、PKPM 是否超标列按「是/否」入表、5.2.8 合并低分清除',
       ok68, JSON.stringify(fix68));
   } catch (e) { report('rules.js 解析/计分修复回归（一）', false, String(e && e.stack || e)); }
 

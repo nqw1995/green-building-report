@@ -400,7 +400,17 @@
           __app.sigSaved = sigAtSave;
           __app.flush(); __app.toast('已保存：' + r.path + saveWarnSuffix(r));
         }
-        else if (r && r.error) __app.toast('保存失败：' + r.error);
+        else if (r && r.error) {
+          /* 旧版自动存档恢复出的草稿没有把原 .gbr 路径登记到主进程，直接保存会被拒；
+             此时自动切到「另存为」弹窗让用户确认一次位置，保存成功后路径授权恢复，之后 Ctrl+S 正常 */
+          if (!as && /未授权的保存路径/.test(String(r.error))) {
+            saveGuard[freezeKey] = 0;
+            __app.toast('原文件路径需要重新确认，请在保存对话框中选择保存位置');
+            setTimeout(function () { fileSave(true); }, 0);
+            return;
+          }
+          __app.toast('保存失败：' + r.error);
+        }
       }).catch(function (e) {
         __app.toast('保存失败：' + String((e && e.message) || e || '未知错误'));
       });

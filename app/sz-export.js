@@ -622,7 +622,7 @@
   }
   /* 专篇只填五（一）～（三）绿色建筑设计部分；首页项目概况 1～9 保持模板空白，不再自动填写 */
   function szBuildShenzhenData() {
-    var Z = __app.szZ(), T = exTotals(), A = szAutoBasic();
+    var Z = __app.szZ(), T = exTotals(), A = szAutoBasic(), P = __app.S.project || {};
     function pick(k, auto) {
       /* 报告共用口径：能自动取到条文/表 2 的值时以自动值为准，旧手填值仅作兜底；
          避免专篇旧手填字段与自评估/审查报告条文值不一致 */
@@ -709,7 +709,7 @@
     });
     return {
       project: project, basic: basic,
-      summary: { q: T.q, finalStar: T.finalStar, allCtl: T.allCtl, ctlN: T.ctlN, ctlPending: T.ctlPending },
+      summary: { q: T.q, finalStar: T.finalStar, starLabel: szClean(P.level), allCtl: T.allCtl, ctlN: T.ctlN, ctlPending: T.ctlPending },
       hasData: __app.filledCount() > 0,
       chapters: chapters, scores: scores, clauses: clauses,
       basicMeasures: basicMeasures, pollutantRow: sz521Row()
@@ -790,13 +790,10 @@
   }
 
   /* ---- 自定义模板通用填充用的语义数据（与内置模板单元格位置无关） ---- */
-  /* 自定义模板的“等级/星级”统一口径：控制项齐全时以核算结果为准，未达星级写“基本级”；
-     只有当前数据暂不能评定时才回退到手填申报等级，避免同一份报告混用两套等级。 */
+  /* 自定义模板与各内置报告的“等级/星级”统一口径：采用软件里的项目自评等级；
+     按当前数据算出的等级只用于首页与导出前检查提示，由用户决定是否修改。 */
   function tplCalcLevelLabel(T, manual) {
-    var gi = null;
-    try { gi = __app.calcGradeInfo(T); } catch (e) { gi = null; }
-    if (gi && gi.valid && gi.label) return szClean(gi.label);
-    return szClean(manual) || tplStarLabel(T && T.finalStar);
+    return szClean(manual);
   }
   function tplProjectInfo(levelOverride) {
     var P = __app.S.project || {}, Z = __app.szZ(), area = szAreaInfo(P, Z);
@@ -856,7 +853,7 @@
       var ch = d.chapters[k] || {};
       chapters[k] = ch.earned != null ? ch.earned : 0;
     });
-    var starLabel = tplCalcLevelLabel(T, P.level) || tplStarLabel((d.summary || {}).finalStar);
+    var starLabel = tplCalcLevelLabel(T, P.level);
     return {
       project: tplProjectInfo(starLabel),
       summary: { q: (d.summary || {}).q, starLabel: starLabel, finalStar: (d.summary || {}).finalStar, stage: '设计阶段' },
@@ -868,7 +865,7 @@
     var d = base || rvBuildReviewData(), P = __app.S.project || {}, T = exTotals();
     var chapters = {};
     Object.keys(d.chapters || {}).forEach(function (k) { chapters[k] = d.chapters[k]; });
-    var starLabel = tplCalcLevelLabel(T, P.level) || tplStarLabel((d.cover || {}).star);
+    var starLabel = tplCalcLevelLabel(T, P.level);
     return {
       project: tplProjectInfo(starLabel),
       summary: { q: (d.summary || {}).q, starLabel: starLabel, finalStar: T.finalStar, stage: '施工图审查' },

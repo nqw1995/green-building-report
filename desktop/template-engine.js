@@ -10,6 +10,7 @@
 const fs = require('fs');
 const zipSafe = require('./zip-safe.js');
 const { writeFileAtomicSync } = require('./atomic-write.js');
+const { normalizeResidualActiveX } = require('./docx-engine.js');
 
 function escXml(s) {
   return String(s == null ? '' : s)
@@ -535,9 +536,13 @@ function makeValues(kind, semantic) {
   V['summary.q'] = fmtNum(q);
   V.q = V['summary.q'];
   V['summary.total'] = V['summary.q'];
-  let starLabel = s.starLabel != null ? clean(s.starLabel) : clean(s.label || '');
-  if (!starLabel) starLabel = clean(p.level || '');
-  if (!starLabel && s.finalStar) starLabel = ['', '一星级', '二星级', '三星级'][+s.finalStar] || '';
+  /* 软件里的「项目自评等级」是导出等级的唯一口径；只有语义数据完全没有提供等级字段时，
+     才兼容旧调用方回退到 summary.starLabel / finalStar。 */
+  const hasDeclaredStar = Object.prototype.hasOwnProperty.call(p, 'level') ||
+    Object.prototype.hasOwnProperty.call(s, 'starLabel') || Object.prototype.hasOwnProperty.call(s, 'label');
+  let starLabel = clean(p.level || '');
+  if (!starLabel && hasDeclaredStar) starLabel = clean(s.starLabel != null ? s.starLabel : (s.label || ''));
+  if (!starLabel && !hasDeclaredStar && s.finalStar) starLabel = ['', '一星级', '二星级', '三星级'][+s.finalStar] || '';
   V['summary.star'] = starLabel;
   V.star = starLabel;
   /* 自定义模板里 level / star / project.level 是同义等级字段，统一成同一个最终值，
@@ -1100,6 +1105,7 @@ async function fillBuffer(templateBuf, kind, semantic, extras) {
     if (hit) raws[i] = p;
   }
   if (raws.some(function (x) { return x != null; })) xml = rebuildBlocks(xml, blocks, raws);
+  xml = normalizeResidualActiveX(xml);
 
   /* 页眉 / 页脚里的占位符 */
   const hfNames = Object.keys(zip.files).filter(function (n) {

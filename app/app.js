@@ -348,6 +348,9 @@
         if (st.v !== 'y' && st.v !== 'n') st.v = (st.ok === false) ? 'n' : '';
         delete st.ok;
       }
+      /* 旧存档/自动存档里的 7.2.1 顶部评价条件 pc_* 与模板勾选键 mc* 可能互相冲突；
+         载入时即统一，保证顶部显示、条文计分（读 pc_*）与 Word 导出（读 mc*）从一开始就一致 */
+      if (id === '7.2.1' && typeof preCondSync === 'function') preCondSync(id, st);
     });
     return x;
   }
@@ -484,7 +487,10 @@
         var m = {
           sig: (i === ACTIVE) ? sigSaved : (d.sig || ''),
           hash: (i === ACTIVE) ? (forgetView ? '#/' : (location.hash || '#/')) : (forgetView ? '#/' : (d.hash || '#/')),
-          scroll: (i === ACTIVE) ? (forgetView ? 0 : Math.round(window.scrollY || window.pageYOffset || 0)) : (d.scroll || 0)
+          scroll: (i === ACTIVE) ? (forgetView ? 0 : Math.round(window.scrollY || window.pageYOffset || 0)) : (d.scroll || 0),
+          /* 必须随自动存档带上当前 .gbr 路径：重启恢复后主进程凭它重新登记文件保存授权，
+             否则恢复出来的草稿点「保存」会报「未授权的保存路径」 */
+          file: (d.S && d.S.file) ? String(d.S.file) : ''
         };
         meta[d.id] = m;
         var body = ensureDocBody(d);
@@ -856,7 +862,7 @@
     g('aiReadOpts',()=>aiReadOpts);g('aiReadStage',()=>aiReadStage,v=>aiReadStage=v);g('aiRefreshSecretHint',()=>aiRefreshSecretHint);g('aiRun',()=>aiRun);g('aiSyncFields',()=>aiSyncFields);
     g('appBootReady',()=>appBootReady,v=>appBootReady=v);g('applyClauseImport',()=>applyClauseImport,v=>applyClauseImport=v);g('applyClauseImportRaw',()=>applyClauseImportRaw,v=>applyClauseImportRaw=v);g('applyImported',()=>applyImported);
     g('autoFillByChecks',()=>autoFillByChecks);g('autoSizeAll',()=>autoSizeAll);g('baseName',()=>baseName);g('beforeSwitchGuard',()=>beforeSwitchGuard,v=>beforeSwitchGuard=v);
-    g('below30',()=>below30);g('btOK',()=>btOK,v=>btOK=v);g('btWant',()=>btWant,v=>btWant=v);g('buildFills',()=>buildFills);
+    g('below30',()=>below30);g('bt528On',()=>bt528On);g('bt528Pick',()=>bt528Pick);g('btOK',()=>btOK,v=>btOK=v);g('btWant',()=>btWant,v=>btWant=v);g('buildFills',()=>buildFills);
     g('calcGradeInfo',()=>calcGradeInfo);g('cancelSwitchScroll',()=>cancelSwitchScroll);g('chHasScore',()=>chHasScore);g('chapterStat',()=>chapterStat);
     g('clauseAuto',()=>clauseAuto);g('clauseCap',()=>clauseCap);g('clauseExclusive',()=>clauseExclusive);g('clauseExportScore',()=>clauseExportScore);g('clauseRaw',()=>clauseRaw);
     g('clauseScore',()=>clauseScore);g('clearIATable',()=>clearIATable,v=>clearIATable=v);g('clearToastTimer',()=>clearToastTimer);g('cloneInsCells',()=>cloneInsCells,v=>cloneInsCells=v);
@@ -886,6 +892,7 @@
     g('openExportedDir',()=>openExportedDir);g('openExportedFile',()=>openExportedFile);g('openHit',()=>openHit,v=>openHit=v);g('openImportPreview',()=>openImportPreview);
     g('openInto',()=>openInto);g('openReportCheck',()=>openReportCheck);g('openSearch',()=>openSearch,v=>openSearch=v);g('openTemplateManager',()=>openTemplateManager);
     g('parseHash',()=>parseHash);g('parseReport',()=>parseReport);g('pbApply',()=>pbApply,v=>pbApply=v);g('pendingAskCloseInfo',()=>pendingAskCloseInfo,v=>pendingAskCloseInfo=v);
+    g('preCondSet',()=>preCondSet);g('preCondSync',()=>preCondSync);
     g('persistDocs',()=>persistDocs);g('pickImage',()=>pickImage);g('qWarnFromState',()=>qWarnFromState);g('r1',()=>r1);
     g('readDocsNow',()=>readDocsNow);g('progressStats',()=>progressStats);g('recDataSig',()=>recDataSig);g('recEviWrap',()=>recEviWrap);g('recLinkIds',()=>recLinkIds);
     g('recProvAdd',()=>recProvAdd);g('recProvPanel',()=>recProvPanel);g('recScoreSig',()=>recScoreSig);g('recSnapAfter',()=>recSnapAfter);
@@ -908,7 +915,7 @@
     g('stashDoc',()=>stashDoc);g('sumCapType',()=>sumCapType);g('syncClauseScoreUI',()=>syncClauseScoreUI,v=>syncClauseScoreUI=v);g('syncDeclaredLevel',()=>syncDeclaredLevel);g('syncSzBasicFromAuto',()=>syncSzBasicFromAuto,v=>syncSzBasicFromAuto=v);
     g('szBuildShenzhenData',()=>szBuildShenzhenData);g('szSemanticData',()=>szSemanticData);g('szZ',()=>szZ);g('t5211CalcPct',()=>t5211CalcPct);
     g('t711ApplyControl',()=>t711ApplyControl,v=>t711ApplyControl=v);g('t711FailBannerInner',()=>t711FailBannerInner);g('t711LocateCell',()=>t711LocateCell);g('t711MarkRow',()=>t711MarkRow);
-    g('t711RecomputeSat',()=>t711RecomputeSat,v=>t711RecomputeSat=v);g('t715Eval',()=>t715Eval,v=>t715Eval=v);g('t715Migrate',()=>t715Migrate);g('t715On',()=>t715On);
+    g('t711RecomputeSat',()=>t711RecomputeSat,v=>t711RecomputeSat=v);g('t715Eval',()=>t715Eval,v=>t715Eval=v);g('t715HintHTML',()=>t715HintHTML);g('t715Migrate',()=>t715Migrate);g('t715On',()=>t715On);g('t715PartSums',()=>t715PartSums);g('t715SyncMix',()=>t715SyncMix,v=>t715SyncMix=v);
     g('t724AllLoadRates',()=>t724AllLoadRates,v=>t724AllLoadRates=v);g('t724Climate',()=>t724Climate,v=>t724Climate=v);g('t724ExportRows',()=>t724ExportRows,v=>t724ExportRows=v);g('t724LoadOne',()=>t724LoadOne,v=>t724LoadOne=v);
     g('t724LoadPrefix',()=>t724LoadPrefix,v=>t724LoadPrefix=v);g('t724LoadRateOf',()=>t724LoadRateOf,v=>t724LoadRateOf=v);g('t724NameFromFile',()=>t724NameFromFile,v=>t724NameFromFile=v);g('t724Order',()=>t724Order,v=>t724Order=v);
     g('t724RateFields',()=>t724RateFields);g('t724SetRateFromPair',()=>t724SetRateFromPair,v=>t724SetRateFromPair=v);g('t724RateConflict',()=>t724RateConflict,v=>t724RateConflict=v);g('t724RatePct',()=>t724RatePct,v=>t724RatePct=v);g('t724RescoreLoad',()=>t724RescoreLoad,v=>t724RescoreLoad=v);g('t724ScoreFromRate',()=>t724ScoreFromRate,v=>t724ScoreFromRate=v);g('t724SetName',()=>t724SetName,v=>t724SetName=v);
@@ -929,8 +936,8 @@
   /* 计分、判定、追溯与汇总（自 app.js 拆出） */
   var REC_EVI_CTX = null;
   var APP_SCORING = window.GBAppScoring({ app: __GB_APP });
-  var rowMax = APP_SCORING.rowMax, clauseCap = APP_SCORING.clauseCap, rowHid = APP_SCORING.rowHid, tblGroupHeads = APP_SCORING.tblGroupHeads, grpMaxAt = APP_SCORING.grpMaxAt, normScores = APP_SCORING.normScores;
-  var SPECIAL = APP_SCORING.SPECIAL, RANGE_ROWS = APP_SCORING.RANGE_ROWS, PRE_COND = APP_SCORING.PRE_COND, preCondHTML = APP_SCORING.preCondHTML, groupValsOf = APP_SCORING.groupValsOf, clauseGroupVals = APP_SCORING.clauseGroupVals;
+  var rowMax = APP_SCORING.rowMax, clauseCap = APP_SCORING.clauseCap, bt528Pick = APP_SCORING.bt528Pick, bt528On = APP_SCORING.bt528On, rowHid = APP_SCORING.rowHid, tblGroupHeads = APP_SCORING.tblGroupHeads, grpMaxAt = APP_SCORING.grpMaxAt, normScores = APP_SCORING.normScores;
+  var SPECIAL = APP_SCORING.SPECIAL, RANGE_ROWS = APP_SCORING.RANGE_ROWS, PRE_COND = APP_SCORING.PRE_COND, preCondHTML = APP_SCORING.preCondHTML, preCondSync = APP_SCORING.preCondSync, preCondSet = APP_SCORING.preCondSet, groupValsOf = APP_SCORING.groupValsOf, clauseGroupVals = APP_SCORING.clauseGroupVals;
   var tabScoreSet = APP_SCORING.tabScoreSet, exclOfVals = APP_SCORING.exclOfVals, sumCapType = APP_SCORING.sumCapType, rowBtClause = APP_SCORING.rowBtClause, valsOfType = APP_SCORING.valsOfType, clauseExclusive = APP_SCORING.clauseExclusive;
   var tblWant = APP_SCORING.tblWant, scoreSetOfTable = APP_SCORING.scoreSetOfTable, clauseScoreSet = APP_SCORING.clauseScoreSet, clauseRaw = APP_SCORING.clauseRaw, qLegal = APP_SCORING.qLegal, scoreResolve = APP_SCORING.scoreResolve;
   var scoreUseQ = APP_SCORING.scoreUseQ, clauseScore = APP_SCORING.clauseScore, clauseAuto = APP_SCORING.clauseAuto, clauseExportScore = APP_SCORING.clauseExportScore, autoFillByChecks = APP_SCORING.autoFillByChecks, qWarn = APP_SCORING.qWarn, qWarnFromState = APP_SCORING.qWarnFromState;
@@ -1207,6 +1214,7 @@
     CS: CS,
     btOK: function () { return btOK.apply(null, arguments); },
     btWant: function () { return btWant.apply(null, arguments); },
+    bt528On: function () { return bt528On.apply(null, arguments); },
     clauseAuto: clauseAuto,
     clauseCap: clauseCap,
     cs: cs,
@@ -1231,7 +1239,7 @@
     toast: toast,
     view: view
   });
-  var buildIndex = APP_SEARCH.buildIndex, escRe = APP_SEARCH.escRe, markSeg = APP_SEARCH.markSeg, snippetFor = APP_SEARCH.snippetFor, doSearch = APP_SEARCH.doSearch, emptyHint = APP_SEARCH.emptyHint, openSearch = APP_SEARCH.openSearch, closeSearch = APP_SEARCH.closeSearch, runSearch = APP_SEARCH.runSearch, moveActive = APP_SEARCH.moveActive, openHit = APP_SEARCH.openHit, focusHit = APP_SEARCH.focusHit, mergeGrid = APP_SEARCH.mergeGrid, tblColgroup = APP_SEARCH.tblColgroup, stTables = APP_SEARCH.stTables, t715Eval = APP_SEARCH.t715Eval, t715HintHTML = APP_SEARCH.t715HintHTML, scoreTableHTML = APP_SEARCH.scoreTableHTML, scoreTableCore = APP_SEARCH.scoreTableCore, refreshTot = APP_SEARCH.refreshTot, syncClauseScoreUI = APP_SEARCH.syncClauseScoreUI, T715_NAMES = APP_SEARCH.T715_NAMES;
+  var buildIndex = APP_SEARCH.buildIndex, escRe = APP_SEARCH.escRe, markSeg = APP_SEARCH.markSeg, snippetFor = APP_SEARCH.snippetFor, doSearch = APP_SEARCH.doSearch, emptyHint = APP_SEARCH.emptyHint, openSearch = APP_SEARCH.openSearch, closeSearch = APP_SEARCH.closeSearch, runSearch = APP_SEARCH.runSearch, moveActive = APP_SEARCH.moveActive, openHit = APP_SEARCH.openHit, focusHit = APP_SEARCH.focusHit, mergeGrid = APP_SEARCH.mergeGrid, tblColgroup = APP_SEARCH.tblColgroup, stTables = APP_SEARCH.stTables, t715Eval = APP_SEARCH.t715Eval, t715PartSums = APP_SEARCH.t715PartSums, t715SyncMix = APP_SEARCH.t715SyncMix, t715HintHTML = APP_SEARCH.t715HintHTML, scoreTableHTML = APP_SEARCH.scoreTableHTML, scoreTableCore = APP_SEARCH.scoreTableCore, refreshTot = APP_SEARCH.refreshTot, syncClauseScoreUI = APP_SEARCH.syncClauseScoreUI, T715_NAMES = APP_SEARCH.T715_NAMES;
   var APP_ROWOPS = window.GBAppClauseTables({
     getState: function () { return S; },
     getCur: function () { return CUR; },
@@ -1511,6 +1519,8 @@
   /* ================= 使用说明 / 免责声明 / 自动备份恢复 ================= */
   try {
     if (GB_TEST_HOOKS) window.__gbTest = {
+      t715PartSums: function (st) { return t715PartSums(BY['7.2.15'], st); },
+      t715SyncMix: function (st, mode) { return t715SyncMix(BY['7.2.15'], st, mode); },
       markSeg: markSeg,
       /* 临时给某条填上评分明细/手选分再判黄，判完还原，不影响正在编辑的报告 */
       qWarn: function (id, scores, q) {
@@ -1817,6 +1827,8 @@
         if (!x || typeof x.body !== 'string') { if (x && x.id) v2ParseFailedIds.push(String(x.id)); return; }
         try {
           var st = sanitizeState(JSON.parse(x.body));
+          /* 兼容旧自动存档：正文里缺 file 时用主进程清单里的 file 补回绑定路径 */
+          if (!st.file && x.file) st.file = String(x.file);
           var h = (typeof x.hash === 'string' && /^#\//.test(x.hash)) ? x.hash : '#/';
           list.push(newDocEntry(st, x.sig || '', h, +x.scroll || 0, x.id, x.body));
         } catch (e) { if (x && x.id) v2ParseFailedIds.push(String(x.id)); }

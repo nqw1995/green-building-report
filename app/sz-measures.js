@@ -1010,7 +1010,7 @@
     var out = [], isP = H.btWant && H.btWant() === 'p';
     if (!isP) {
       var zone = mixVals(c, st, 2)[0], hours = mixVals(c, st, 4)[0], old = mixVals(c, st, 7)[0];
-      if (zone) add(out, '本项目住区位于建筑气候区' + zone);
+      if (zone) add(out, '本项目住区位于建筑气候区' + String(zone).replace(/气候区$/, ''));
       if (mixCb(st, 3, 0)) add(out, '所在城市属于大城市');
       else if (mixCb(st, 3, 1)) add(out, '所在城市属于中小城市');
       if (hours) add(out, '本项目住宅标准日最低日照时数为' + withUnit(hours, '小时'));

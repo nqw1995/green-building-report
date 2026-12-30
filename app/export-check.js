@@ -72,7 +72,8 @@
        “一起导出”包含审查报告和绿色专篇，必须与单独导出一样提示面积缺失/分项不一致 */
     var needArea = kind === 'review' || kind === 'shenzhen' || kind === 'all';
     var needSzBasic = kind === 'shenzhen' || kind === 'all';
-    /* 等级差异对自评估、审查报告及一起导出都适用；核算可判定时三类报告统一采用核算等级 */
+    /* 等级差异对自评估、审查报告及一起导出提示；最终统一以软件里的项目自评等级为准，
+       检查只提醒，由用户决定是否修改 */
     var needGrade = kind === 'self' || kind === 'review' || kind === 'all';
     var items = [], P = getState().project || {}, T = totals();
     function add(level, cat, id, title, detail, focus, action, actionLabel, anchor) {
@@ -137,9 +138,9 @@
         var higher = lrNow == null || lrNow > giLevel.rank;
         var detailGrade = higher
           ? '项目自评等级为「' + level + '」，高于按当前数据可达到的「' + giLevel.label + '」（Q=' + T.q +
-            (giLevel.reason ? '；' + giLevel.reason : '') + '）。请补充得分或下调自评等级。'
+            (giLevel.reason ? '；' + giLevel.reason : '') + '）。导出仍按项目自评等级；可保留原等级，也可补充得分或修改自评等级。'
           : '项目自评等级为「' + level + '」，按当前数据已达到「' + giLevel.label + '」（Q=' + T.q +
-            '）。可以保留原填写等级，或采用计算等级。';
+            '）。导出仍按项目自评等级；可保留原等级，也可采用计算等级。';
         add('warn', '申报星级', '', '申报星级与计算星级不一致', detailGrade,
           'level', 'sync-level', '采用' + giLevel.label);
       }

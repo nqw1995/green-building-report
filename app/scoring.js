@@ -12,6 +12,24 @@
   }
   function clauseCap(c) { return (c.st && c.st.t) ? c.st.t : (c.full || 0); }
 
+  /* 5.2.8 评价类别手动选择：btPick 用短字符串标记，''/未存=未手动选（沿用旧兼容口径），
+     'r'=仅住宅建筑、'p'=仅公共建筑、'rp'=两类都选（可单独选一项，也可两项都选）。 */
+  function bt528Pick(v) {
+    if (Array.isArray(v)) v = v.join('');
+    var s = String(v == null ? '' : v);
+    var r = s.indexOf('r') >= 0, p = s.indexOf('p') >= 0;
+    return (r && p) ? 'rp' : (r ? 'r' : (p ? 'p' : ''));
+  }
+  function bt528On(pick, bt, projectType) {
+    var p = bt528Pick(pick);
+    if (p) return p.indexOf(bt) >= 0;
+    var t = String(projectType || '');
+    if (!t) return false;
+    if (bt === 'r') return t.indexOf('住宅') >= 0;
+    if (bt === 'p') return /公共|公建/.test(t);
+    return false;
+  }
+
   /* ---- 「款」的分组：模板里同一款的高标准档（如 5.2.7 撞击声 4 分档）用末列 hid 合并，
      这些行属于上一款，不单独存分、也不能和上一款相加 ---- */
   function rowHid(row) {
@@ -47,6 +65,15 @@
       if (!c || !c.st) return;
       if (id === '7.2.15') {
         if (st.c[id] && st.c[id].ev) __app.t715Migrate(st.c[id].ev);
+        /* 勾选了混合结构但混合表三格都空（旧项目/导入数据）：按混凝土/钢结构表得分自动补填并取平均 */
+        var s715 = st.c[id];
+        if (s715 && __app.t715On(s715.ev, 2) && typeof __app.t715SyncMix === 'function') {
+          var ps715 = typeof __app.t715PartSums === 'function' ? __app.t715PartSums(c, s715) : null;
+          var a715 = s715.s || [];
+          if (ps715 && a715[ps715.off] == null && a715[ps715.off + 1] == null && a715[ps715.off + 2] == null) {
+            __app.t715SyncMix(c, s715);
+          }
+        }
         return;
       }
       if (SPECIAL[id] && SPECIAL[id].mode === 'max') {
@@ -147,6 +174,9 @@
     '7.2.4': { mode: 'min12', vals: [0, 5, 6, 7, 8, 9, 10] },
     /* 5.2.9 室内热湿环境：第 1、2、3 款都可以填，已填的款取平均后四舍五入 */
     '5.2.9': { mode: 'avg12' },
+    /* 9.2.5 结构体系与建筑构件：钢结构、木结构、混凝土结构两款评价可同时填写，
+       只填一款按该款计分，两款都填取平均值（四舍五入） */
+    '9.2.5': { mode: 'avgRows' },
     /* 7.2.15 混凝土结构 / 钢结构两张表：各自评满 10 分，混合结构取平均值 */
     '7.2.15': { mode: 'avgTables' },
     /* 5.2.8 宿舍按公建立项、本条按住宅评价：住宅 12 分与公建 4+4+4 两条路径都保留；
@@ -166,24 +196,70 @@
     '7.2.9': { '1': [0, 15] }
   };
 
-  /* 「得分自评」开头的前置条件勾选（原书里在表格上方，用于定位行，不直接计分） */
+  /* 「得分自评」开头的前置条件勾选（原书里在表格上方，用于定位行，不直接计分）。
+     7.2.1 的模板勾选框同时对应评价要点里的 mc1_ / mc2_ 键：界面顶部前置条件、底部评价要点和
+     Word 导出必须共用同一份选择，不能各用一套 pc_* / mc* 键导致界面选Ⅶ、导出仍是旧值Ⅳ。 */
   var PRE_COND = {
     '7.2.1': [
-      { k: 'climate', label: '建筑气候区划', opts: ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ'] },
-      { k: 'floor', label: '楼层数', opts: ['3 层及以下', '4~6 层', '7~12 层', '13~18 层', '19 层及以上'] }
+      { k: 'climate', label: '建筑气候区划', opts: ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ', 'Ⅶ'], mc: 'mc1' },
+      { k: 'floor', label: '楼层数', opts: ['3 层及以下', '4~6 层', '7~12 层', '13~18 层', '19 层及以上'], mc: 'mc2' }
     ]
   };
+
+  function preCondSync(id, st) {
+    if (!id || !st || !PRE_COND[id]) return;
+    if (!st.ev || typeof st.ev !== 'object') st.ev = {};
+    var ev = st.ev;
+    PRE_COND[id].forEach(function (r) {
+      var pcBase = 'pc_' + id + '_' + r.k + '_', mcBase = r.mc || '';
+      var pcIdx = -1, mcIdx = -1;
+      r.opts.forEach(function (_, i) {
+        if (pcIdx < 0 && ev[pcBase + i]) pcIdx = i;
+        if (mcBase && mcIdx < 0 && ev[mcBase + '_' + i]) mcIdx = i;
+      });
+      /* 顶部「评价条件」是用户直接看到并点击的入口；历史项目两套键冲突时以它为准。
+         只有旧报告/旧数据里存在 mc* 而没有 pc_* 时，才把 mc* 迁移到 pc_*。 */
+      var pick = pcIdx >= 0 ? pcIdx : mcIdx;
+      r.opts.forEach(function (_, i) {
+        delete ev[pcBase + i];
+        if (mcBase) delete ev[mcBase + '_' + i];
+      });
+      if (pick >= 0) {
+        ev[pcBase + pick] = true;
+        if (mcBase) ev[mcBase + '_' + pick] = true;
+      }
+    });
+  }
+
+  function preCondSet(id, st, rowK, idx) {
+    if (!id || !st || !PRE_COND[id]) return;
+    var row = null;
+    PRE_COND[id].forEach(function (r) { if (r.k === rowK) row = r; });
+    if (!row) return;
+    if (!st.ev || typeof st.ev !== 'object') st.ev = {};
+    var ev = st.ev, pcBase = 'pc_' + id + '_' + rowK + '_', mcBase = row.mc || '';
+    row.opts.forEach(function (_, i) {
+      delete ev[pcBase + i];
+      if (mcBase) delete ev[mcBase + '_' + i];
+    });
+    if (idx != null && idx >= 0 && idx < row.opts.length) {
+      ev[pcBase + idx] = true;
+      if (mcBase) ev[mcBase + '_' + idx] = true;
+    }
+  }
 
   function preCondHTML(c, id) {
     var st = __app.cs(id), rows = PRE_COND[id] || [];
     if (!rows.length) return '';
+    preCondSync(id, st);
     var h = '<div class="pre-cond no-print"><div class="pc-title">得分自评 · 评价条件（勾选后对照下表选对应档位）</div>';
     rows.forEach(function (r) {
       h += '<div class="pc-row"><span class="pc-lab">' + __app.esc(r.label) + '：</span>';
       r.opts.forEach(function (o, i) {
         var key = 'pc_' + id + '_' + r.k + '_' + i;
         var on = !!(st.ev && st.ev[key]);
-        h += '<span class="pc-opt' + (on ? ' on' : '') + '" data-pc="' + key + '" data-pcg="' + id + '_' + r.k + '">' +
+        h += '<span class="pc-opt' + (on ? ' on' : '') + '" data-pc="' + key + '" data-pcg="' + id + '_' + r.k + '"' +
+          ' data-pc-id="' + __app.esc(id) + '" data-pc-row="' + __app.esc(r.k) + '" data-pc-idx="' + i + '">' +
           '<i>' + (on ? '√' : '□') + '</i>' + __app.esc(o) + '</span>';
       });
       h += '</div>';
@@ -420,6 +496,29 @@
       return Math.round(sum / vals.length);
     }
 
+    /* 9.2.5 钢结构/木结构与混凝土结构两款可同时填写：已填的款取平均值（四舍五入），
+       只填一款时按该款计分 */
+    if (SPECIAL[id] && SPECIAL[id].mode === 'avgRows') {
+      var valsA = [], baseA = 0;
+      __app.stTables(c).forEach(function (tbA) {
+        var headsA = tblGroupHeads(tbA.r || []);
+        (tbA.r || []).forEach(function (rowA, riA) {
+          if (rowHid(rowA) || headsA[riA] !== riA) return;
+          var cellA = (st.s || [])[baseA + riA];
+          if (cellA === '' || cellA == null) return;
+          var vA = __app.num(cellA);
+          var gmA = grpMaxAt(tbA.r, headsA, riA);
+          if (gmA && vA > gmA) vA = gmA;
+          valsA.push(vA);
+        });
+        baseA += (tbA.r || []).length;
+      });
+      if (!valsA.length) return 0;
+      var sumA = 0;
+      valsA.forEach(function (vA) { sumA += vA; });
+      return __app.r1(sumA / valsA.length);
+    }
+
     /* 7.2.4 多栋楼综合取最低：第 1、2 款都可以填，各款内部已按全部楼栋取最低（第 1 款见 ai724Post 的 minH/minR，第 2 款见 t724RescoreLoad/ai724Post 的 Math.min(lrs)），两款都有分时再取两款中较低分。一般一栋楼只填一款 */
     if (SPECIAL[id] && SPECIAL[id].mode === 'min12') {
       var s724 = st.s || [];
@@ -513,12 +612,14 @@
       base += tb.r.length;
     });
     /* 5.2.8：住宅一条 12 分与公建三条 4+4+4 分是两条评价路径，不能相加；
-       用户手动选了评价类别（st.btPick）就只按所选类别计分；
-       未手动选时维持兼容口径：只填一张按该表，两张都填取平均值 */
+       用户在本条勾选住宅/公共建筑（st.btPick）后按所选类别计分：
+       只选一类取该类得分；两类都选按两张表分别评价后取平均值；
+       未手动选过时维持兼容口径：只填一张按该表，两张都填取平均值 */
     if (SPECIAL[id] && SPECIAL[id].mode === 'btAvg') {
-      var pk528 = String(st.btPick || '');
+      var pk528 = bt528Pick(st.btPick);
       if (pk528 === 'r') return __app.r1(sumR);
       if (pk528 === 'p') return __app.r1(sumP);
+      if (pk528 === 'rp') return Math.round((sumR + sumP) / 2);
       if (hasR || hasP) {
         if (hasR && hasP) return Math.round((sumR + sumP) / 2);
         return __app.r1(hasR ? sumR : sumP);
@@ -1728,8 +1829,8 @@
     return true;
   }
     return {
-      rowMax: rowMax, clauseCap: clauseCap, rowHid: rowHid, tblGroupHeads: tblGroupHeads, grpMaxAt: grpMaxAt, normScores: normScores,
-      SPECIAL: SPECIAL, RANGE_ROWS: RANGE_ROWS, PRE_COND: PRE_COND, preCondHTML: preCondHTML, groupValsOf: groupValsOf, clauseGroupVals: clauseGroupVals,
+      rowMax: rowMax, clauseCap: clauseCap, bt528Pick: bt528Pick, bt528On: bt528On, rowHid: rowHid, tblGroupHeads: tblGroupHeads, grpMaxAt: grpMaxAt, normScores: normScores,
+      SPECIAL: SPECIAL, RANGE_ROWS: RANGE_ROWS, PRE_COND: PRE_COND, preCondHTML: preCondHTML, preCondSync: preCondSync, preCondSet: preCondSet, groupValsOf: groupValsOf, clauseGroupVals: clauseGroupVals,
       tabScoreSet: tabScoreSet, exclOfVals: exclOfVals, sumCapType: sumCapType, rowBtClause: rowBtClause, valsOfType: valsOfType, clauseExclusive: clauseExclusive,
       tblWant: tblWant, scoreSetOfTable: scoreSetOfTable, clauseScoreSet: clauseScoreSet, clauseRaw: clauseRaw, qLegal: qLegal, scoreResolve: scoreResolve,
       scoreUseQ: scoreUseQ, clauseScore: clauseScore, clauseAuto: clauseAuto, clauseExportScore: clauseExportScore, autoFillByChecks: autoFillByChecks, qWarn: qWarn, qWarnFromState: qWarnFromState,

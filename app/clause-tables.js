@@ -748,7 +748,6 @@
          三个阶段可同时勾选，不能放进互斥组。 */
   var SINGLE_ITEM_SETS = [
     '低层|多层|中高层|高层',
-    '钢结构|木结构|混凝土结构|以上皆无',
     '机械式停车库|地下停车库|停车楼|其他方式',
     '托儿所|幼儿园|中小学校|以上皆不是'
   ];
@@ -813,7 +812,26 @@
 
   function evalHTML(c, st) {
     var ev = st.ev || (st.ev = {}), out = '', lastNote = '';
+    /* 同一道题干若被模板拆成连续多个 opts 块（如 8.1.6「场地内是否有以下建筑或设施」
+       拆成前 3 项和「其他…/以上皆无」两块），标记为同组，排他项「以上皆无」要清掉整组前面的勾选 */
+    var optsGroupOf = {};
+    (function () {
+      var evs = c.ev || [];
+      for (var oi = 0; oi < evs.length; oi++) {
+        if (evs[oi].t !== 'opts') continue;
+        var oj = oi;
+        while (oj < evs.length && evs[oj].t === 'opts') oj++;
+        if (oj - oi > 1) {
+          var og = c.id + '_' + oi;
+          for (var ok = oi; ok < oj; ok++) optsGroupOf[ok] = og;
+        }
+        oi = oj - 1;
+      }
+    })();
     c.ev.forEach(function (b, bi) {
+      /* 7.2.1 的「建筑气候区划」「楼层数」在模板里是得分自评表头，界面已由顶部
+         「评价条件」统一勾选并同步导出键；评价要点卡片不再重复渲染同样的勾选框 */
+      if (c.id === '7.2.1' && (bi === 1 || bi === 2)) return;
       if (b.bt && !btOK({ bt: b.bt }, c.id)) return;
       var btHd = btHeadingBlock(b);
       if (btHd) {
@@ -851,7 +869,9 @@
       } else if (b.t === 'opts') {
         if (b.q) out += '<div class="ev-sh">' + esc(b.q) + '</div>';
         var bSingle = optsSingle(b.items), bExcl = optsExclIdx(b.items);
+        var ogKey = optsGroupOf[bi] || '';
         out += '<div class="ev-opts"' + (bSingle ? ' data-single="1"' : '') +
+          (ogKey ? ' data-og="' + esc(ogKey) + '"' : '') +
           (bSingle ? ' title="本组只能选其一"' : '') + '>';
         b.items.forEach(function (it, ii) {
           var okey = 'o' + bi + '_' + ii;
@@ -892,6 +912,20 @@
           }
           var mk = 'm' + bi + '_' + (fi++);
           var mv = ev[mk] || '';
+          /* 8.1.1「住区位于气候区」：行内下划线样式下拉，空值时显示「点击填写」，
+             点开可选气候区（Ⅰ~Ⅵ，不含Ⅶ）；旧项目手填值保留为额外选项避免丢值 */
+          if (c.id === '8.1.1' && bi === 2) {
+            var z811 = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ', 'Ⅵ'].map(function (z) { return z + '气候区'; });
+            var o811 = '<option value="">点击填写</option>';
+            z811.forEach(function (zv) {
+              o811 += '<option value="' + esc(zv) + '"' + (mv === zv ? ' selected' : '') + '>' + esc(zv) + '</option>';
+            });
+            /* 历史项目里手填的旧值（如「夏热冬暖」）：保留为额外选项，避免打开就丢值 */
+            if (mv && z811.indexOf(mv) < 0 && mv !== 'Ⅶ气候区') {
+              o811 += '<option value="' + esc(mv) + '" selected>' + esc(mv) + '</option>';
+            }
+            return '<select class="fill-in ev-sel-811' + (mv ? '' : ' is-ph') + '" data-ek="' + mk + '" title="选择住区所在的建筑气候区">' + o811 + '</select>';
+          }
           var ro5211 = c.id === '5.2.11' && bi === 2 && mk === 'm2_1';
           return '<input class="fill-in' + (ro5211 ? ' ro-fill' : '') + '" data-ek="' + mk + '" value="' + esc(mv) +
             '"' + (ro5211 ? ' readonly title="按可控遮阳调节措施面积 ÷ 有阳光直射的外窗和幕墙透明部分面积自动计算"' : '') +
@@ -944,13 +978,15 @@
         var cg = '<colgroup>';
         if (!wide) for (var ci = 0; ci < ncol; ci++) cg += '<col style="width:' + w + '%">';
         cg += '</colgroup>';
-        var perW = wide ? 84 : (ncol >= 7 ? 172 : 190);
+        /* 普通表格按 96px/列设最小宽度（原 190/172 让 5.1.1 这类 7 列表在 1024px 窗口
+           被强制撑到 1204px 而横向截断）；8 列及以上的自动布局表按 60px/列兜底，窄到放不下时再横向滚动 */
+        var perW = wide ? 60 : 96;
         var seq = tbSeq(b, bi, st, c.id);
         var seqNo = 0;   /* 5.2.2 序号列自动编号，不再让用户填 */
         var impSec = (c.id === '7.2.4' && bi === 1) ? ' data-imp-scope="thermal"' : '';
         out += '<div class="tb-block" style="margin:10px 0"' + impSec + '><div class="scroll-x">' +
           '<table class="tbl ev-tbl' + (wide ? ' ev-tbl-auto' : '') + '" data-bi="' + bi + '" style="width:100%;min-width:' +
-          Math.max(wide ? 620 : 680, ncol * perW) + 'px;table-layout:' + (wide ? 'auto' : 'fixed') + '">' + cg +
+          Math.max(wide ? 620 : 560, ncol * perW) + 'px;table-layout:' + (wide ? 'auto' : 'fixed') + '">' + cg +
           /* 表头与表体同处一个 tbody：跨 thead/tbody 的 rowspan 会被浏览器截断，
              而模板里「房间类型」这类表头是纵向跨到下一行的 */
           '<tbody>';

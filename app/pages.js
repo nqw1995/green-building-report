@@ -140,7 +140,7 @@
         return '<span class="star' + (T.finalStar >= i ? ' on' : '') + '">★</span>';
       }).join('') + '</div>' +
       '<div style="margin-top:10px"><span class="pill ' + (T.finalStar ? 'gold' : (T.ctlPending && !T.ctlN ? 'gold' : 'gray')) + '">' +
-      (T.finalStar ? __app.STARNAME[T.finalStar] + '（自评）' : (T.ctlPending && !T.ctlN ? '控制项待确认' : '未达到星级要求')) + '</span></div></div>';
+      (T.finalStar ? '按当前数据：' + __app.STARNAME[T.finalStar] : (T.ctlPending && !T.ctlN ? '控制项待确认' : '未达到星级要求')) + '</span></div></div>';
     var ps = __app.progressStats ? __app.progressStats() : { scored: 0, zero: 0, unfilled: 0, na: 0, scoringTotal: 0, controls: 0, ctlOK: 0, ctlPending: 0, ctlN: 0, notes: 0 };
     var psDone = ps.scored + ps.zero;
     var psPct = Math.round(psDone / (ps.scoringTotal || 1) * 100);
@@ -170,7 +170,7 @@
     h += '<div class="card"><div class="card-hd"><h2>表 1　绿色建筑技术要求自评</h2>' +
       '<span class="sub">3.2.8 条 · 一/二/三星级应满足的技术要求</span><span class="spacer"></span>' +
       '<a class="btn sm primary no-print" data-go="#/c/3.2.8/exp" title="查看 3.2.8 条文说明与技术细则">📖 条文说明</a>' +
-      '<span class="pill ' + (T.finalStar ? 'gold' : 'gray') + '">当前自评 Q=' + T.q + '　' +
+      '<span class="pill ' + (T.finalStar ? 'gold' : 'gray') + '">按当前数据 Q=' + T.q + '　' +
       (T.finalStar ? __app.STARNAME[T.finalStar] : (T.ctlPending && !T.ctlN ? '控制项待确认' : '未达星级')) + '</span></div><div class="card-bd">' +
       '<div class="ev-p" style="line-height:1.95">' + __app.esc(__app.D.meta.summary || '') + '</div>' +
       techTableHTML() +
@@ -205,7 +205,7 @@
           (sc > 0 ? '≥' : '≥') + __app.r1(floor) + '</td>';
       }).join('') + '</tr>' +
       '<tr class="total"><td>总得分 Q</td><td colspan="7" class="num" style="font-size:15px">' + T.q +
-      '　　自评星级：' + (T.finalStar ? __app.STARNAME[T.finalStar] : (T.ctlPending && !T.ctlN ? '控制项待确认' : '不满足')) + '</td></tr>' +
+      '　　自评星级：' + (P.level ? __app.esc(P.level) : '未选择') + '</td></tr>' +
       '</tbody></table></div>' +
       '<div class="brief-box"><div class="brief-hd"><label>简要说明建筑功能、项目投资、用地面积、建筑面积、结构形式、建筑高度、建筑层数、单栋建筑个数等：</label>' +
       '<button type="button" class="btn sm ghost btn-clean-ta" data-clean-ta="textarea[data-p=\'brief\']" title="合并从 PDF 复制粘贴带来的句中断行，保留自然分段">整理断行</button></div>' +

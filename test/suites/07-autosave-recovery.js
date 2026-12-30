@@ -1322,4 +1322,61 @@ module.exports = async function (ctx) {
     try { if (wRecInd && !wRecInd.isDestroyed()) wRecInd.destroy(); } catch (e0) { }
   }
 
+/* 恢复草稿保存授权回归：50378 自动存档 meta 必须带 .gbr 路径，重启后主进程能重新登记能力；
+     旧清单缺 file 时用清单路径补回；旧草稿直接保存被拒时自动转「另存为」让用户重新授权一次。 */
+  let wAuth = null;
+  const prevAuth = { get: mocks.autoGetMock, patch: mocks.autoPatchMock, set: mocks.autoSetMock, save: mocks.saveProjectMock };
+  const patchesAuth = [], savesAuth = [];
+  try {
+    const bodyAuth1 = JSON.stringify({ project: { name: '恢复草稿A' }, file: 'C:/tmp/恢复草稿A.gbr', c: {}, tech: {} });
+    const bodyAuth2 = JSON.stringify({ project: { name: '恢复草稿B' }, c: {}, tech: {} });
+    mocks.autoGetMock = async () => ({
+      ok: true, format: 2, active: 0,
+      docs: [
+        { id: 'dAuthA', body: bodyAuth1, sig: '', hash: '#/', scroll: 0, file: 'C:/tmp/恢复草稿A.gbr', dirty: true },
+        { id: 'dAuthB', body: bodyAuth2, sig: '', hash: '#/', scroll: 0, file: 'C:/tmp/仅清单草稿B.gbr', dirty: true }
+      ]
+    });
+    mocks.autoPatchMock = async (e, patch) => { patchesAuth.push(JSON.parse(JSON.stringify(patch))); return { ok: true }; };
+    mocks.autoSetMock = async () => ({ ok: true });
+    mocks.saveProjectMock = async function (payload) {
+      savesAuth.push(JSON.parse(JSON.stringify(payload || {})));
+      if (savesAuth.length === 1) return { ok: false, error: '未授权的保存路径：请通过“保存/另存为”对话框选择' };
+      return { ok: true, path: 'C:/tmp/另存草稿A.gbr' };
+    };
+    wAuth = new BrowserWindow({
+      show: false, width: 1200, height: 800,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-autosave-file-auth' }
+    });
+    await wAuth.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1300));
+    const recAuth = await wAuth.webContents.executeJavaScript(`(function(){
+      var T = window.__gbTest;
+      var ds = T.docList();
+      T.docSave(false);
+      return ds;
+    })()`, true);
+    await new Promise(r => setTimeout(r, 950));
+    const afterAuth = await wAuth.webContents.executeJavaScript(`(function(){
+      return { docs: window.__gbTest.docList(), toast: (document.getElementById('toast') || {}).textContent || '' };
+    })()`, true);
+    const lastPatchAuth = patchesAuth[patchesAuth.length - 1] || { meta: {} };
+    const docRecOk = !!(recAuth && recAuth.length === 2 && recAuth[0].file === 'C:/tmp/恢复草稿A.gbr' &&
+      recAuth[1].file === 'C:/tmp/仅清单草稿B.gbr');
+    const saveAsOk = savesAuth.length >= 2 && savesAuth[0].path === 'C:/tmp/恢复草稿A.gbr' &&
+      savesAuth[1].path == null &&
+      afterAuth && afterAuth.docs && afterAuth.docs[0].file === 'C:/tmp/另存草稿A.gbr';
+    const metaFileOk = lastPatchAuth.meta && lastPatchAuth.meta.dAuthA && lastPatchAuth.meta.dAuthA.file === 'C:/tmp/另存草稿A.gbr' &&
+      lastPatchAuth.meta.dAuthB && lastPatchAuth.meta.dAuthB.file === 'C:/tmp/仅清单草稿B.gbr';
+    report('恢复草稿保存授权：50378 自动存档 meta 带原 .gbr 路径、旧存档从清单补回路径，未授权保存自动转另存为并记住新路径',
+      !!(docRecOk && saveAsOk && metaFileOk),
+      JSON.stringify({ docRecOk, saveAsOk, metaFileOk, recAuth, afterAuth, savesAuth, lastMeta: lastPatchAuth.meta }));
+  } catch (eAuth) {
+    report('恢复草稿保存授权回归', false, String(eAuth && eAuth.stack || eAuth));
+  } finally {
+    mocks.autoGetMock = prevAuth.get; mocks.autoPatchMock = prevAuth.patch; mocks.autoSetMock = prevAuth.set; mocks.saveProjectMock = prevAuth.save;
+    mocks.winContextMock = null;
+    try { if (wAuth && !wAuth.isDestroyed()) wAuth.destroy(); } catch (e0) { }
+  }
+
 };

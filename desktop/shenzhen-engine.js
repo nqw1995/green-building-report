@@ -440,7 +440,12 @@ async function fillBuffer(templateBuf, data) {
     if (t.indexOf('设计预评价') >= 0 && t.indexOf('总得分') >= 0 && S && S.q != null) {
       let nt = t;
       nt = nt.replace(/总得分\s*分/, '总得分 ' + fmtNum(S.q) + ' 分');
-      if (S.finalStar) nt = nt.replace(/设计预评价\s*星级/, '设计预评价' + ['', '一', '二', '三'][S.finalStar] + '星级');
+      const hasDeclaredLv = Object.prototype.hasOwnProperty.call(S, 'starLabel') ||
+        Object.prototype.hasOwnProperty.call(S, 'level');
+      let lv = clean(S.starLabel != null ? S.starLabel : (S.level != null ? S.level : ''));
+      if (!lv && !hasDeclaredLv && S.finalStar) lv = ['', '一星级', '二星级', '三星级'][+S.finalStar] || '';
+      if (lv === '基本级') nt = nt.replace(/达到设计预评价\s*星级的标准/, '达到设计预评价基本级的标准');
+      else if (lv) nt = nt.replace(/设计预评价\s*星级/, '设计预评价' + lv.replace(/星级$/, '') + '星级');
       else nt = nt.replace(/达到设计预评价\s*星级的标准/, '尚未达到设计预评价星级标准');
       if (S.allCtl === false) {
         if (S.ctlN > 0) nt = nt.replace(/本项目的规划设计阶段控制项全部达标/, '本项目的规划设计阶段有 ' + S.ctlN + ' 条控制项不达标');

@@ -221,7 +221,7 @@ module.exports = async function (ctx) {
     const ok511 = f('c511','t2_1_0_1').s === 'doc' && /房间名称/.test(f('c511','t2_1_0_1').by || '') && f('c511','t2_1_0_1').v === '客厅' &&
       f('c511','t2_1_1_1').s === 'doc' && /氨/.test(f('c511','t2_1_1_1').by || '') && f('c511','t2_1_1_1').v === '0.05' && /0\.05/.test(f('c511','t2_1_1_1').qt || '') &&
       f('c511','t2_1_2_1').s === 'doc' && /甲醛/.test(f('c511','t2_1_2_1').by || '') &&
-      f('c511','t2_1_6_1').s === 'calc' && f('c511','t2_1_6_1').dep.length === 5 && depHas(f('c511','t2_1_6_1'), 't2_1_1_1');
+      f('c511','t2_1_6_1').s === 'calc' && f('c511','t2_1_6_1').dep.length === 5 && depHas(f('c511','t2_1_6_1'), 't2_1_1_1') && f('c511','t2_1_6_1').v === '是';
     const ok521 = f('c521','t2_1_0_1').s === 'doc' && f('c521','t2_1_0_1').v === '客厅' &&
       f('c521','t2_1_1_1').s === 'doc' && /氨/.test(f('c521','t2_1_1_1').by || '') && f('c521','t2_1_1_1').v === '0.05' &&
       f('c521','t2_1_2_1_1').s === 'calc' && depHas(f('c521','t2_1_2_1_1'), 't2_1_1_1') && /20%/.test(f('c521','t2_1_2_1_1').by || '') && f('c521','t2_1_2_1_1').v === '√' &&
@@ -837,7 +837,7 @@ module.exports = async function (ctx) {
     const rvDataOk = !!(rvApp && rvApp.hasApi && rvD.effectImage === rvApp.tinyPng && rvD.cover &&
       rvD.cover.name === '测试项目A' && rvD.cover.builder === '测试建设单位' &&
       rvD.cover.partners === rvPartnerExp && !('designUnit' in rvD.cover) && !('consultUnit' in rvD.cover) &&
-      rvD.cover.reviewUnit === '测试审图公司' && rvD.cover.star === 0 &&
+      rvD.cover.reviewUnit === '测试审图公司' && rvD.cover.star === 2 &&
       rvD.project && rvD.project.typeKey === 'p' && rvD.project.areaText === '地上30000m2，地下6000m2' &&
       rvD.summary && rvD.summary.base === 400 && rvD.summary.q === 45.9 && rvD.summary.bonus === 22 &&
       rvD.chapters && rvD.chapters['4'] === 15 && rvD.chapters['5'] === 12 && rvD.chapters['6'] === 0 &&
@@ -850,7 +850,7 @@ module.exports = async function (ctx) {
         cl: rvD.clauses && { c411: rvD.clauses['4.1.1'], c422: rvD.clauses['4.2.2'], c6210: rvD.clauses['6.2.10'], c928: rvD.clauses['9.2.8'], c922: rvD.clauses['9.2.2'] } }));
 
     const rvTpl = fs.readFileSync(rvTplPath);
-    /* 模板填充只验证盖章/勾选机制：星级数据另传 2，数据口径本身由 rvD.cover.star===0 及 58b 验证 */
+    /* 模板填充只验证盖章/勾选机制；星级数据口径本身由 rvD.cover.star===2 及 58b/58c 验证 */
     const rvDForTpl = Object.assign({}, rvD, { cover: Object.assign({}, rvD.cover, { star: 2 }) });
     const rvRes = await rvEng.fillBuffer(rvTpl, rvDForTpl);
     const rvZip = await JSZip.loadAsync(rvRes.buf);
@@ -2022,7 +2022,7 @@ module.exports = async function (ctx) {
       JSON.stringify({ ui1: { hidden: ui1 && ui1.hidden, tabs: ui1 && ui1.tabs, hasCur: ui1 && ui1.hasCur, hasAnalysis: ui1 && ui1.hasAnalysis, hasAi: ui1 && ui1.hasAi, hasRemap: ui1 && ui1.hasRemap, hasHelp: ui1 && ui1.hasHelp },
         ui2: { tabOn: ui2 && ui2.tabOn, closed: ui2 && ui2.closed, okText: /当前导出模板：内置绿色专篇模板/.test((ui2 && ui2.text) || '') }, semOut: semOut }));
 
-    /* 58b. 50378 自定义模板等级口径：控制项齐全时统一用核算等级，不再让手填申报等级覆盖/混用 */
+    /* 58b. 50378 导出等级口径统一：以软件里的项目自评等级为准，计算等级只用于提示，不覆盖用户选择 */
     const levelMix58 = await run(`(function(){
       try {
         var T = window.__gbTest; T.docNew();
@@ -2038,11 +2038,12 @@ module.exports = async function (ctx) {
         T.rvSetProj({ name: '等级口径回归项目', builder: '测试建设单位', type: '公共建筑', level: '一星级' });
         var tot = T.totals(), gi = T.calcGradeInfo(tot);
         var self = T.selfSemantic(), sz = T.szSemantic(), rv = T.rvSemantic();
-        var rvData = T.rvData();
+        var rvData = T.rvData(), szData = T.szData();
         return { valid: gi.valid, actual: gi.label, finalStar: tot.finalStar,
           selfP: self.project.level, selfS: self.summary.starLabel,
           szP: sz.project.level, szS: sz.summary.starLabel,
-          rvP: rv.project.level, rvS: rv.summary.starLabel, rvCoverStar: rvData.cover.star };
+          rvP: rv.project.level, rvS: rv.summary.starLabel, rvCoverStar: rvData.cover.star,
+          szSummaryStar: szData.summary && szData.summary.starLabel };
       } catch (e) { return { __err: String(e && e.stack || e) }; }
     })()`);
     const TPL58 = require('../../desktop/template-engine.js');
@@ -2051,16 +2052,102 @@ module.exports = async function (ctx) {
       summary: { q: 80, starLabel: '二星级', finalStar: 2 },
       clauses: {}
     });
+    const vals58Blank = TPL58._internals.makeValues('self', {
+      project: { name: '未选自评等级模板测试', level: '' },
+      summary: { q: 80, starLabel: '', finalStar: 2 },
+      clauses: {}
+    });
     const levelMixOk58 = !!(levelMix58 && !levelMix58.__err && levelMix58.valid === true && levelMix58.actual && levelMix58.actual !== '一星级' &&
-      levelMix58.selfP === levelMix58.actual && levelMix58.selfS === levelMix58.actual &&
-      levelMix58.szP === levelMix58.actual && levelMix58.szS === levelMix58.actual &&
-      levelMix58.rvP === levelMix58.actual && levelMix58.rvS === levelMix58.actual &&
-      levelMix58.rvCoverStar === ({ '一星级': 1, '二星级': 2, '三星级': 3, '基本级': 0 })[levelMix58.actual] &&
-      vals58.level === '二星级' && vals58.star === '二星级' &&
-      vals58['project.level'] === '二星级' && vals58['summary.star'] === '二星级');
-    report('50378 导出等级口径统一：核算有效时三类报告的 project.level/star/summary 与审查报告封面 star 均不再混入手填申报等级',
-      levelMixOk58, JSON.stringify({ levelMix58: levelMix58, vals58: { level: vals58.level, star: vals58.star, pl: vals58['project.level'], ss: vals58['summary.star'] } }));
+      levelMix58.selfP === '一星级' && levelMix58.selfS === '一星级' &&
+      levelMix58.szP === '一星级' && levelMix58.szS === '一星级' &&
+      levelMix58.rvP === '一星级' && levelMix58.rvS === '一星级' &&
+      levelMix58.rvCoverStar === 1 && levelMix58.szSummaryStar === '一星级' &&
+      vals58.level === '三星级' && vals58.star === '三星级' &&
+      vals58['project.level'] === '三星级' && vals58['summary.star'] === '三星级' &&
+      vals58Blank.level === '' && vals58Blank.star === '' &&
+      vals58Blank['project.level'] === '' && vals58Blank['summary.star'] === '');
+    report('50378 导出等级口径统一：各报告/自定义模板均以项目自评等级为准，计算等级只提示不覆盖；未选等级不自动回填计算等级',
+      levelMixOk58, JSON.stringify({ levelMix58: levelMix58, vals58: { level: vals58.level, star: vals58.star, pl: vals58['project.level'], ss: vals58['summary.star'] }, vals58Blank: { level: vals58Blank.level, star: vals58Blank.star } }));
   } catch (e) { report('多模板第一版回归', false, String(e && e.stack || e)); }
+
+  /* 58c. 自评估报告内置模板：封面/自评总述两处星级/表2 自评星级都与项目自评等级一致；
+     首页仍显示按当前数据计算的等级提示，不自动改用户选择 */
+  try {
+    const lvExport58c = await run(`(function(){
+      var T = window.__gbTest; T.docNew();
+      window.GB_DATA.clauses.forEach(function (c) {
+        var st = window.__gbSt(c.id);
+        if (!st) return;
+        if (c.type === 'control') st.v = 'y';
+        else if (c.type !== 'note' && !c.preNo) {
+          var cd = T.clause(c.id), cap = Math.round((cd && cd.cap) || 0);
+          if (cap > 0) { st.q = cap; st.ql = 'q'; }
+        }
+      });
+      T.rvSetProj({ name: '自评等级导出回归项目', builder: '测试建设单位', type: '公共建筑', level: '二星级' });
+      var tot = T.totals(), gi = T.calcGradeInfo(tot);
+      var F = window.__gbFills();
+      var starLoc = window.GB_DATA.meta.loc.t2.star;
+      var t2f = F.filter(function (x) { return x.t === 'text' && x.l === starLoc; })[0] || {};
+      var pf = F.filter(function (x) { return x.t === 'paraFill' && /加权总得分达到点击填写星级的标准/.test(x.old || ''); })[0] || {};
+      var coverLoc = (window.GB_DATA.meta.loc.cover.filter(function (x) { return x.key === 'level'; })[0] || {}).loc;
+      var coverLv = F.filter(function (x) { return x.t === 'text' && x.l === coverLoc; })[0] || {};
+      return { giValid: gi.valid, giLabel: gi.label, finalStar: tot.finalStar,
+        t2: t2f.v, pf: pf.vals || [], cover: coverLv.v, starLoc: starLoc,
+        pfOld: pf.old || '' };
+    })()`);
+    await run(`location.hash = '#/c/7/7.2.15'`);
+    await new Promise(r => setTimeout(r, 120));
+    await run(`location.hash = '#/'`);
+    await new Promise(r => setTimeout(r, 280));
+    const lvUi58c = await run(`(function(){
+      var row = document.querySelector('#view table.tbl tr.total');
+      var h = document.getElementById('gradeHint');
+      var big = document.querySelector('#view .hero .card:last-child .pill');
+      return { row: row ? row.textContent : '', hint: h ? h.textContent : '', big: big ? big.textContent : '',
+        levelSel: (document.querySelector('#view [data-p="level"]') || {}).value || '' };
+    })()`);
+    const eng58c = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip58c = require('../../desktop/lib/jszip.min.js');
+    const tpl58c = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out58c = path.join(PROFILE, 'level-export-58c.docx');
+    const miniFills58c = [
+      { t: 'paraFill', old: lvExport58c.pfOld, vals: lvExport58c.pf },
+      { t: 'text', l: lvExport58c.starLoc, v: lvExport58c.t2, ph: '点击填写' }
+    ];
+    const res58c = await eng58c.fillTemplate(tpl58c, miniFills58c, out58c);
+    const zip58c = await JSZip58c.loadAsync(fs.readFileSync(out58c));
+    const xml58c = await zip58c.file('word/document.xml').async('string');
+    const paras58c = [...xml58c.matchAll(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g)].map(m => {
+      let o = ''; for (const mm of m[0].matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)) o += mm[1];
+      return o;
+    });
+    const sumPara58c = paras58c.find(x => x.indexOf('绿色建筑技术要求满足') >= 0) || '';
+    const cs58c = eng58c.indexCells(xml58c);
+    const seg58c = xml58c.slice(cs58c[lvExport58c.starLoc][0], cs58c[lvExport58c.starLoc][1]);
+    let cellTxt58c = ''; for (const mm of seg58c.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)) cellTxt58c += mm[1];
+    /* 深圳专篇结论句也以项目自评等级为准（starLabel 覆盖旧 finalStar） */
+    const szTpl58c = path.join(ROOT, 'desktop', 'assets', 'shenzhen-zhuangpian.docx');
+    const szEng58c = require('../../desktop/shenzhen-engine.js');
+    const szOut58c = await szEng58c.fillBuffer(fs.readFileSync(szTpl58c), {
+      project: {}, basic: {}, summary: { q: 80, finalStar: 3, starLabel: '二星级', allCtl: true, ctlN: 0, ctlPending: 0 },
+      hasData: true, chapters: {}, scores: {}, clauses: {}, basicMeasures: {}, pollutantRow: []
+    });
+    const szXml58c = await (await JSZip58c.loadAsync(szOut58c.buf)).file('word/document.xml').async('string');
+    let szAll58c = ''; for (const mm of szXml58c.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)) szAll58c += mm[1];
+    const ok58c = !!(lvExport58c.giValid && lvExport58c.finalStar === 3 &&
+      lvExport58c.t2 === '二星级' && lvExport58c.cover === '二星级' &&
+      lvExport58c.pf.length === 2 && lvExport58c.pf[0] === '二' && lvExport58c.pf[1] === '二' &&
+      lvExport58c.starLoc != null && res58c.skipped === 0 &&
+      sumPara58c.includes('满足二星级要求') && sumPara58c.includes('达到二星级的标准') && !/点击填写/.test(sumPara58c) &&
+      cellTxt58c.trim() === '二星级' &&
+      lvUi58c.levelSel === '二星级' && /自评星级：二星级/.test(lvUi58c.row) &&
+      /按当前数据已达到：三星级/.test(lvUi58c.hint) && /按当前数据：三星级/.test(lvUi58c.big) &&
+      szAll58c.includes('达到设计预评价二星级的标准') && !szAll58c.includes('达到设计预评价三星级的标准'));
+    report('自评估报告等级口径：封面/自评总述两处星级/表2 均按项目自评等级导出，首页保留计算等级提示且不自动改用户等级',
+      ok58c, JSON.stringify({ lvExport58c, lvUi58c, sumPara58c: sumPara58c.slice(0, 120), cellTxt58c, skipped: res58c.skipped,
+        szHit: /达到设计预评价[^的]*的标准/.exec(szAll58c) || [] }));
+  } catch (e) { report('自评估报告等级口径回归', false, String(e && e.stack || e)); }
 
   /* 59. 多模板：本地规则优先 + 大模型补漏映射（校验、填充、缓存与界面） */
   try {

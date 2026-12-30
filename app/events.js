@@ -4,6 +4,17 @@
   root.GBAppEvents = function (rawEnv) {
     var env = rawEnv || {};
     var __app = env.app || {};
+  /* 7.2.15 混合结构自动填值后，同步页面上的分值芯片高亮与计分提示 */
+  function t715RefreshUI(c, st) {
+    if (!__app.view || !st) return;
+    __app.view.querySelectorAll('.opt-chip[data-i]').forEach(function (el) {
+      var ii = +el.dataset.i;
+      var cv = (st.s && st.s[ii] != null && st.s[ii] !== '') ? +st.s[ii] : null;
+      el.classList.toggle('on', cv != null && cv === +el.dataset.v);
+    });
+    var hd = __app.view.querySelector('.t715-hint');
+    if (hd && typeof __app.t715HintHTML === 'function') hd.outerHTML = __app.t715HintHTML(c, st);
+  }
   function openTxView(src, pg) {
     var d = document.createElement('div');
     d.className = 'tx-view';
@@ -394,6 +405,32 @@
       var chip = t.closest('.opt-chip');
       if (chip) {
         var ri = +chip.dataset.i, v = +chip.dataset.v, grp = chip.dataset.g;
+        /* 同一款多行、分值相同的并列选项（7.2.11 第一款、4.2.8、8.2.1）：
+           每行独立勾选，可同时点亮；该款仍只占一个自评得分格，按最高分计一次，
+           所以第二个选项不能因为和第一个共用 data-i 就把已有分数 toggle 掉 */
+        if (chip.dataset.par === '1' && chip.dataset.r != null) {
+          st.ev = st.ev || {};
+          var parChips = __app.view.querySelectorAll('.opt-chip[data-g="' + grp + '"][data-par="1"]');
+          var wasOn = chip.classList.contains('on'), anyOn = false;
+          parChips.forEach(function (el) {
+            var nowOn = (el === chip) ? !wasOn : el.classList.contains('on');
+            el.classList.toggle('on', nowOn);
+            var pk = 'mpick_' + el.dataset.r;
+            if (nowOn) { st.ev[pk] = 1; anyOn = true; }
+            else delete st.ev[pk];
+          });
+          st.s[ri] = anyOn ? v : '';
+          st.ql = 's';                    /* 明细后改 → 以明细为准 */
+          st.q = '';                      /* 清掉之前得分表手选的旧值，避免「手选 X 分」的过期提示 */
+          var pbox = __app.view.querySelector('.score-sel[data-i="' + ri + '"], .score-num[data-i="' + ri + '"]');
+          if (pbox) pbox.value = anyOn ? String(v) : '';
+          __app.save();
+          __app.refreshTot();
+          var ppl = document.getElementById('clausePill');
+          if (ppl) ppl.textContent = '本条自评得分 ' + __app.clauseAuto(id) + ' / ' + __app.clauseCap(c);
+          __app.renderTopMid();
+          return;
+        }
         var cval = __app.num(st.s[ri]);
         var setV = (cval === v) ? '' : v;
         // 同一"款"内互斥（档位才互斥；并列措施可同时勾选，如 5.2.8 公建三项）
@@ -419,6 +456,14 @@
         st.s[ri] = setV;
         st.ql = 's';                    /* 明细后改 → 以明细为准 */
         st.q = '';                      /* 清掉之前得分表手选的旧值，避免「手选 X 分」的过期提示 */
+        if (id === '7.2.15') {
+          /* 混合结构：改混凝土/钢结构表 → 同步混合表两部分并取平均；改混合表任一部分 → 重算合计 */
+          var ps715c = __app.t715PartSums(c, st);
+          if (ps715c) {
+            if (ri === ps715c.off || ri === ps715c.off + 1) __app.t715SyncMix(c, st, 'mix');
+            else if (ri < ps715c.off && __app.t715On(st.ev, 2)) __app.t715SyncMix(c, st);
+          }
+        }
         var box = __app.view.querySelector('.score-sel[data-i="' + ri + '"], .score-num[data-i="' + ri + '"]');
         if (box) box.value = (setV === '' ? '' : String(setV));
         chip.classList.toggle('on', setV !== '');
@@ -426,16 +471,24 @@
         __app.refreshTot();
         var pl = document.getElementById('clausePill');
         if (pl) pl.textContent = '本条自评得分 ' + __app.clauseAuto(id) + ' / ' + __app.clauseCap(c);
+        if (id === '7.2.15') { __app.syncClauseScoreUI('7.2.15'); t715RefreshUI(c, st); }
         __app.renderTopMid();
         return;
       }
       var pcEl = t.closest('.pc-opt');
       if (pcEl) {
         var pcKey = pcEl.getAttribute('data-pc'), pcGrp = pcEl.getAttribute('data-pcg');
+        var pcId = pcEl.getAttribute('data-pc-id'), pcRow = pcEl.getAttribute('data-pc-row');
+        var pcIdx = pcEl.getAttribute('data-pc-idx');
         st.ev = st.ev || {};
         var wasOn = !!st.ev[pcKey];
-        Object.keys(st.ev).forEach(function (kk) { if (kk.indexOf('pc_' + pcGrp + '_') === 0) delete st.ev[kk]; });
-        if (!wasOn) st.ev[pcKey] = true;
+        if (pcId && pcRow && pcIdx != null && typeof __app.preCondSet === 'function') {
+          /* 同时写入 pc_* 与模板导出用的 mc*，并清掉同组旧键，保证界面与 Word 完全同步 */
+          __app.preCondSet(pcId, st, pcRow, wasOn ? null : parseInt(pcIdx, 10));
+        } else {
+          Object.keys(st.ev).forEach(function (kk) { if (kk.indexOf('pc_' + pcGrp + '_') === 0) delete st.ev[kk]; });
+          if (!wasOn) st.ev[pcKey] = true;
+        }
         __app.save();
         __app.view.querySelectorAll('.pc-opt[data-pcg="' + pcGrp + '"]').forEach(function (el) {
           var onNow = !!st.ev[el.getAttribute('data-pc')];
@@ -451,10 +504,19 @@
         var wasOn = !!st.ev[ok2];
         var grp2 = optEl.parentNode;
         var sg2 = optEl.getAttribute('data-sgl');
+        var og2 = grp2 && grp2.getAttribute ? grp2.getAttribute('data-og') : '';
         var clearOne = function (el) {
           var k3 = el.getAttribute('data-opts');
-          if (!k3 || !st.ev[k3]) return;
-          delete st.ev[k3];
+          if (!k3) return;
+          var changed3 = false;
+          if (st.ev[k3]) { delete st.ev[k3]; changed3 = true; }
+          /* 「其他…」选项后带手填输入（如 8.1.6 的 o3_0_t）：取消该项时一并清掉，
+             否则空勾选但残留文字仍会被导出成「其他…：xxx」 */
+          var tk3 = k3 + '_t';
+          if (Object.prototype.hasOwnProperty.call(st.ev, tk3) && st.ev[tk3]) { delete st.ev[tk3]; changed3 = true; }
+          var tEl3 = __app.view.querySelector('[data-ek="' + tk3 + '"]');
+          if (tEl3 && tEl3.value) { tEl3.value = ''; changed3 = true; }
+          if (!changed3) return;
           el.classList.remove('on');
           var i3 = el.querySelector('i'); if (i3) i3.textContent = '□';
         };
@@ -468,11 +530,18 @@
             var isSingle = !!(grp2.getAttribute && grp2.getAttribute('data-single') === '1');
             var isExcl = optEl.getAttribute('data-excl') === '1';
             if (isSingle || isExcl) {
-              /* 单选组（是/否、所在地…）或勾了排他项「以上皆无」：组内其他全部取消 */
-              grp2.querySelectorAll('.opt-i').forEach(function (el) { if (el !== optEl) clearOne(el); });
+              /* 单选组（是/否、所在地…）或勾了排他项「以上皆无」：
+                 组内其他全部取消；连续拆块的同题干（data-og）跨块一并清掉前面的勾选 */
+              var clearScope = (isExcl && og2)
+                ? __app.view.querySelectorAll('.ev-opts[data-og="' + og2 + '"] .opt-i')
+                : grp2.querySelectorAll('.opt-i');
+              clearScope.forEach(function (el) { if (el !== optEl) clearOne(el); });
             } else {
-              /* 多选组勾普通项：把「以上皆无」取消 */
-              grp2.querySelectorAll('.opt-i[data-excl="1"]').forEach(clearOne);
+              /* 多选组勾普通项：把同题干各块里的「以上皆无」取消 */
+              var exclScope = og2
+                ? __app.view.querySelectorAll('.ev-opts[data-og="' + og2 + '"] .opt-i[data-excl="1"]')
+                : grp2.querySelectorAll('.opt-i[data-excl="1"]');
+              exclScope.forEach(clearOne);
             }
           }
         }
@@ -511,8 +580,19 @@
       }
       var box528 = t.closest('.bt528');
       if (box528) {
-        /* 5.2.8 特殊情况：宿舍按公建立项、按住宅评价，评价类别由用户直接点选（不跟首页建筑类型） */
-        st.btPick = box528.getAttribute('data-bt') === 'p' ? 'p' : 'r';
+        /* 5.2.8 特殊情况：宿舍按公建立项、按住宅评价，评价类别由用户直接勾选；
+           住宅建筑与公共建筑不再互斥，可单独选一项，也可两项都选（至少保留一项）。 */
+        var bt528 = box528.getAttribute('data-bt') === 'p' ? 'p' : 'r';
+        var tp528 = String((__app.S && __app.S.project && __app.S.project.type) || '');
+        var onR528 = __app.bt528On(st.btPick, 'r', tp528);
+        var onP528 = __app.bt528On(st.btPick, 'p', tp528);
+        var nR528 = bt528 === 'r' ? !onR528 : onR528;
+        var nP528 = bt528 === 'p' ? !onP528 : onP528;
+        if (!nR528 && !nP528) {
+          __app.toast('5.2.8 住宅建筑与公共建筑至少保留一项');
+          return;
+        }
+        st.btPick = (nR528 && nP528) ? 'rp' : (nR528 ? 'r' : 'p');
         st.ql = 's'; st.q = '';
         __app.save();
         var sy528 = window.scrollY;
@@ -542,6 +622,8 @@
           var next715 = !__app.t715On(st.ev, idx715);
           if (legacy715) delete st.ev[legacy715];
           st.ev[key715] = next715;
+          /* 勾选混合结构：自动把混凝土结构部分 / 钢结构部分得分填入混合结构表并取平均值 */
+          if (idx715 === 2 && next715) __app.t715SyncMix(c, st);
           box2.classList.toggle('on', next715);
           /* 结构类型勾选属于得分明细的修改：作废旧的得分表手选值，并立即重绘本条让分值/提示同步 */
           st.ql = 's'; st.q = '';
@@ -703,6 +785,7 @@
           var tr711w = t.closest('tr');
           if (m711w && tr711w) __app.t711MarkRow(tr711w, st, +m711w[1]);
         }
+        if (t.classList.contains('ev-sel-811')) t.classList.toggle('is-ph', !t.value);
         __app.save();
       }
       return;
@@ -727,6 +810,9 @@
       __app.rvZ()[t.dataset.rv] = t.value; __app.save();
       return;
     }
+
+    /* 8.1.1 气候区下拉切换后同步占位样式；其余下拉在 input 分支已按值写入并保存 */
+    if (t.classList && t.classList.contains('ev-sel-811')) t.classList.toggle('is-ph', !t.value);
 
     /* 7.2.4 / 7.2.8：手填降低幅度与参照值/设计值矛盾时明确提示 */
     if (t.dataset && t.dataset.ek && __app.CUR && (__app.CUR.id === '7.2.4' || __app.CUR.id === '7.2.8')) {
@@ -776,6 +862,14 @@
         sx.s[curI] = t.value === '' ? '' : __app.num(t.value);
         sx.ql = 's';                   /* 明细后改 → 以明细为准 */
         sx.q = '';                     /* 清掉得分表手选旧值 */
+        if (__app.CUR.id === '7.2.15') {
+          /* 混合结构：改混凝土/钢结构表 → 同步混合表两部分并取平均；改混合表任一部分 → 重算合计 */
+          var ps715s = __app.t715PartSums(cx, sx);
+          if (ps715s) {
+            if (curI === ps715s.off || curI === ps715s.off + 1) __app.t715SyncMix(cx, sx, 'mix');
+            else if (curI < ps715s.off && __app.t715On(sx.ev, 2)) __app.t715SyncMix(cx, sx);
+          }
+        }
         /* 同步当前款左侧分值芯片高亮状态 */
         var nvSel = sx.s[curI];
         __app.view.querySelectorAll('.opt-chip[data-i="' + curI + '"]').forEach(function (el) {
@@ -794,6 +888,7 @@
         __app.save(); __app.refreshTot(); __app.renderTopMid();
         var pv = document.getElementById('clausePill');
         if (pv) pv.textContent = '本条自评得分 ' + __app.clauseAuto(__app.CUR.id) + ' / ' + __app.clauseCap(cx);
+        if (__app.CUR.id === '7.2.15') { __app.syncClauseScoreUI('7.2.15'); t715RefreshUI(cx, sx); }
       }
       return;
     }

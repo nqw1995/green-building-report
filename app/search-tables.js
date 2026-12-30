@@ -332,6 +332,58 @@
      - 全未勾选：兼容旧项目，按已填表计分（混合表优先；否则混凝土/钢均分），界面明确提示；
      - 已填写但未勾选的表不参与计分，并在表头提示，避免数据把平均分拉偏。 */
   var T715_NAMES = ['混凝土结构', '钢结构', '混合结构'];
+  /* 7.2.15：混凝土结构表 / 钢结构表各自的得分合计（混合结构表两部分的自动来源） */
+  function t715PartSums(c, st) {
+    var tabs = stTables(c), sv = (st && st.s) || [];
+    if (tabs.length < 3) return null;
+    var offs = [0], acc = 0;
+    tabs.forEach(function (t) { offs.push(acc += t.r.length); });
+    function sumOf(ti) {
+      var tb = tabs[ti], sum = 0, filled = false, heads = tblGroupHeads(tb.r), base = offs[ti];
+      tb.r.forEach(function (row, i) {
+        if (rowHid(row)) return;
+        var cell = sv[base + i];
+        if (cell === '' || cell == null) return;
+        var v = num(cell), gm = grpMaxAt(tb.r, heads, i);
+        if (gm && v > gm) v = gm;
+        if (v < 0) v = 0;
+        sum += v; filled = true;
+      });
+      return { sum: r1(sum), filled: filled };
+    }
+    var a = sumOf(0), b = sumOf(1);
+    return { a: a.sum, aFilled: a.filled, b: b.sum, bFilled: b.filled, off: offs[2], cap: clauseCap(c) || 10 };
+  }
+  /* 混合结构表自动填值：
+     - 勾选混合结构（或改动混凝土结构表 / 钢结构表）时，把两张表的得分合计写入混合结构表
+       「混凝土结构部分」「钢结构部分」两行，合计行取两部分平均值；
+     - mode === 'mix'：用户手改混合结构表任一部分，只重算合计行。
+     返回是否发生改动。 */
+  function t715SyncMix(c, st, mode) {
+    var ps = t715PartSums(c, st);
+    if (!ps) return false;
+    var s = st.s || (st.s = []);
+    var off = ps.off, cap = ps.cap, changed = false;
+    var set = function (i, v) {
+      if (v === '') {
+        if (s[i] !== '' && s[i] != null) { s[i] = ''; changed = true; }
+      } else if (num(s[i]) !== v || s[i] === '' || s[i] == null) { s[i] = v; changed = true; }
+    };
+    if (mode === 'mix') {
+      var v1 = (s[off] === '' || s[off] == null) ? '' : num(s[off]);
+      var v2 = (s[off + 1] === '' || s[off + 1] == null) ? '' : num(s[off + 1]);
+      if (v1 === '' && v2 === '') set(off + 2, '');
+      else set(off + 2, Math.min(cap, Math.round(((v1 || 0) + (v2 || 0)) / 2)));
+      return changed;
+    }
+    set(off, ps.aFilled ? ps.a : '');
+    set(off + 1, ps.bFilled ? ps.b : '');
+    var f1 = (s[off] === '' || s[off] == null) ? '' : num(s[off]);
+    var f2 = (s[off + 1] === '' || s[off + 1] == null) ? '' : num(s[off + 1]);
+    if (f1 === '' && f2 === '') set(off + 2, '');
+    else set(off + 2, Math.min(cap, Math.round(((f1 || 0) + (f2 || 0)) / 2)));
+    return changed;
+  }
   function t715Eval(c, st) {
     var ev = (st && st.ev) || {}, sv = (st && st.s) || [];
     var tabs = stTables(c), cap = clauseCap(c) || 10;
@@ -368,13 +420,21 @@
     var any = checked[0] || checked[1] || checked[2];
     var raw = 0, used = [], ignored = [], emptyChecked = [];
     if (any) {
-      var vals = [];
-      for (var k = 0; k < 3; k++) {
-        if (!checked[k]) { if (rawTabs[k] && rawTabs[k].filled) ignored.push(k); continue; }
-        if (rawTabs[k] && rawTabs[k].filled) { vals.push(rawTabs[k].sum); used.push(k); }
-        else emptyChecked.push(k);
+      if (checked[2] && mix.filled) {
+        /* 勾选了混合结构：按混合结构表合计（混凝土结构部分与钢结构部分取平均值）计分，
+           不再把混凝土/钢结构/混合三张表合并取平均；混凝土、钢结构表仅作数据来源 */
+        raw = mix.sum;
+        used = [2];
+        for (var k0 = 0; k0 < 2; k0++) if (checked[k0] && rawTabs[k0].filled) ignored.push(k0);
+      } else {
+        var vals = [];
+        for (var k = 0; k < 3; k++) {
+          if (!checked[k]) { if (rawTabs[k] && rawTabs[k].filled) ignored.push(k); continue; }
+          if (rawTabs[k] && rawTabs[k].filled) { vals.push(rawTabs[k].sum); used.push(k); }
+          else emptyChecked.push(k);
+        }
+        raw = vals.length ? Math.round(vals.reduce(function (a, b) { return a + b; }, 0) / vals.length) : 0;
       }
-      raw = vals.length ? Math.round(vals.reduce(function (a, b) { return a + b; }, 0) / vals.length) : 0;
     } else {
       /* 旧数据兼容口径：混合表 > 混凝土/钢均分 > 单表 */
       if (mix.filled) { raw = mix.sum; used.push(2); }
@@ -403,11 +463,17 @@
     } else {
       var checkedNames = [];
       for (var k = 0; k < 3; k++) if (e.checked[k]) checkedNames.push(k);
-      body = '按已勾选的' + names(checkedNames) + '计分' +
-        (e.used.length > 1 ? '（' + e.used.length + ' 张表分别得分后取平均）' : '') + '：当前 ' + e.raw + ' 分。';
-      if (e.ignored.length) {
-        tone = 'warn';
-        body += ' 未勾选的' + names(e.ignored) + '表已填写，但不参与计分。';
+      var mixOnly = e.checked[2] && e.used.length === 1 && e.used[0] === 2;
+      if (mixOnly) {
+        body = '已勾选混合结构：按混合结构表合计（混凝土结构部分与钢结构部分取平均值）计分，当前 ' + e.raw + ' 分。';
+        if (e.ignored.length) body += names(e.ignored) + '表只作为混合结构两部分的得分来源，不再与混合结构合并取平均。';
+      } else {
+        body = '按已勾选的' + names(checkedNames) + '计分' +
+          (e.used.length > 1 ? '（' + e.used.length + ' 张表分别得分后取平均）' : '') + '：当前 ' + e.raw + ' 分。';
+        if (e.ignored.length) {
+          tone = 'warn';
+          body += ' 未勾选的' + names(e.ignored) + '表已填写，但不参与计分。';
+        }
       }
       if (e.emptyChecked.length) {
         tone = 'warn';
@@ -426,12 +492,14 @@
     if (bt === 'p') return /公共|公建/.test(tp);
     return false;
   }
-  /* 5.2.8 特殊情况（宿舍按公建立项、按住宅评价）：本条的评价类别由用户自己选，
-     不跟随首页建筑类型；未选过时先按首页建筑类型显示默认值。 */
+  /* 5.2.8 特殊情况（如宿舍按公建立项、按住宅评价）：本条的评价类别由用户自己勾选，
+     可单独选住宅建筑或公共建筑，也可两类都选；未手动选过时先按首页建筑类型显示默认值。 */
   function bt528On(bt) {
     var st = cs('5.2.8') || {};
+    var tp = String((getState().project && getState().project.type) || '');
+    if (typeof env.bt528On === 'function') return env.bt528On(st.btPick, bt, tp);
     var pick = st.btPick;
-    if (pick === 'r' || pick === 'p') return pick === bt;
+    if (pick === 'r' || pick === 'p' || pick === 'rp') return pick.indexOf(bt) >= 0;
     return btBoxTicked(bt);
   }
   /* 得分自评里住宅建筑 / 公共建筑分表标题（如 5.2.8 / 5.2.10 / 6.2.3 / 7.2.1 / 7.2.2 / 7.2.3 / 8.2.3） */
@@ -439,7 +507,7 @@
     if (cid === '5.2.8') {
       var on528 = bt528On(bt);
       return '<div class="sp-h bt528' + (on528 ? ' on' : '') + '" data-k="bt528" data-bt="' + bt +
-        '" title="5.2.8 为特殊情况（如宿舍按住宅评价）：点击直接选择本条按哪种建筑类别评价">' +
+        '" title="5.2.8 特殊情况（如宿舍按住宅评价）：可单独或同时选择住宅建筑、公共建筑（至少保留一项），点击切换">' +
         (on528 ? '☑ ' : '□ ') + esc(label) + '</div>';
     }
     return '<div class="sp-h">' + (btBoxTicked(bt) ? '☑ ' : '□ ') + esc(label) + '</div>';
@@ -545,7 +613,7 @@
       });
     });
 
-    var minW = Math.max(720, ncol * 108);
+    var minW = Math.max(640, ncol * 92);
     /* 每一「款」（同一自评得分格）允许的分值 = 0 + 该款各档分值 */
     var grpVals = {}, grpTxt = {}, grpPar = {};
     rows.forEach(function (r, i) {
@@ -667,11 +735,26 @@
             o += '<td class="maxc cond"' + span + (vrs > 1 ? ' rowspan="' + vrs + '"' : '') + '>' +
               (cl.v ? esc(cl.v) : '<span class="emptyc">—</span>') + '</td>';
           } else {
-            var on = mx && num(s.s[si3]) === mx;
+            /* 同一款多行、分值相同（如 7.2.11 第一款两措施各 6 分、8.2.1 三项各 10 分）：
+               每个选项独立勾选并存到 st.ev['mpick_行号']，该款得分仍共用款首一个分值格并取最高分，
+               不能因为两行共用 data-i 就互相把分数点没 */
+            var isParChip = !!grpPar[headOf[ri]];
+            var chipOn = false;
+            if (isParChip) {
+              var hhP = headOf[ri], anyPick = false, scoreMatch = !!(mx && num(s.s[si3]) === mx);
+              for (var pj = hhP; pj < rows.length && headOf[pj] === hhP; pj++) {
+                if (s.ev && s.ev['mpick_' + keep[pj]]) { anyPick = true; break; }
+              }
+              if (!scoreMatch) chipOn = false;
+              else if (anyPick) chipOn = !!(s.ev && s.ev['mpick_' + keep[ri]]);
+              else chipOn = (ri === hhP);             /* 旧数据/下拉手选只有分数没有勾选记录：默认点亮款首选项 */
+            } else {
+              chipOn = !!(mx && num(s.s[si3]) === mx);
+            }
             o += '<td class="maxc"' + span + (vrs > 1 ? ' rowspan="' + vrs + '"' : '') + '>' + (mx
-              ? '<span class="opt-chip' + (on ? ' on' : '') + '" data-i="' + si3 +
+              ? '<span class="opt-chip' + (chipOn ? ' on' : '') + '" data-i="' + si3 +
                 '" data-g="' + si3 + '" data-v="' + mx + '"' +
-                (grpPar[headOf[ri]] ? ' data-par="1"' : '') + ' title="点击填入该分值">' +
+                (isParChip ? ' data-par="1" data-r="' + keep[ri] + '"' : '') + ' title="点击填入该分值">' +
                 esc(cl.v || mx) + '</span>'
               : '<span class="emptyc">—</span>') + '</td>';
           }
@@ -796,6 +879,6 @@
     refreshTopNav();
   }
 
-    return { buildIndex: buildIndex, escRe: escRe, markSeg: markSeg, snippetFor: snippetFor, doSearch: doSearch, emptyHint: emptyHint, openSearch: openSearch, closeSearch: closeSearch, runSearch: runSearch, moveActive: moveActive, openHit: openHit, focusHit: focusHit, mergeGrid: mergeGrid, tblColgroup: tblColgroup, stTables: stTables, t715Eval: t715Eval, t715HintHTML: t715HintHTML, scoreTableHTML: scoreTableHTML, scoreTableCore: scoreTableCore, refreshTot: refreshTot, syncClauseScoreUI: syncClauseScoreUI, T715_NAMES: T715_NAMES };
+    return { buildIndex: buildIndex, escRe: escRe, markSeg: markSeg, snippetFor: snippetFor, doSearch: doSearch, emptyHint: emptyHint, openSearch: openSearch, closeSearch: closeSearch, runSearch: runSearch, moveActive: moveActive, openHit: openHit, focusHit: focusHit, mergeGrid: mergeGrid, tblColgroup: tblColgroup, stTables: stTables, t715Eval: t715Eval, t715PartSums: t715PartSums, t715SyncMix: t715SyncMix, t715HintHTML: t715HintHTML, scoreTableHTML: scoreTableHTML, scoreTableCore: scoreTableCore, refreshTot: refreshTot, syncClauseScoreUI: syncClauseScoreUI, T715_NAMES: T715_NAMES };
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -495,13 +495,13 @@ function aiEnsureDom() {
           c521[(1 + 2 * p) + '_1'] = __app.IA_MISS_FILL;
         }
       }
-      cells['6_1'] = bad ? '超标' : '未超标';
+      cells['6_1'] = bad ? '是' : '否';
       rec511.push({ cells: cells });
       rec521.push({ cells: c521 });
     });
     var w1 = __app.iaAppendRows('5.1.1', 2, rec511), w2 = __app.iaAppendRows('5.2.1', 2, rec521);
     var done = [];
-    rooms.slice(0, 5).forEach(function (r) { done.push(r.room + '：' + __app.iaFmt(r.v) + (__app.iaOver(r.v) ? '（有超标项）' : '（未超标）')); });
+    rooms.slice(0, 5).forEach(function (r) { done.push(r.room + '：' + __app.iaFmt(r.v) + (__app.iaOver(r.v) ? '（存在超标项）' : '（无超标项）')); });
     if (rooms.length > 5) done.push('报告共 ' + rooms.length + ' 个房间，本次先取前 5 个');
     return { n: w1.n + w2.n, done: done, miss: [], full: w1.full || w2.full };
   }

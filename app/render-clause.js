@@ -87,6 +87,24 @@
         h += '<div class="ev-note err"><b>提示</b>' +
           '<span>各款合计 ' + __app.clauseRaw(id) + ' 分，超过本条满分 ' + __app.clauseCap(c) + ' 分，已按满分计入。</span></div>';
       }
+      /* 同一款多行、分值相同的并列选项（7.2.11 第一款、4.2.8、8.2.1）可同时勾选，但该款只按最高分计一次 */
+      var parPick = false;
+      (function () {
+        if (!c.st || !c.st.r) return;
+        var cur = [];
+        c.st.r.concat([null]).forEach(function (row) {
+          if (row && !(row[row.length - 1] && row[row.length - 1].hid)) {
+            if (cur.length > 1) {
+              var vals = cur.map(function (r) {
+                var sv = String((r[r.length - 2] || {}).v || '').replace(/[^\d.]/g, '');
+                return sv ? parseFloat(sv) : 0;
+              });
+              if (vals[0] > 0 && vals.every(function (v) { return v === vals[0]; })) parPick = true;
+            }
+            cur = [row];
+          } else if (row) cur.push(row);
+        });
+      })();
       h += '<div class="hint">点击<b>分值标签</b>填入分值，再点取消；也可在「自评得分」直接输入。' +
         (__app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'range'
           ? (c.id === '9.2.3'
@@ -100,16 +118,20 @@
           : __app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'min12'
             ? '<b style="color:var(--gold)">多栋楼综合按最低一栋计分：第 1、2 款各自按全部楼栋取最低，两款都有分时再取较低分，不取平均。一般一栋楼只填对应的一款，只填一款时按该款计分。</b>'
           : __app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'btAvg'
-            ? '<b style="color:var(--gold)">住宅表与公建表分别评价；只填一张就按该表计分，两张都填取两张表得分的平均值，不再取最大值。</b>'
+            ? '<b style="color:var(--gold)">住宅建筑、公共建筑可单独勾选，也可两项都选（至少保留一项）：只勾一项按该表计分；两项都勾按两张表分别评价后取平均值（未填的表按 0 分计）。</b>'
           : __app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'avgTables'
             ? '<b style="color:var(--gold)">按结构类型分别评价：混凝土结构、钢结构、混合结构三张表任选相应的一张填写；混合结构按混凝土结构部分与钢结构部分取平均值。</b>'
           : __app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'max'
             ? '<b style="color:var(--gold)">各款对应不同工况，只能选其中一款填写；填了一款，其余款自动清零，本条得分即所选那一款的得分。</b>'
           : __app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'avg12'
             ? '<b style="color:var(--gold)">第 1、2、3 款都可以填写；已填的款取平均值后四舍五入，只填一款时按该款计分。第 3 款只在报告明确有混合工况时自动填入，没有混合工况留空，可手填。</b>'
+          : __app.SPECIAL[c.id] && __app.SPECIAL[c.id].mode === 'avgRows'
+            ? '<b style="color:var(--gold)">第 1、2 款可以同时填写；已填的款取平均值后四舍五入，只填一款时按该款计分。</b>'
           : __app.clauseExclusive(c)
             ? '<b style="color:var(--gold)">本条各款为' + (c.id === '5.2.9' ? '不同工况，只能选其一' : '任选其一') + '，填一款会自动清空其他款。</b>'
-            : '同一款的多个选项按"择一满足"填写。') + '</div>';
+            : parPick
+              ? '<b style="color:var(--gold)">同一款内并列的多个选项可同时勾选，该款只按最高分计一次，不重复累加。</b>'
+              : '同一款的多个选项按"择一满足"填写。') + '</div>';
     } else {
       h += '<div style="font-size:13px;color:var(--ink-3)">本条无分项评价内容。</div>';
     }

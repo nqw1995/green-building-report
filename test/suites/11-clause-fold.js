@@ -266,6 +266,61 @@ module.exports = async function (ctx) {
     report('小窗口条文折叠（50378）：与工业版共用控件和默认滚动折叠行为，打开展开、下滑折叠、回顶展开且按钮保留',
       ok503, JSON.stringify({ o503: { h: o503.cardH, folded: o503.folded, mode: o503.modeText },
         f503: { h: f503.cardH, folded: f503.folded, btns: f503.btns }, t503: { folded: t503.folded } }));
+
+    /* 3. 普通窗口/更窄窗口下，50378/50878 全部条文表格均不得横向截断（5.1.1 七列、5.1.6 十二列必须完整显示） */
+    const auditFit = async (win, width) => {
+      win.setContentSize(width || 1024, 768);
+      await wait(220);
+      return exec(win, `(async function(){
+        var clauses = (window.GB_DATA && window.GB_DATA.clauses) || [];
+        var bad = [], checked = 0;
+        for (var i = 0; i < clauses.length; i++) {
+          var c = clauses[i];
+          location.hash = '#/c/' + (c.ch || '3') + '/' + c.id;
+          await new Promise(function(r){ setTimeout(r, 30); });
+          checked++;
+          var de = document.documentElement;
+          if (de.scrollWidth > de.clientWidth + 1) bad.push(c.id + ':page');
+          var wraps = document.querySelectorAll('.scroll-x');
+          for (var j = 0; j < wraps.length; j++) {
+            if (wraps[j].scrollWidth > wraps[j].clientWidth + 1) bad.push(c.id + ':wrap');
+          }
+        }
+        return { checked: checked, nbad: bad.length, bad: bad.slice(0, 8) };
+      })()`);
+    };
+    const tableFitInfo = (id) => `(function(){
+      var w = document.querySelector('.scroll-x'), tb = w ? w.querySelector('table') : null;
+      if (!w || !tb) return null;
+      var wr = w.getBoundingClientRect();
+      var ths = Array.prototype.slice.call(tb.querySelectorAll('tr.ev-head th'));
+      var cols = 0; ths.forEach(function(th){ cols += (th.colSpan || 1); });
+      var badCell = 0;
+      tb.querySelectorAll('th,td,textarea').forEach(function(el){ if (el.scrollWidth > el.clientWidth + 2) badCell++; });
+      return {
+        id: '${id || ''}', cols: cols, sw: w.scrollWidth, cw: w.clientWidth, tableW: Math.round(tb.getBoundingClientRect().width),
+        allInside: ths.every(function(th){ var r = th.getBoundingClientRect(); return r.left >= wr.left - 1 && r.right <= wr.right + 1; }),
+        badCell: badCell
+      };
+    })()`;
+    const fit503 = await auditFit(win503, 1024);
+    await exec(win503, "location.hash='#/c/5/5.1.1'; true");
+    await wait(160);
+    const c511 = await exec(win503, tableFitInfo('5.1.1'));
+    const fitInd = await auditFit(indWin, 1024);
+    const fit503narrow = await auditFit(win503, 960);
+    await exec(win503, "location.hash='#/c/5/5.1.6'; true");
+    await wait(160);
+    const c516 = await exec(win503, tableFitInfo('5.1.6'));
+    const fitIndNarrow = await auditFit(indWin, 900);
+    const fitOk = fit503 && fit503.checked === 117 && fit503.nbad === 0 &&
+      c511 && c511.cols === 7 && c511.sw <= c511.cw + 1 && c511.allInside && c511.badCell === 0 &&
+      fitInd && fitInd.checked === 122 && fitInd.nbad === 0 &&
+      fit503narrow && fit503narrow.checked === 117 && fit503narrow.nbad === 0 &&
+      c516 && c516.cols === 12 && c516.sw <= c516.cw + 1 && c516.allInside && c516.badCell === 0 &&
+      fitIndNarrow && fitIndNarrow.checked === 122 && fitIndNarrow.nbad === 0;
+    report('窗口模式表格自适应：1024/960px 窗口下 50378（117 条）与 50878（122 条）全部条文页表格无横向溢出，5.1.1 七列、5.1.6 十二列完整显示',
+      !!(fitOk), JSON.stringify({ fit503: fit503, c511: c511, fitInd: fitInd, fit503narrow: fit503narrow, c516: c516, fitIndNarrow: fitIndNarrow }));
   } catch (e) {
     report('小窗口条文折叠回归', false, String(e && e.stack || e));
   } finally {

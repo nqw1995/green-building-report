@@ -1089,13 +1089,14 @@ module.exports = async function (ctx) {
         return { parsed: parsed, after: after, edited: edited, evAll: JSON.parse(JSON.stringify(evAll)) };
       } catch (e) { return { __err: String(e && e.stack || e) }; }
     })()`);
+    /* 勾选混合结构时只按混合结构表合计（两部分取平均）计分，不再与混凝土/钢结构三表合并取平均 */
     const ok715 = !!(res715 && !res715.__err && res715.parsed.valid === true &&
       res715.parsed.ev.mc0_0 === true && res715.parsed.ev.mc13_0 === true && !res715.parsed.ev.mc8_0 &&
       (res715.parsed.s[8] === '' || res715.parsed.s[8] == null) &&
       res715.after.ev.bt715_0 === true && res715.after.ev.bt715_2 === true && !res715.after.ev.bt715_1 &&
-      res715.after.raw === 8 && res715.after.score === 8 &&
+      res715.after.raw === 7 && res715.after.score === 7 &&
       (res715.after.s[8] === '' || res715.after.s[8] == null) &&
-      res715.edited.raw === 6 && res715.edited.score === 6 &&
+      res715.edited.raw === 3 && res715.edited.score === 3 &&
       res715.evAll.mc0_0 === true && res715.evAll.mc8_0 === true && res715.evAll.mc13_0 === true);
     report('7.2.15 Word 回导：混凝土/钢/混合结构勾选都按段落独立还原；自动平均合计不固化成手填值，改两部分后平均分随之更新',
       ok715, JSON.stringify(res715));
@@ -1576,8 +1577,8 @@ module.exports = async function (ctx) {
     report('#20 国标5.1.9评价要点输入占位：导出只保留用户正文不再残留「单击此处输入文字。」；5.1.7/5.2.2/8.1.2/8.1.3 同类占位写法一并替换正确',
       ph519Ok, JSON.stringify(ph519Info));
 
-    /* #21 输出报告勾选符号统一为带方框的 ☑（未勾选仍 □）；回导同时兼容 ☑ 与旧版 √，覆盖控制项、选项、
-       证明材料、表格复选框、7.2.15 结构类型以及旧报告 PDF 回导 */
+    /* #21 选项/证明材料/表格复选框统一为带方框的 ☑（未勾选仍 □）；得分表控制项按模板用无框 √；
+       回导同时兼容 ☑ 与旧版 √，覆盖控制项、选项、证明材料、表格复选框、7.2.15 结构类型以及旧报告 PDF 回导 */
     let chk9521Ok = false, chk9521Info = {};
     try {
       const chkR = await run(`(function(){
@@ -1591,7 +1592,16 @@ module.exports = async function (ctx) {
         var pick = function (fn) { return fills.filter(fn); };
         var ctl411 = pick(function (f) { return f.t === 'paraCtl' && f.scope === '4.1.1'; })[0] || null;
         var ctl412 = pick(function (f) { return f.t === 'paraCtl' && f.scope === '4.1.2'; })[0] || null;
+        var ctlLocs = {}, ctlCount = 0;
+        (window.GB_DATA.clauses || []).forEach(function (c) {
+          if (c.type === 'control' && c.tloc != null) { ctlLocs[c.tloc] = true; ctlCount++; }
+        });
         var t411 = pick(function (f) { return f.t === 'text' && f.l === 91; })[0] || null;
+        var ctlMarks = pick(function (f) { return f.t === 'text' && ctlLocs[f.l] === true; })
+          .map(function (f) { return f.l + ':' + f.v; });
+        var ctlBad = fills.filter(function (f) {
+          return f.t === 'text' && ctlLocs[f.l] === true && f.v !== '√' && f.v !== '□';
+        }).length + (ctlMarks.length !== ctlCount ? 1 : 0);
         var mt = pick(function (f) { return f.t === 'text' && [186, 189, 192, 195].indexOf(f.l) >= 0; })
           .map(function (f) { return f.l + ':' + f.v; });
         var opts = pick(function (f) { return f.t === 'paraByText' && f.scope === '4.1.1'; })
@@ -1599,8 +1609,10 @@ module.exports = async function (ctx) {
         var cell = pick(function (f) { return f.t === 'cellChecks' && f.l === 945; })[0] || null;
         var p715 = pick(function (f) { return f.t === 'paraByText' && f.scope === '7.2.15'; })
           .map(function (f) { return String(f.v || ''); });
-        var bad = fills.filter(function (f) { return typeof f.v === 'string' && f.v.indexOf('√') >= 0; })
-          .map(function (f) { return f.t + ':' + (f.l || f.scope || '') + ':' + f.v.slice(0, 40); });
+        var bad = fills.filter(function (f) {
+          if (typeof f.v !== 'string' || f.v.indexOf('√') < 0) return false;
+          return !(f.t === 'text' && ctlLocs[f.l] === true);
+        }).map(function (f) { return f.t + ':' + (f.l || f.scope || '') + ':' + f.v.slice(0, 40); });
         var rtFills = fills.filter(function (f) {
           if (f.scope === '4.1.1' || f.scope === '4.1.2' || f.scope === '7.2.15') return true;
           if (f.t === 'text' && [91, 96, 101, 186, 189, 192, 195].indexOf(f.l) >= 0) return true;
@@ -1609,7 +1621,7 @@ module.exports = async function (ctx) {
         });
         var pdf = window.__gbParsePdf('4.1.1 控制项一\\n☑达标 □不达标\\n4.1.2 控制项二\\n□达标 ☑不达标\\n4.1.3 控制项三\\n□达标 □不达标');
         return { ctl411: ctl411, ctl412: ctl412, t411: t411, mt: mt, opts: opts, cell: cell,
-          p715: p715, bad: bad, rtFills: rtFills,
+          p715: p715, bad: bad, rtFills: rtFills, ctlCount: ctlCount, ctlBad: ctlBad,
           pdf: { a: (pdf.c['4.1.1'] || {}).v, b: (pdf.c['4.1.2'] || {}).v, c: (pdf.c['4.1.3'] || {}).v } };
       })()`);
       const engChk = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
@@ -1626,6 +1638,16 @@ module.exports = async function (ctx) {
       const fillResChk = await engChk.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'),
         chkR && chkR.rtFills || [], chkDoc);
       const chkXml = await (await JSZipChk.loadAsync(fs.readFileSync(chkDoc))).file('word/document.xml').async('string');
+      const xmlRowOf = function (txt) {
+        const k = chkXml.indexOf(txt);
+        if (k < 0) return '';
+        const a = chkXml.lastIndexOf('<w:tr', k), b = chkXml.indexOf('</w:tr>', k);
+        return a >= 0 && b > a ? chkXml.slice(a, b + 7) : '';
+      };
+      const row411Xml = xmlRowOf('场地应避开滑坡、泥石流');
+      const row412Xml = xmlRowOf('建筑结构应满足承载力和建筑使用功能要求');
+      const xmlCtlScoreOk = /<w:t>√<\/w:t>/.test(row411Xml) && !/[☑□]/.test(row411Xml) &&
+        /<w:t>□<\/w:t>/.test(row412Xml) && !/[√☑]/.test(row412Xml);
       const parsedChk = sbChk.GBReportIO.parseDocxReport(chkXml,
         { D: DChk, CS: CSChk, BY: BYChk, stTables: function () { return []; } }, {});
       const p411 = (parsedChk.c && parsedChk.c['4.1.1']) || {};
@@ -1637,6 +1659,7 @@ module.exports = async function (ctx) {
       const cellTxt = String((chkR.cell || {}).fallback || '');
       chk9521Info = { ctl411: chkR.ctl411 && chkR.ctl411.v, ctl412: chkR.ctl412 && chkR.ctl412.v,
         t411: chkR.t411 && chkR.t411.v, mt: chkR.mt, cell: cellTxt, p715: chkR.p715,
+        ctlCount: chkR.ctlCount, ctlBad: chkR.ctlBad, xmlCtlScoreOk: xmlCtlScoreOk,
         bad: chkR.bad, pdf: chkR.pdf, skipped: fillResChk && fillResChk.skipped,
         parsed: { v411: p411.v, v412: p412.v, e411: e411, mt411: p411.mt,
           e427: { a: e427.t0_0_1_1_0, b: e427.t0_0_1_1_1, c: e427.t0_0_1_1_2 },
@@ -1644,7 +1667,8 @@ module.exports = async function (ctx) {
       chk9521Ok = !!(chkR &&
         chkR.ctl411 && chkR.ctl411.v === '☑ 达标　□ 不达标' &&
         chkR.ctl412 && chkR.ctl412.v === '□ 达标　☑ 不达标' &&
-        chkR.t411 && chkR.t411.v === '☑' &&
+        chkR.t411 && chkR.t411.v === '√' &&
+        chkR.ctlCount > 0 && chkR.ctlBad === 0 && xmlCtlScoreOk &&
         chkR.mt && chkR.mt.join('|') === '186:☑|189:□|192:☑|195:□' &&
         /☑滑坡/.test(optTxt) && /☑以上皆无/.test(optTxt) && /□泥石流/.test(optTxt) && optTxt.indexOf('√') < 0 &&
         /☑耐腐蚀\s*□抗老化\s*☑耐久性能好/.test(cellTxt) &&
@@ -1658,7 +1682,7 @@ module.exports = async function (ctx) {
         e715.mc0_0 === true && e715.mc8_0 === true && !e715.mc13_0 &&
         fillResChk && fillResChk.skipped === 0);
     } catch (eChk9521) { chk9521Info = { error: String(eChk9521 && eChk9521.stack || eChk9521) }; }
-    report('#21 输出报告勾选符号统一为带方框 ☑（未勾仍 □），控制项/选项/证明材料/表格复选框/7.2.15 全量生效且 Word/PDF 回导兼容 ☑ 与旧版 √',
+    report('#21 输出报告勾选符号统一为带方框 ☑（未勾仍 □），得分表控制项按模板用无框 √；控制项/选项/证明材料/表格复选框/7.2.15 全量生效且 Word/PDF 回导兼容',
       chk9521Ok, JSON.stringify(chk9521Info));
 
     /* #22 5.2.7 / 8.2.9 高分档自评得分格：界面上合为一格，模板与导出 Word 也必须纵向合并 */
@@ -2233,8 +2257,8 @@ module.exports = async function (ctx) {
   report('#28 四种建筑类型实际导出均无「点击填写 / 选择一项」占位残留（5.2.7 非适用行清空、6.2.3 下拉、8.2.7 格）',
     resid28Ok, JSON.stringify(resid28Info));
 
-  /* #29 5.2.8 特殊情况：宿舍按公建立项、按住宅评价，用户可在本条直接点击选择住宅建筑 / 公共建筑，
-       选择后界面勾选、计分口径、导出 Word 标题勾选与非所选表得分/合计清空同步 */
+  /* #29 5.2.8 特殊情况：宿舍按公建立项、按住宅评价，本条住宅建筑 / 公共建筑可单独选一项，
+       也可两类都选（不互斥）；界面勾选、计分口径、导出 Word 勾选/明细/合计同步 */
   let bt528Ok = false, bt528Info = {};
   try {
     const s29 = await run(`(async function(){
@@ -2267,17 +2291,23 @@ module.exports = async function (ctx) {
         });
         return { sc: sc, tx: tx };
       }
+      async function clickBt(bt) {
+        var el = document.querySelector('#view .bt528[data-bt="' + bt + '"]');
+        if (el) el.click();
+        await new Promise(function (r) { setTimeout(r, 80); });
+      }
       var d0 = snap(), f0 = expSnap();
-      var hr = document.querySelector('#view .bt528[data-bt=\"r\"]');
-      if (hr) hr.click();
-      await new Promise(function (r) { setTimeout(r, 80); });
-      var dR = snap(), fR = expSnap();
-      var hp = document.querySelector('#view .bt528[data-bt=\"p\"]');
-      if (hp) hp.click();
-      await new Promise(function (r) { setTimeout(r, 80); });
+      await clickBt('r');          /* 默认公建 → 再勾住宅：两类都勾 */
+      var dBoth = snap(), fBoth = expSnap();
+      await clickBt('r');          /* 两类都勾时取消住宅：保留公建单类 */
       var dP = snap(), fP = expSnap();
+      await clickBt('p');          /* 只剩公建时再点公建：至少保留一项 */
+      var dPStay = snap();
+      await clickBt('r');          /* 重新勾上住宅：两类都勾 */
+      await clickBt('p');          /* 取消公建：只保留住宅单类 */
+      var dR = snap(), fR = expSnap();
       T.docNew();
-      return { d0: d0, dR: dR, dP: dP, f0: f0, fR: fR, fP: fP };
+      return { d0: d0, dBoth: dBoth, dP: dP, dPStay: dPStay, dR: dR, f0: f0, fBoth: fBoth, fP: fP, fR: fR };
     })()`);
     const headOn29 = (h, bt) => (h || []).some(function (x) {
       return x.bt === bt && x.on && x.txt === '☑ ' + (bt === 'r' ? '住宅建筑' : '公共建筑');
@@ -2285,30 +2315,35 @@ module.exports = async function (ctx) {
     const headOff29 = (h, bt) => (h || []).some(function (x) {
       return x.bt === bt && !x.on && x.txt === '□ ' + (bt === 'r' ? '住宅建筑' : '公共建筑');
     });
-    const scOn29 = (sc, bt) => (sc || []).length === 2 && sc.some(function (x) { return x.bt === bt && x.on; }) &&
+    const scOnOnly29 = (sc, bt) => (sc || []).length === 2 && sc.some(function (x) { return x.bt === bt && x.on; }) &&
       sc.some(function (x) { return x.bt !== bt && !x.on; });
+    const scBothOn29 = (sc) => (sc || []).length === 2 && sc.every(function (x) { return x.on; });
     const tx29 = (f, l) => (f && f.tx && Object.prototype.hasOwnProperty.call(f.tx, l)) ? f.tx[l] : null;
-    const d0 = s29 && s29.d0, dR = s29 && s29.dR, dP = s29 && s29.dP;
-    const f0 = s29 && s29.f0, fR = s29 && s29.fR, fP = s29 && s29.fP;
+    const d0 = s29 && s29.d0, dBoth = s29 && s29.dBoth, dP = s29 && s29.dP, dPStay = s29 && s29.dPStay, dR = s29 && s29.dR;
+    const f0 = s29 && s29.f0, fBoth = s29 && s29.fBoth, fP = s29 && s29.fP, fR = s29 && s29.fR;
     bt528Ok = !!(
       d0 && d0.heads.length === 2 && headOn29(d0.heads, 'p') && headOff29(d0.heads, 'r') &&
       d0.heads.every(function (h) { return h.role === 'checkbox' && h.tab === '0'; }) &&
-      d0.raw === 8 &&
-      dR && dR.pick === 'r' && dR.raw === 12 && dR.score === 12 &&
-      headOn29(dR.heads, 'r') && headOff29(dR.heads, 'p') &&
-      fR && scOn29(fR.sc, 'r') &&
-      tx29(fR, 2632) === '12' && tx29(fR, 2643) === '' && tx29(fR, 2647) === '' && tx29(fR, 2651) === '' &&
-      tx29(fR, 2635) === '12' && tx29(fR, 2654) === '' &&
+      d0.raw === 8 && f0 && scOnOnly29(f0.sc, 'p') &&
+      dBoth && dBoth.pick === 'rp' && dBoth.raw === 8 && dBoth.score === 8 &&
+      headOn29(dBoth.heads, 'r') && headOn29(dBoth.heads, 'p') &&
+      fBoth && scBothOn29(fBoth.sc) && tx29(fBoth, 2632) === '12' && tx29(fBoth, 2643) === '4' && tx29(fBoth, 2647) === '0' &&
+      tx29(fBoth, 2635) === '12' && tx29(fBoth, 2654) === '4' &&
       dP && dP.pick === 'p' && dP.raw === 4 && dP.score === 4 &&
       headOn29(dP.heads, 'p') && headOff29(dP.heads, 'r') &&
-      fP && scOn29(fP.sc, 'p') &&
+      fP && scOnOnly29(fP.sc, 'p') &&
       tx29(fP, 2632) === '' && tx29(fP, 2643) === '4' && tx29(fP, 2647) === '0' && tx29(fP, 2651) === '0' &&
       tx29(fP, 2635) === '' && tx29(fP, 2654) === '4' &&
-      f0 && scOn29(f0.sc, 'p')
+      dPStay && dPStay.pick === 'p' && headOn29(dPStay.heads, 'p') && headOff29(dPStay.heads, 'r') &&
+      dR && dR.pick === 'r' && dR.raw === 12 && dR.score === 12 &&
+      headOn29(dR.heads, 'r') && headOff29(dR.heads, 'p') &&
+      fR && scOnOnly29(fR.sc, 'r') &&
+      tx29(fR, 2632) === '12' && tx29(fR, 2643) === '' && tx29(fR, 2647) === '' && tx29(fR, 2651) === '' &&
+      tx29(fR, 2635) === '12' && tx29(fR, 2654) === ''
     );
-    bt528Info = { ok: bt528Ok, d0: d0 && { pick: d0.pick, raw: d0.raw, heads: d0.heads }, dR: dR && { pick: dR.pick, raw: dR.raw, score: dR.score, heads: dR.heads }, dP: dP && { pick: dP.pick, raw: dP.raw, score: dP.score, heads: dP.heads }, fR: fR, fP: fP };
+    bt528Info = { ok: bt528Ok, d0: d0 && { pick: d0.pick, raw: d0.raw, heads: d0.heads }, dBoth: dBoth && { pick: dBoth.pick, raw: dBoth.raw, score: dBoth.score, heads: dBoth.heads }, dP: dP && { pick: dP.pick, raw: dP.raw, score: dP.score, heads: dP.heads }, dPStay: dPStay && { pick: dPStay.pick, heads: dPStay.heads }, dR: dR && { pick: dR.pick, raw: dR.raw, score: dR.score, heads: dR.heads }, fP: fP, fR: fR, fBoth: fBoth };
   } catch (e29) { bt528Info = { error: String(e29 && e29.stack || e29) }; }
-  report('#29 5.2.8 特殊情况：本条住宅建筑/公共建筑可直接点击选择，界面勾选、计分与导出标题/明细/合计同步',
+  report('#29 5.2.8 特殊情况：住宅建筑/公共建筑可单选或都选，界面勾选、计分与导出标题/明细/合计同步',
     bt528Ok, JSON.stringify(bt528Info));
 
   /* #30 6.1.2 未填距离等空输入格导出不得残留「点击填写 / 输入」等占位，也不得留在 FF 窗体域默认值里被 Word/WPS 再次显示 */
@@ -2373,7 +2408,6 @@ module.exports = async function (ctx) {
     const tpl31 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
     const zt31 = await JSZip31.loadAsync(fs.readFileSync(tpl31));
     const xt31 = await zt31.file('word/document.xml').async('string');
-    const pt31 = xt31.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) || [];
     const paraText31 = function (p) {
       return (p.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('');
     };
@@ -2394,17 +2428,49 @@ module.exports = async function (ctx) {
     const out31Blank = path.join(PROFILE, 'spacing-31-blank.docx');
     await eng31.fillTemplate(tpl31, fills31Blank, out31Blank);
     const x31Blank = await (await JSZip31.loadAsync(fs.readFileSync(out31Blank))).file('word/document.xml').async('string');
-    const pe31 = x31Blank.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) || [];
+    /* 导出后处理会删掉条文/标题前的空过渡段，全篇段落下标会整体偏移；
+       因此按表格单元格序号 + 格内段落序号把模板与导出段落一一对齐，
+       既保留对每处 ActiveX 复选框段落的行距/字号校验，又不受顶层空段增删影响。 */
+    const cs31T = eng31.indexCells(xt31);
+    const cs31E = eng31.indexCells(x31Blank);
+    const cellOfOffset31 = function (cs, off) {
+      let lo = 1, hi = cs.length - 1, ans = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (!cs[mid]) { lo = mid + 1; continue; }
+        if (cs[mid][0] <= off && off < cs[mid][1]) { ans = mid; break; }
+        if (cs[mid][0] > off) hi = mid - 1; else lo = mid + 1;
+      }
+      return ans;
+    };
+    const parasWithPos31 = function (seg) {
+      const arr = [], re = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+      let m;
+      while ((m = re.exec(seg))) arr.push({ s: m.index, x: m[0] });
+      return arr;
+    };
     let checked31 = 0, badGlyphSz31 = 0, badSpacing31 = 0, badCtl31 = 0, badCellSp31 = 0;
-    for (let i31 = 0; i31 < pt31.length; i31++) {
-      const szCtl = ctlSzOf31(pt31[i31]);
+    const pRe31T = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+    let pm31T;
+    while ((pm31T = pRe31T.exec(xt31))) {
+      const pT31 = pm31T[0];
+      const szCtl = ctlSzOf31(pT31);
       if (!szCtl) continue;
-      const e31 = pe31[i31] || '';
+      const ci31 = cellOfOffset31(cs31T, pm31T.index);
+      if (ci31 < 0) continue;               /* 正文顶层段落里的控件保持原 ActiveX 不变，不在本项校验范围 */
+      const off31 = pm31T.index - cs31T[ci31][0];
+      const tSeg31 = xt31.slice(cs31T[ci31][0], cs31T[ci31][1]);
+      const ord31 = parasWithPos31(tSeg31).findIndex(function (q) { return q.s === off31; });
+      if (ord31 < 0) continue;
+      const eSeg31 = cs31E[ci31] ? x31Blank.slice(cs31E[ci31][0], cs31E[ci31][1]) : '';
+      const eParas31 = parasWithPos31(eSeg31);
+      const e31 = eParas31[ord31] ? eParas31[ord31].x : '';
+      if (!e31) { badCellSp31++; continue; }
       const eTxt = paraText31(e31);
       if (!/[☑□☐]/.test(eTxt)) continue;
       checked31++;
       if (/<w:control\b/.test(e31)) badCtl31++;
-      const spT = (/<w:spacing\b[^>]*\/>/.exec(pt31[i31]) || [''])[0];
+      const spT = (/<w:spacing\b[^>]*\/>/.exec(pT31) || [''])[0];
       const spE = (/<w:spacing\b[^>]*\/>/.exec(e31) || [''])[0];
       if (spT !== spE) badSpacing31++;
       const runs31 = e31.match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g) || [];
@@ -2462,58 +2528,125 @@ module.exports = async function (ctx) {
     const ctlRuns31 = (seg31ctl.match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g) || []).filter(function (r) { return /[☑□]/.test(paraText31(r)); });
     const ctl24ok31 = ctlRuns31.length === 2 && ctlRuns31.every(function (r) { return /<w:sz w:val="24"\/>/.test(r); });
     sp31Ok = !!(
-      checked31 > 500 && badGlyphSz31 === 0 && badSpacing31 === 0 && badCtl31 === 0 &&
+      checked31 > 500 && badGlyphSz31 === 0 && badSpacing31 === 0 && badCtl31 === 0 && badCellSp31 === 0 &&
       p616_ok && cell31Ok && ctl24ok31
     );
-    sp31Info = { checked: checked31, badGlyphSz: badGlyphSz31, badSpacing: badSpacing31, badCtl: badCtl31, p616: p616_ok, cell: cell31Info, ctl24: ctl24ok31 };
+    sp31Info = { checked: checked31, badGlyphSz: badGlyphSz31, badSpacing: badSpacing31, badCtl: badCtl31, badCellSp: badCellSp31, p616: p616_ok, cell: cell31Info, ctl24: ctl24ok31 };
   } catch (e31) { sp31Info = { error: String(e31 && e31.stack || e31) }; }
   report('#31 报告行距/字号按模板：ActiveX 方框改 ☑/□ 按模板方框高度设字号、段落 spacing 不变，cellAll 保留模板行距与字号',
     sp31Ok, JSON.stringify(sp31Info));
 
-  /* #32 强制分页不能落到标题和条文之间：条文紧随章节/分组标题时，分页符应在标题栈顶部或复用标题已有分页 */
+  /* #32 强制分页不能落到标题和条文之间：条文紧随章节/分组标题时，分页符应在标题栈顶部或复用标题已有分页。
+     分页要按模板顶层全部条文补齐，不能只按带 scope 的 fills 遍历（如 5.2.6 只有普通单元格填充，会整条漏掉）。 */
   try {
     const eng32 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
     const JSZip32 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
-    const scan32 = async function (tpl32, scopeIds32, outName) {
-      const fills32 = scopeIds32.map(id => ({ t: 'paraAll', old: '__no_such_para__', v: '', scope: id }));
+    const scan32 = async function (tpl32, outName, skipPageIds) {
+      /* 故意不放任何真实条文的 scope 填充：模拟 5.2.6 这类只有普通单元格文本的条文 */
+      const fills32 = [{ t: 'paraAll', old: '__no_such_para__', v: '', scope: '__none__' }];
       const out32 = path.join(PROFILE, outName);
       await eng32.fillTemplate(tpl32, fills32, out32);
       const x32 = await (await JSZip32.loadAsync(fs.readFileSync(out32))).file('word/document.xml').async('string');
-      const ps32 = x32.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) || [];
-      const info32 = ps32.map(function (pp) {
-        const t32 = (pp.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
-        const pPr32 = (pp.match(/<w:pPr>[\s\S]*?<\/w:pPr>/) || [''])[0];
-        return { t: t32.replace(/[\s\u3000]/g, ''), st: (/<w:pStyle w:val="([^"]+)"/.exec(pPr32) || [])[1] || '', pb: /<w:pageBreakBefore\b/.test(pPr32), raw: pp };
+      const rawP32 = [];
+      const pre32 = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>|<w:p(?:\s[^>]*)?\/>/g;
+      let mp32;
+      while ((mp32 = pre32.exec(x32)) !== null) {
+        if (rawP32.length && mp32.index < rawP32[rawP32.length - 1].e) continue;
+        rawP32.push({ s: mp32.index, e: mp32.index + mp32[0].length, raw: mp32[0] });
+      }
+      const tblRanges32 = [];
+      const tre32 = /<w:tbl(?=[\s>])|<\/w:tbl>/g;
+      let tm32, dep32 = 0, tst32 = -1;
+      while ((tm32 = tre32.exec(x32)) !== null) {
+        if (tm32[0].charAt(1) === '/') {
+          if (dep32 > 0) { dep32--; if (dep32 === 0) tblRanges32.push([tst32, tm32.index + tm32[0].length]); }
+        } else if (!/\/>$/.test(tm32[0])) {
+          if (dep32 === 0) tst32 = tm32.index;
+          dep32++;
+        }
+      }
+      const inTbl32 = function (pos) { return tblRanges32.some(function (r) { return r[0] <= pos && pos < r[1]; }); };
+      const info32 = rawP32.map(function (pp, i) {
+        const t32 = (pp.raw.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
+        const pPr32 = (pp.raw.match(/<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>/) || [''])[0];
+        return {
+          i: i, s: pp.s, top: !inTbl32(pp.s),
+          t: t32.replace(/[\s\u3000]/g, ''),
+          st: (/<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(pPr32) || [])[1] || '',
+          pb: /<w:pageBreakBefore\b/.test(pPr32),
+          brk: /<w:br[^>]*w:type="page"/.test(pp.raw),
+          raw: pp.raw
+        };
       });
+      const starts32 = info32.filter(function (q) { return q.top && /^\d+\.\d+\.\d+(?!\d)/.test(q.t); });
+      /* 与模板一致合排的条文（9.1.1/9.1.2、6.2.10~6.2.13）：模板里与前一条同页，不强制另起页 */
+      const keepIds32 = ['9.1.2', '6.2.11', '6.2.12', '6.2.13'];
+      const isKeep32 = function (q) { return keepIds32.some(function (id) { return q.t.indexOf(id) === 0; }); };
+      const isHead32 = function (q) {
+        if (!q || /^\d+\.\d+\.\d+/.test(q.t)) return false;
+        if (/^[2-5]$/.test(q.st)) return true;
+        return /控制项|评分项|一般规定|加分项/.test(q.t) || /^[IVXⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[\s\u3000]*\S/.test(q.t);
+      };
+      const startNewPage32 = function (q) {
+        if (q.pb || q.brk) return true;
+        const prev = info32[q.i - 1];
+        if (prev && prev.brk) return true;
+        let top = q.i;
+        while (top - 1 >= 0 && isHead32(info32[top - 1])) top--;
+        if (top < q.i) {
+          for (let k = Math.max(0, top - 1); k < q.i; k++) if (info32[k].pb || info32[k].brk) return true;
+        }
+        return false;
+      };
+      const skipPage32 = function (q) { return (skipPageIds || []).some(function (id) { return q.t.indexOf(id) === 0; }); };
+      const uncovered32 = starts32.filter(function (q) { return !isKeep32(q) && !skipPage32(q) && !startNewPage32(q); }).map(function (q) { return q.t.slice(0, 10); });
       let orphan32 = 0;
-      info32.forEach(function (q, i) {
-        if (!/^\d+\.\d+\.\d+/.test(q.t) || !q.pb || i <= 0) return;
-        const prev32 = info32[i - 1];
-        if (/^[2-5]$/.test(prev32.st) && !/^\d+\.\d+\.\d+/.test(prev32.t)) orphan32++;
+      starts32.forEach(function (q) {
+        if (!q.pb || q.i <= 0) return;
+        const prev32 = info32[q.i - 1];
+        if (/^[2-5]$/.test(prev32.st) && !/^\d+\.\d+\.\d+/.test(prev32.t) && !prev32.pb && !prev32.brk) orphan32++;
       });
-      const find32 = function (prefix) { return info32.find(function (q) { return q.st && q.st !== '22' && q.t.indexOf(prefix) === 0; }); };
-      return { info32, orphan32, find32 };
+      const find32 = function (prefix) { return info32.find(function (q) { return q.top && q.st && q.st !== '22' && q.t.indexOf(prefix) === 0; }); };
+      const clause32 = function (id) { return starts32.find(function (q) { return q.t.indexOf(id) === 0; }); };
+      const keepTogetherOk = keepIds32.every(function (id) {
+        const q = clause32(id);
+        return q && !startNewPage32(q);
+      });
+      return { info32, starts32, uncovered32, orphan32, find32, clause32, keepTogetherOk, startNewPage32 };
     };
-    const r32gb = await scan32(path.join(ROOT, 'desktop', 'assets', 'template.docx'),
-      ['6.2.1', '7.2.1', '7.2.10', '7.2.14', '8.2.6', '5.2.6', '7.1.1'], 'break-32-gb.docx');
+    const r32gb = await scan32(path.join(ROOT, 'desktop', 'assets', 'template.docx'), 'break-32-gb.docx');
     const gbClausesNoPb32 = ['6.2.1', '7.2.1', '7.2.10', '7.2.14', '8.2.6', '5.2.6'].every(function (id) {
-      const q = r32gb.info32.find(function (x) { return x.st !== '22' && x.t.indexOf(id) === 0; });
+      const q = r32gb.clause32(id);
       return q && !q.pb;
     });
     const gbGroupPb32 = ['IV节材与绿色建材', 'III声环境与光环境'].every(function (p) {
       const q = r32gb.find32(p);
       return q && q.pb;
     });
+    const gb526Head32 = r32gb.find32('III声环境与光环境');
+    const gb526Body32 = r32gb.clause32('5.2.6');
+    const gb526Ok32 = !!(gb526Head32 && gb526Head32.pb && gb526Body32 && !gb526Body32.pb);
     const title62 = r32gb.find32('6.2评分项') || {};
-    const gbNoDup32 = title62.raw && /<w:br[^>]*w:type="page"/.test(title62.raw) && !/<w:pageBreakBefore\b/.test(title62.raw);
-    const r32ind = await scan32(path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx'),
-      ['5.3.1', '5.4.1', '7.1.1', '8.1.1', '9.1.1', '10.1.1'], 'break-32-ind.docx');
+    const gbNoDup32 = title62.raw && !/<w:br[^>]*w:type="page"/.test(title62.raw) && /<w:pageBreakBefore\b/.test(title62.raw);
+    const indBasicIds32 = ['3.1.1', '3.1.2', '3.1.3', '3.1.4', '3.1.5', '3.1.6'];
+    const r32ind = await scan32(path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx'), 'break-32-ind.docx', indBasicIds32);
     const indHeads = ['5.3能量回收', '5.4可再生能源利用', '7.1节材', '8.1环境影响', '9.1室内环境', '10.1管理体系'];
+    /* 工业 3.1.1~3.1.6 是模板里的连续基本规定列表，必须同页连续排，不能各自另起一页 */
+    const indBasicOk32 = indBasicIds32.every(function (id) {
+      const q = r32ind.clause32(id);
+      return !!q && !q.pb && !q.brk && !r32ind.startNewPage32(q);
+    }) && indBasicIds32.every(function (id, k) {
+      const a = r32ind.clause32(id), b = r32ind.clause32(indBasicIds32[k - 1]);
+      return !k || (a && b && a.i === b.i + 1);
+    });
     const indOk32 = indHeads.every(function (p) { const q = r32ind.find32(p); return q && q.pb; }) &&
-      r32ind.orphan32 === 0;
-    const ok32 = r32gb.orphan32 === 0 && gbClausesNoPb32 && gbGroupPb32 && gbNoDup32 && indOk32;
-    report('#32 导出分页符不落在章节/分组标题与条文之间：标题栈已有分页不重复、无分页则加到标题，国标/工业模板同类条文均不再出现标题孤页',
-      ok32, JSON.stringify({ gbOrphan: r32gb.orphan32, gbClausesNoPb: gbClausesNoPb32, gbGroupPb: gbGroupPb32, gbNoDup: !!gbNoDup32, indOrphan: r32ind.orphan32, indHeads: indOk32 }));
+      r32ind.orphan32 === 0 && r32ind.uncovered32.length === 0 && r32ind.starts32.length === 122 && indBasicOk32;
+      const gbAllOk32 = r32gb.orphan32 === 0 && r32gb.uncovered32.length === 0 && r32gb.starts32.length === 117;
+      /* 合排条文必须与前一条同页（不另起页），与模板一致 */
+      const gbKeepTogether32 = !!r32gb.keepTogetherOk;
+      const ok32 = gbAllOk32 && gbClausesNoPb32 && gbGroupPb32 && gb526Ok32 && gbNoDup32 && indOk32 && gbKeepTogether32;
+    report('#32 导出分页符不落在章节/分组标题与条文之间：两套模板除合排条文/基本规定连续列表外逐条起新页、标题栈已有分页不重复、5.2.6 另起一页且不出现标题孤页',
+      ok32, JSON.stringify({ gbOrphan: r32gb.orphan32, gbUncovered: r32gb.uncovered32.slice(0, 10), gbCount: r32gb.starts32.length, gbClausesNoPb: gbClausesNoPb32, gbGroupPb: gbGroupPb32, gb526: gb526Ok32, gbNoDup: !!gbNoDup32, gbKeepTogether: gbKeepTogether32, indOrphan: r32ind.orphan32, indUncovered: r32ind.uncovered32.slice(0, 10), indCount: r32ind.starts32.length, indHeads: indOk32, indBasicOk: indBasicOk32 }));
   } catch (e32) {
     report('#32 导出分页符不落在章节/分组标题与条文之间', false, String(e32 && e32.stack || e32));
   }
@@ -2679,6 +2812,1417 @@ module.exports = async function (ctx) {
       ok35, JSON.stringify({ set: setT35, fn: fnT35, intr: intT35.slice(-20) }));
   } catch (e35) {
     report('#35 6.2.7 评价要点按勾选导出', false, String(e35 && e35.stack || e35));
+  }
+
+  /* #36 段内行内输入位（6.1.4 原因/数量、6.2.7 其他/时间间隔、6.1.3 原因等）：
+     清空占位后必须保留等宽空白与模板单下划线，不能只剩零宽空串；已填值仍按模板下划线，
+     勾选+输入混排段（paraAll）和连续输入段（paraFill）两条导出路径都要覆盖；
+     同时全量核对 50378 模板所有顶层带下划线占位段在空导出后均保留空白下划线。 */
+  let blankU36Ok = false, blankU36Info = {};
+  try {
+    const eng36 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip36 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl36 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const B4 = '\u3000\u3000\u3000\u3000';
+    const states36 = await run(`(function(){
+      var T=window.__gbTest;
+      T.docNew(); var blank=window.__gbFills();
+      T.docNew(); var s=window.__gbSt('6.1.4'); s.ev=s.ev||{};
+      s.ev.m4_0='139'; s.ev.m5_1='139'; var user=window.__gbFills();
+      T.docNew(); var s2=window.__gbSt('6.1.4'); s2.ev=s2.ev||{};
+      s2.ev.mc1_0=true; s2.ev.m1_0='方便';
+      s2.ev.m4_0='139'; s2.ev.m5_0='100'; s2.ev.m5_1='139';
+      var filled=window.__gbFills();
+      return { blank: blank, user: user, filled: filled };
+    })()`);
+    const fill36 = async function (tag, fills) {
+      const out = path.join(PROFILE, 'inline-blank-36-' + tag + '.docx');
+      const res = await eng36.fillTemplate(tpl36, fills, out);
+      const buf = fs.readFileSync(out);
+      const x = await (await JSZip36.loadAsync(buf)).file('word/document.xml').async('string');
+      return { x: x, res: res, ver: (await eng36.verifyDocx(buf)).ok };
+    };
+    const blank36 = await fill36('blank', states36.blank);
+    const user36 = await fill36('user', states36.user);
+    const filled36 = await fill36('filled', states36.filled);
+
+    const text36 = function (seg) {
+      return (seg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
+        .map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
+    };
+    const paraList36 = function (xml) {
+      const out = [];
+      const re = /<w:p(?:\s[^>]*)?>(?:(?!<w:p(?=[\s>]))[\s\S])*?<\/w:p>/g;
+      let m;
+      while ((m = re.exec(xml)) !== null) out.push({ s: m.index, e: m.index + m[0].length, x: m[0] });
+      return out;
+    };
+    const cellRanges36 = function (xml) {
+      const raw = [];
+      const re = /<w:tc(?=[\s>])|<\/w:tc>/g;
+      let m, st = [];
+      while ((m = re.exec(xml)) !== null) {
+        if (m[0].charAt(1) === '/') { const s = st.pop(); if (s != null) raw.push([s, m.index + m[0].length]); }
+        else st.push(m.index);
+      }
+      raw.sort(function (a, b) { return a[0] - b[0]; });
+      const out = [];
+      raw.forEach(function (r) {
+        const n = out.length;
+        if (n && r[0] <= out[n - 1][1]) { if (r[1] > out[n - 1][1]) out[n - 1][1] = r[1]; }
+        else out.push([r[0], r[1]]);
+      });
+      return out;
+    };
+    const topParas36 = function (xml) {
+      const cr = cellRanges36(xml);
+      return paraList36(xml).filter(function (p) {
+        return !cr.some(function (r) { return r[0] <= p.s && p.e <= r[1]; });
+      });
+    };
+    const runs36 = function (p) { return p.match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g) || []; };
+    const blankURuns36 = function (p) {
+      return runs36(p).filter(function (r) {
+        return /<w:u\b/.test(r) && /^[\u3000\s]+$/.test(text36(r));
+      }).length;
+    };
+    const paraOf36 = function (x, needle) {
+      return topParas36(x).map(function (p) { return p.x; }).find(function (p) { return text36(p).indexOf(needle) >= 0; }) || '';
+    };
+    const PH_SRC36 = '点击填写|单击填写|单击此处输入文字|单击或点击此处输入文字|点击或单击此处输入文字|单击此处输入名称|单击此处粘贴图片|选择一项';
+    const PH_RE36 = new RegExp(PH_SRC36, 'g');
+    const PH_T36 = new RegExp(PH_SRC36);
+    const key36 = function (s) { return s.replace(PH_RE36, '').replace(/[☑□☐]/g, '').replace(/[\s\u3000]/g, '').replace(/^_+/, ''); };
+
+    const zt36 = await JSZip36.loadAsync(fs.readFileSync(tpl36));
+    const xt36 = await zt36.file('word/document.xml').async('string');
+    const tplTop36 = topParas36(xt36).map(function (p) { return p.x; });
+    const outTop36 = topParas36(blank36.x).map(function (p) { return p.x; });
+    const outMap36 = new Map();
+    outTop36.forEach(function (p) {
+      const k = key36(text36(p));
+      if (!outMap36.has(k)) outMap36.set(k, []);
+      outMap36.get(k).push(p);
+    });
+    let tplPh36 = 0, tplUPh36 = 0, badUPh36 = 0;
+    tplTop36.forEach(function (p) {
+      const t = text36(p);
+      if (!PH_T36.test(t)) return;
+      tplPh36++;
+      const uCnt = runs36(p).filter(function (r) {
+        return PH_T36.test(text36(r)) && /<w:u\b/.test(r);
+      }).length;
+      if (!uCnt) return;
+      tplUPh36++;
+      const cands = outMap36.get(key36(t)) || [];
+      const got = cands.reduce(function (n, q) { return n + blankURuns36(q); }, 0);
+      if (got < uCnt) badUPh36++;
+    });
+
+    const blankBike = paraOf36(blank36.x, '适宜采用自行车作为交通工具');
+    const blankPlan = paraOf36(blank36.x, '规划条件中要求的数量');
+    const blankMistime = paraOf36(blank36.x, '采用错时停车方式向社会开放');
+    const blankOther = paraOf36(blank36.x, '设置的室内空气质量监测系统');
+    const blankInterval = paraOf36(blank36.x, '监控系统对污染物浓度的读数时间间隔为');
+    const userBike = paraOf36(user36.x, '适宜采用自行车作为交通工具');
+    const userPlan = paraOf36(user36.x, '规划条件中要求的数量');
+    const filledBike = paraOf36(filled36.x, '适宜采用自行车作为交通工具');
+    const filledPlan = paraOf36(filled36.x, '规划条件中要求的数量');
+    const blankEnergy = paraOf36(blank36.x, '建筑能耗降低幅度');
+    const reasonRunU36 = function (p, val) {
+      return runs36(p).some(function (r) { return text36(r) === val && /<w:u\b/.test(r); });
+    };
+    const ok36 = !!(states36 && blank36.ver && user36.ver && filled36.ver &&
+      text36(blankBike) === '适宜采用自行车作为交通工具：□是、□否（原因' + B4 + '）' &&
+      blankURuns36(blankBike) === 1 &&
+      text36(blankPlan) === '规划条件中要求的数量' + B4 + '个，设计数量' + B4 + '个' &&
+      blankURuns36(blankPlan) === 2 &&
+      text36(blankMistime).indexOf('原因' + B4 + '）') >= 0 && blankURuns36(blankMistime) === 1 &&
+      text36(blankOther).slice(-4) === B4 && blankURuns36(blankOther) >= 1 &&
+      text36(blankInterval).slice(-4) === B4 && blankURuns36(blankInterval) === 1 &&
+      text36(userBike) === '适宜采用自行车作为交通工具：□是、□否（原因' + B4 + '）' &&
+      blankURuns36(userBike) === 1 &&
+      text36(userPlan) === '规划条件中要求的数量' + B4 + '个，设计数量139个' &&
+      blankURuns36(userPlan) === 1 && reasonRunU36(userPlan, '139') &&
+      text36(filledBike) === '适宜采用自行车作为交通工具：☑是、□否（原因方便）' &&
+      reasonRunU36(filledBike, '方便') && !/<w:control\b/.test(filledBike) &&
+      text36(filledPlan) === '规划条件中要求的数量100个，设计数量139个' &&
+      reasonRunU36(filledPlan, '100') && reasonRunU36(filledPlan, '139') &&
+      text36(blankEnergy).indexOf('建筑能耗降低幅度：' + B4 + ' %') >= 0 &&
+      blankURuns36(blankEnergy) >= 1 &&
+      tplPh36 >= 150 && tplUPh36 >= 150 && badUPh36 === 0);
+    blankU36Info = {
+      blankBike: text36(blankBike), blankPlan: text36(blankPlan), blankOtherTail: text36(blankOther).slice(-8),
+      userPlan: text36(userPlan), filledBike: text36(filledBike), tplPh36: tplPh36, tplUPh36: tplUPh36,
+      badUPh36: badUPh36, ver: [blank36.ver, user36.ver, filled36.ver]
+    };
+    report('#36 段内行内输入位清空后保留等宽空白与模板下划线（6.1.4 原因/数量、6.2.7 其他/间隔等），全量 50378 顶层下划线占位段验证',
+      ok36, JSON.stringify(blankU36Info));
+  } catch (e36) {
+    report('#36 段内行内输入位保留空白与下划线', false, String(e36 && e36.stack || e36));
+  }
+
+  /* #37 表格中表头为「是否…」「是/否」的短值列（7.1.8 两张不规则类型判定表、5.2.1 污染物浓度
+     是否超标列、6.2.3 是否免费列等）导出时统一水平+垂直居中；模板未设 w:jc 的单元格也必须居中，
+     不能只修 7.1.8 单处。 */
+  try {
+    const eng37 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip37 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const fills37 = await run(`(function(){
+      var T=window.__gbTest; T.docNew();
+      var s=window.__gbSt('7.1.8'); s.ev=s.ev||{};
+      s.ev['t3_0_2_1']='是'; s.ev['t3_1_2_1']='否'; s.ev['t3_2_2_1']='是';
+      s.ev['t5_0_2_1']='否'; s.ev['t5_1_2_1']='是'; s.ev['t5_2_2_1']='否';
+      var s5=window.__gbSt('5.2.1'); s5.ev=s5.ev||{};
+      s5.ev['t3_1_3_1']='否';
+      var s6=window.__gbSt('6.2.3'); s6.ev=s6.ev||{};
+      s6.ev['t15_0_4_1']='是'; s6.ev['t15_1_4_1']='否';
+      return window.__gbFills();
+    })()`);
+    const out37 = path.join(PROFILE, 'yn-center-37.docx');
+    await eng37.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'), fills37, out37);
+    const x37 = await (await JSZip37.loadAsync(fs.readFileSync(out37))).file('word/document.xml').async('string');
+    const c37 = eng37.indexCells(x37);
+    const text37 = function (seg) {
+      return (seg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
+        .map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
+    };
+    const seg37 = function (l) { return x37.slice(c37[l][0], c37[l][1]); };
+    const centered37 = function (l) {
+      if (c37[l] == null) return false;
+      const s = seg37(l);
+      return /<w:jc\b[^>]*w:val="center"/.test(s) && /<w:vAlign\b[^>]*w:val="center"/.test(s);
+    };
+    const fill37 = {};
+    (fills37 || []).forEach(function (f) { if (f && f.t === 'text' && f.l != null) fill37[f.l] = f; });
+    const locs718 = [5161, 5164, 5167, 5173, 5176, 5179];
+    const vals718 = ['是', '否', '是', '否', '是', '否'];
+    const ok718 = locs718.every(function (l, i) {
+      const f = fill37[l];
+      return centered37(l) && text37(seg37(l)).trim() === vals718[i] &&
+        f && f.align === 'center' && f.vAlign === 'center';
+    });
+    const ok521 = centered37(2133) && text37(seg37(2133)).trim() === '否' &&
+      fill37[2133] && fill37[2133].align === 'center' && fill37[2133].vAlign === 'center';
+    const ok623 = centered37(3892) && text37(seg37(3892)).trim() === '是' &&
+      centered37(3897) && text37(seg37(3897)).trim() === '否' &&
+      fill37[3892] && fill37[3892].align === 'center' && fill37[3892].vAlign === 'center';
+    report('#37 表头为「是否… / 是/否」的短值列导出水平+垂直居中（7.1.8 两表 6 格、5.2.1 超标列、6.2.3 是否免费列）',
+      !!(ok718 && ok521 && ok623), JSON.stringify({ ok718: ok718, ok521: ok521, ok623: ok623 }));
+  } catch (e37) {
+    report('#37 是否类短值列导出居中', false, String(e37 && e37.stack || e37));
+  }
+
+  /* #38 7.2.1 / 7.2.2 / 8.1.3 的住宅段与公建段存在文字完全相同的填空段；
+     项目只选公共建筑时，软件只填公建字段，导出必须写到公建段，不能顶到前面的住宅段。
+     同时验证这 3 个条文的 Word 回导读回对应公建键、不串到住宅键。 */
+  try {
+    const eng38 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip38 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const vm38 = require('vm');
+    const fills38 = await run(`(function(){
+      var T=window.__gbTest; T.docNew(); T.rvSetProj({ type: '公共建筑' });
+      var s1=window.__gbSt('7.2.1'); s1.ev=s1.ev||{}; s1.ev.m16_0='10306.49'; s1.ev.m17_0='13910'; s1.ev.m18_0='135';
+      var s2=window.__gbSt('7.2.2'); s2.ev=s2.ev||{}; s2.ev.m11_0='地下商业';
+      var s3=window.__gbSt('8.1.3'); s3.ev=s3.ev||{};
+      s3.ev.m23_0='1.5'; s3.ev.o18_5=true; s3.ev.o20_0=true; s3.ev.o22_0=true;
+      return window.__gbFills();
+    })()`);
+    const out38 = path.join(PROFILE, 'dup-para-38.docx');
+    const r38 = await eng38.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'), fills38, out38);
+    const xml38 = await (await JSZip38.loadAsync(fs.readFileSync(out38))).file('word/document.xml').async('string');
+    const p38 = eng38.indexParas(xml38);
+    const plain38 = function (r) {
+      const seg = xml38.slice(r[0], r[1]);
+      const hits = (seg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []);
+      return hits.map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]/g, '');
+    };
+    const allP38 = p38.map(plain38);
+    let start721 = -1;
+    for (let i = 0; i < allP38.length; i++) {
+      if (/^7\.2\.1(?!\d)/.test(allP38[i])) start721 = i;
+    }
+    const sliceClause38 = function (startIdx, endRe) {
+      const out = [];
+      for (let i = startIdx + 1; i < allP38.length; i++) {
+        if (endRe.test(allP38[i])) break;
+        out.push(allP38[i]);
+      }
+      return out;
+    };
+    const c721p = sliceClause38(start721, /^7\.2\.2(?!\d)/);
+    let s722 = -1, s813 = -1;
+    for (let i = 0; i < allP38.length; i++) {
+      if (/^7\.2\.2(?!\d)/.test(allP38[i])) s722 = i;
+      if (/^8\.1\.3(?!\d)/.test(allP38[i])) s813 = i;
+    }
+    const c722p = sliceClause38(s722, /^7\.2\.3(?!\d)/);
+    const c813p = sliceClause38(s813, /^8\.2\.1(?!\d)/);
+    const idxPlan38 = c721p.indexOf('规划用地面积：10306.49m2');
+    const idxArea38 = c721p.indexOf('地上总建筑面积：13910m2');
+    const idxRatio38 = c721p.indexOf('容积率：135%');
+    const idxRatioBlank38 = c721p.indexOf('容积率：%');
+    const ok721p38 = idxPlan38 >= 0 && idxArea38 >= 0 && idxRatio38 > idxArea38 &&
+      idxRatioBlank38 >= 0 && idxRatioBlank38 < idxPlan38;
+    const idxUndBlank38 = c722p.indexOf('地下空间主要功能为：');
+    const idxUndVal38 = c722p.indexOf('地下空间主要功能为：地下商业');
+    const ok722p38 = idxUndBlank38 >= 0 && idxUndVal38 > idxUndBlank38;
+    const coverHead38 = '如绿化植物种植在地下车库顶板上，则种植区域覆土深度：';
+    let idxCovBlank38 = -1, idxCovVal38 = -1;
+    c813p.forEach(function (t, i) {
+      if (t === coverHead38 + 'm') idxCovBlank38 = i;
+      if (t === coverHead38 + '1.5m') idxCovVal38 = i;
+    });
+    const idxPub813 = c813p.findIndex(function (t) { return /公共建筑/.test(t); });
+    const res813 = idxPub813 > 0 ? c813p.slice(0, idxPub813) : c813p;
+    const pub813 = idxPub813 > 0 ? c813p.slice(idxPub813) : [];
+    const res813Txt = res813.join('|'), pub813Txt = pub813.join('|');
+    const ok813p38 = idxCovBlank38 >= 0 && idxCovVal38 > idxCovBlank38 &&
+      idxPub813 > 0 && pub813Txt.indexOf('☑华南') >= 0 &&
+      pub813Txt.indexOf('绿化物种是否主要选用适宜当地气候和土壤条件的乡土植物：☑是、□否') >= 0 &&
+      pub813Txt.indexOf('是否采用包含乔、灌木的复层绿化：☑是、□否') >= 0 &&
+      pub813Txt.indexOf(coverHead38 + '1.5m') >= 0 &&
+      res813Txt.indexOf('☑') < 0 && res813Txt.indexOf('1.5') < 0;
+    const miss38 = (r38.missPara || []).filter(function (m) { return /^(7\.2\.1|7\.2\.2|8\.1\.3)$/.test(m.scope || ''); });
+    const sb38 = { window: {} }; sb38.window = sb38; vm38.createContext(sb38);
+    run50378DataInContext(sb38);
+    vm38.runInContext(fs.readFileSync(path.join(ROOT, 'app', 'report-io.js'), 'utf8'), sb38);
+    const D38 = sb38.GB_DATA, BY38 = {};
+    D38.clauses.forEach(function (c) { BY38[c.id] = c; });
+    const CS38 = D38.clauses.filter(function (c) { return ['7.2.1', '7.2.2', '8.1.3'].indexOf(c.id) >= 0; });
+    const parsed38 = sb38.GBReportIO.parseDocxReport(xml38, { D: D38, CS: CS38, BY: BY38, stTables: function () { return []; } }, {});
+    const ev721i = (parsed38.c['7.2.1'] || {}).ev || {};
+    const ev722i = (parsed38.c['7.2.2'] || {}).ev || {};
+    const ev813i = (parsed38.c['8.1.3'] || {}).ev || {};
+    const okParse38 = !!(ev721i.m18_0 === '135' && !ev721i.m12_0 &&
+      ev722i.m11_0 === '地下商业' && !ev722i.m6_0 &&
+      ev813i.m23_0 === '1.5' && !ev813i.m8_0 &&
+      ev813i.o18_5 === true && ev813i.o20_0 === true && ev813i.o22_0 === true &&
+      !ev813i.o3_5 && !ev813i.o5_0 && !ev813i.o7_0);
+    report('#38 只填公共建筑时 7.2.1 容积率 / 7.2.2 地下空间功能 / 8.1.3 覆土深度与三个选项都写入公建段（不串住宅段），回导键位对应',
+      !!(ok721p38 && ok722p38 && ok813p38 && !miss38.length && okParse38),
+      JSON.stringify({ ok721p38: ok721p38, ok722p38: ok722p38, ok813p38: ok813p38, miss38: miss38, okParse38: okParse38,
+        e721: { m12_0: ev721i.m12_0, m18_0: ev721i.m18_0 }, e722: { m6_0: ev722i.m6_0, m11_0: ev722i.m11_0 },
+        e813: { m8_0: ev813i.m8_0, m23_0: ev813i.m23_0, o3_5: ev813i.o3_5, o18_5: ev813i.o18_5,
+          o5_0: ev813i.o5_0, o20_0: ev813i.o20_0, o7_0: ev813i.o7_0, o22_0: ev813i.o22_0 } }));
+  } catch (e38) {
+    report('#38 公建重复填空段导出与回导', false, String(e38 && e38.stack || e38));
+  }
+
+  /* #39 导出空白页治理：实际提交材料空行不压缩但保留表格行/单元格数量（避免回导单元格序号错位），
+     条文/标题栈只留一个 pageBreakBefore 分页入口，表格后不再插过渡段，防止表格排满页底时
+     过渡段被顶到新页、下一段再分页而出现整页只有页眉页脚的纯空白页。 */
+  try {
+    const eng39 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip39 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const readXml39 = async function (file) {
+      return (await JSZip39.loadAsync(fs.readFileSync(file))).file('word/document.xml').async('string');
+    };
+    const parseBlocks39 = function (xml) {
+      const bs = xml.indexOf('<w:body>') + 8, be = xml.lastIndexOf('</w:body>'), body = xml.slice(bs, be);
+      const re = /<(\/?)w:(p|tbl)(?=[\s>\/])[^>]*>/g;
+      let m, stack = [], cur = 0, ct = '', blocks = [];
+      while ((m = re.exec(body))) {
+        const cl = m[1] === '/', tag = m[2];
+        if (cl) {
+          if (stack.length) { stack.pop(); if (!stack.length) { blocks.push({ tag: ct || tag, x: body.slice(cur, re.lastIndex) }); cur = re.lastIndex; ct = ''; } }
+          continue;
+        }
+        const self = /\/>$/.test(m[0]);
+        if (!stack.length) { if (m.index > cur) blocks.push({ tag: 'raw', x: body.slice(cur, m.index) }); cur = m.index; ct = tag; }
+        if (self) { if (!stack.length) { blocks.push({ tag, x: body.slice(cur, re.lastIndex) }); cur = re.lastIndex; ct = ''; } }
+        else stack.push(tag);
+      }
+      if (cur < body.length) blocks.push({ tag: 'raw', x: body.slice(cur) });
+      return blocks;
+    };
+    const plain39 = function (x) {
+      const hits = x.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [];
+      return hits.map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]/g, '');
+    };
+    const st39 = function (x) { return (/<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(x) || [])[1] || ''; };
+    const isBmRaw39 = function (b) { return b && b.tag === 'raw' && /^(?:\s*<w:bookmark(?:Start|End)\b[^>]*\/>\s*)+$/.test(b.x); };
+    const isClause39 = function (b) { return b && b.tag === 'p' && /^\d+\.\d+\.\d+(?!\d)/.test(plain39(b.x)); };
+    const isHead39 = function (b) {
+      if (!b || b.tag !== 'p') return false;
+      const t = plain39(b.x);
+      if (!t || /^\d+\.\d+\.\d+(?!\d)/.test(t)) return false;
+      const sid = st39(b.x);
+      return /^[2-5]$/.test(sid) || /控制项|评分项|一般规定|加分项/.test(t) || /^[IVXⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+[\s\u3000]*\S/.test(t);
+    };
+    const hasPbb39 = function (x) { return /<w:pageBreakBefore\b/.test(x); };
+    const hasBr39 = function (x) { return /<w:br\b[^>]*w:type="page"/.test(x); };
+    const countTag39 = function (xml, tag) { return (xml.match(new RegExp('<w:' + tag + '(?=[\\s>/])', 'g')) || []).length; };
+    const analyze39 = function (xml, tagName) {
+      const blocks = parseBlocks39(xml);
+      const clauses = [];
+      const badStart = [], badBr = [], badPrev = [];
+      /* 与模板一致合排的条文（9.1.1/9.1.2、6.2.10~6.2.13）：模板里与前一条同页，不强制另起页 */
+      const keepIds39 = ['9.1.2', '6.2.11', '6.2.12', '6.2.13'];
+      const isKeep39 = function (cid) { return keepIds39.indexOf(cid) >= 0; };
+      for (let i = 0; i < blocks.length; i++) {
+        if (!isClause39(blocks[i])) continue;
+        const cid = (plain39(blocks[i].x).match(/^(\d+\.\d+\.\d+)/) || [])[1];
+        const keep39 = isKeep39(cid);
+        /* 工业 3.1.1~3.1.6 是模板自带连续基本规定列表，不要求各自另起页 */
+        const basicInd39 = tagName === 'ind' && /^3\.1\.[1-6]$/.test(cid);
+        clauses.push({ id: cid, idx: i });
+        let top = i, hj = i - 1;
+        while (hj >= 0) {
+          if (isBmRaw39(blocks[hj])) { hj--; continue; }
+          if (isHead39(blocks[hj])) { top = hj; hj--; continue; }
+          break;
+        }
+        const topX = blocks[top].x;
+        if (!keep39 && !basicInd39 && (!hasPbb39(topX) || hasBr39(topX))) badStart.push(cid);
+        for (let k = top; k <= i; k++) {
+          if (blocks[k].tag !== 'p') continue;
+          if (hasBr39(blocks[k].x)) badBr.push(cid);
+        }
+        if (!keep39 && !basicInd39) {
+          let pj = top - 1;
+          while (pj >= 0 && isBmRaw39(blocks[pj])) pj--;
+          const pv = blocks[pj];
+          if (pv && pv.tag === 'p' && !plain39(pv.x)) {
+            if (!/<w:sectPr\b|<w:drawing\b|<w:pict\b|<w:object\b/.test(pv.x)) badPrev.push(cid + ':blank');
+          }
+        }
+      }
+      const stack39 = function (cid) {
+        const c = clauses.find(function (q) { return q.id === cid; });
+        if (!c) return null;
+        let top = c.idx, hj = c.idx - 1;
+        const inner = [];
+        while (hj >= 0) {
+          if (isBmRaw39(blocks[hj])) { hj--; continue; }
+          if (isHead39(blocks[hj])) { inner.unshift(blocks[hj]); top = hj; hj--; continue; }
+          break;
+        }
+        return { top: blocks[top], inner: inner.slice(1), clause: blocks[c.idx], topIdx: top, c: c };
+      };
+      const checkSingleBreakAtTop = function (cid) {
+        const s = stack39(cid);
+        if (!s) return false;
+        const topOk = hasPbb39(s.top.x) && !hasBr39(s.top.x);
+        const innerOk = s.inner.every(function (b) { return !hasBr39(b.x) && !hasPbb39(b.x); });
+        const clauseOk = !hasBr39(s.clause.x) && !hasPbb39(s.clause.x);
+        return topOk && innerOk && clauseOk;
+      };
+      const isCompressedRow39 = function (r) {
+        return /<w:trHeight\b[^>]*w:val="20"[^>]*w:hRule="exact"[^>]*\/>/.test(r) || /<w:hidden\b/.test(r);
+      };
+      /* 实际提交材料表必须保持模板原样：模板预留的空白行、行高、边框全部保留，
+         不能为了压空白页把空行改成 1pt/隐藏行，也不能压工业模板编号段落行距 */
+      let matTables = 0;
+      const badMat = [];
+      for (let bi = 0; bi < blocks.length; bi++) {
+        const b = blocks[bi];
+        if (b.tag !== 'tbl') continue;
+        let pj = bi - 1;
+        while (pj >= 0 && (blocks[pj].tag === 'raw' && (!blocks[pj].x.trim() || isBmRaw39(blocks[pj])))) pj--;
+        const pv = blocks[pj];
+        if (!pv || pv.tag !== 'p') continue;
+        const lab = plain39(pv.x);
+        if (lab.indexOf('实际提交材料') < 0 || lab.length > 40) continue;
+        matTables++;
+        const rows = b.x.match(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g) || [];
+        if (rows.some(isCompressedRow39)) badMat.push(tagName + ':compressed-row');
+        if (rows.length === 1) {
+          const ps = rows[0].match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || [];
+          if (ps.some(function (q) { return /<w:spacing\b[^>]*w:line="20"[^>]*w:lineRule="exact"/.test(q); })) badMat.push(tagName + ':ind-squeezed');
+        }
+      }
+      return { blocks: blocks, clauses: clauses, badStart: badStart, badBr: badBr, badPrev: badPrev,
+        badMat: badMat, matTables: matTables,
+        anchorCnt: (xml.match(/<w:snapToGrid w:val="0"\/><w:rPr><w:sz w:val="2"\/><w:szCs w:val="2"\/><\/w:rPr><\/w:pPr><\/w:p>/g) || []).length,
+        checkSingleBreakAtTop: checkSingleBreakAtTop, stack39: stack39 };
+    };
+    const tplGb39 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const tplInd39 = path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx');
+    const outGb39 = path.join(PROFILE, 'blank-39-gb.docx');
+    const outInd39 = path.join(PROFILE, 'blank-39-ind.docx');
+    const dummy39 = [{ t: 'paraAll', old: '__no_such_para_39__', v: '', scope: '__none__' }];
+    await eng39.fillTemplate(tplGb39, dummy39, outGb39);
+    await eng39.fillTemplate(tplInd39, dummy39, outInd39);
+    const xmlGb39 = await readXml39(outGb39), xmlInd39 = await readXml39(outInd39);
+    const tplGbXml39 = await readXml39(tplGb39), tplIndXml39 = await readXml39(tplInd39);
+    const aGb39 = analyze39(xmlGb39, 'gb'), aInd39 = analyze39(xmlInd39, 'ind');
+    const keepStructGb39 = countTag39(xmlGb39, 'tr') === countTag39(tplGbXml39, 'tr') && countTag39(xmlGb39, 'tc') === countTag39(tplGbXml39, 'tc');
+    const keepStructInd39 = countTag39(xmlInd39, 'tr') === countTag39(tplIndXml39, 'tr') && countTag39(xmlInd39, 'tc') === countTag39(tplIndXml39, 'tc');
+    const checkClause39 = function (a, id) {
+      const c = a.clauses.find(function (q) { return q.id === id; });
+      if (!c) return false;
+      const s = a.stack39(id);
+      const topOk = hasPbb39(s.top.x) && !hasBr39(s.top.x);
+      const clauseInline = hasBr39(s.clause.x);
+      return !!topOk && !clauseInline && a.badPrev.indexOf(id + ':blank') < 0;
+    };
+    const keyClauses39 = ['5.2.8', '7.2.4', '7.2.7', '7.2.15', '8.1.4', '9.2.4', '9.2.5', '9.2.6'];
+    const keyOk39 = keyClauses39.every(function (id) { return checkClause39(aGb39, id); });
+    const c528 = aGb39.stack39('5.2.8');
+    const c528ok39 = !!(c528 && hasPbb39(c528.clause.x) && !hasBr39(c528.clause.x));
+    const c42ok39 = aGb39.checkSingleBreakAtTop('4.2.1');
+    const c62ok39 = aGb39.checkSingleBreakAtTop('6.2.1');
+    const keepIds39b = ['9.1.2', '6.2.11', '6.2.12', '6.2.13'];
+    const keepOk39 = keepIds39b.every(function (id) {
+      const s = aGb39.stack39(id);
+      return !!(s && !hasPbb39(s.clause.x) && !hasBr39(s.clause.x) && !hasPbb39(s.top.x) && !hasBr39(s.top.x));
+    });
+    const basicIds39 = ['3.1.1', '3.1.2', '3.1.3', '3.1.4', '3.1.5', '3.1.6'];
+    const basicOkInd39 = basicIds39.every(function (id, k) {
+      const c = aInd39.clauses.find(function (q) { return q.id === id; });
+      if (!c) return false;
+      const b = aInd39.blocks[c.idx];
+      const prevC = aInd39.clauses.find(function (q) { return q.id === basicIds39[k - 1]; });
+      return !hasPbb39(b.x) && !hasBr39(b.x) && (!k || (prevC && c.idx === prevC.idx + 1));
+    });
+    const ok39 = keepStructGb39 && keepStructInd39 &&
+      aGb39.clauses.length === 117 && aInd39.clauses.length === 122 &&
+      aGb39.badStart.length === 0 && aInd39.badStart.length === 0 &&
+      aGb39.badBr.length === 0 && aInd39.badBr.length === 0 &&
+      aGb39.badPrev.length === 0 && aInd39.badPrev.length === 0 &&
+      aGb39.badMat.length === 0 && aInd39.badMat.length === 0 &&
+      aGb39.matTables >= 100 && aInd39.matTables >= 100 &&
+      aGb39.anchorCnt === 0 && aInd39.anchorCnt === 0 &&
+      keyOk39 && c528ok39 && c42ok39 && c62ok39 && keepOk39 && basicOkInd39;
+    report('#39 导出空白页治理：实际提交材料保持模板原行高/边框/空白行，条文分页前无空白过渡段、表格后不插过渡段、章节/条文统一 pageBreakBefore（无内嵌分页）',
+      ok39, JSON.stringify({ structGb: keepStructGb39, structInd: keepStructInd39,
+        countGb: aGb39.clauses.length, countInd: aInd39.clauses.length,
+        badStartGb: aGb39.badStart.slice(0, 10), badStartInd: aInd39.badStart.slice(0, 10),
+        badBrGb: aGb39.badBr.slice(0, 10), badBrInd: aInd39.badBr.slice(0, 10),
+        badPrevGb: aGb39.badPrev.slice(0, 10), badPrevInd: aInd39.badPrev.slice(0, 10),
+        badMatGb: aGb39.badMat.slice(0, 10), badMatInd: aInd39.badMat.slice(0, 10),
+        matTables: [aGb39.matTables, aInd39.matTables], anchorCnt: [aGb39.anchorCnt, aInd39.anchorCnt],
+        keyOk39: keyOk39, c528ok39: c528ok39,
+        c42ok39: c42ok39, c62ok39: c62ok39, keepOk39: keepOk39, basicOkInd39: basicOkInd39 }));
+  } catch (e39) {
+    report('#39 导出空白页治理回归', false, String(e39 && e39.stack || e39));
+  }
+
+  /* #40 8.2.3 选项「是」已选导出仍空框 + 两套标准全部选项/表格勾选全量审计 */
+  try {
+    const eng40 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip40 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl40 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const norm40 = function (s) { return String(s == null ? '' : s).replace(/\s+/g, ''); };
+    const ptext40 = function (seg) {
+      const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/>/g;
+      let out = '', m;
+      while ((m = re.exec(seg))) out += (m[0].indexOf('<w:br') >= 0 ? '\n' : m[1]);
+      return out;
+    };
+    const readParas40 = async function (file) {
+      const zip = await JSZip40.loadAsync(fs.readFileSync(file));
+      const xml = await zip.file('word/document.xml').async('string');
+      const ps = eng40.indexParas(xml);
+      return {
+        xml: xml,
+        raw: ps.map(function (p) { return xml.slice(p[0], p[1]); }),
+        paras: ps.map(function (p) { return ptext40(xml.slice(p[0], p[1])); })
+      };
+    };
+    // A. 8.2.3 界面勾选“是/幼儿园”后导出必须落在 8.2.3 段落，不能落成空框或串改 6.1.3 表格「是 否」
+    const fill823 = await run(`(async function () {
+      var T = window.__gbTest; T.docNew();
+      location.hash = '#/c/8/8.2.3';
+      await new Promise(function (r) { setTimeout(r, 300); });
+      var yes = document.querySelector('#view .opt-i[data-opts="o17_0"]'); if (yes) yes.click();
+      var kid = document.querySelector('#view .opt-i[data-opts="mc15_0"]'); if (kid) kid.click();
+      await new Promise(function (r) { setTimeout(r, 100); });
+      var st = window.__gbSt('8.2.3');
+      return { fills: window.__gbFills(), yes: !!(st.ev && st.ev.o17_0), kid: !!(st.ev && st.ev.mc15_0) };
+    })()`);
+    const out823 = path.join(PROFILE, 'opt-audit-823-40.docx');
+    const res823 = await eng40.fillTemplate(tpl40, fill823.fills, out823);
+    const rd823 = await readParas40(out823);
+    const hit823 = rd823.paras.filter(function (t) { return t.indexOf('☑是、□否') >= 0; });
+    const hitIdx823 = rd823.paras.map(function (t, i) { return t.indexOf('☑是、□否') >= 0 ? i : -1; }).filter(function (i) { return i >= 0; });
+    const seg823 = hitIdx823.length === 1 ? rd823.raw[hitIdx823[0]] : '';
+    const f823 = (fill823.fills || []).filter(function (f) { return f.scope === '8.2.3' && f.t === 'paraByText' && /项目绿地是否向社会公众开放/.test(f.v || ''); });
+    const ok823 = !!(fill823.yes && fill823.kid && f823.length === 1 &&
+      hitIdx823.length === 1 && rd823.paras[hitIdx823[0]].indexOf('项目绿地是否向社会公众开放：☑是、□否') >= 0 &&
+      !/<w:control\b/.test(seg823) &&
+      rd823.paras.filter(function (t) { return norm40(t) === '☑是、□否'; }).length === 0);
+    // B. 全量 117 条：110 个评价要点选项段 + 53 个带勾选段 + 82 个表格勾选格 + 7.2.15 结构勾选 + 证明材料勾选
+    const all40 = await run(`(function () {
+      var D = window.GB_DATA, T = window.__gbTest; T.docNew();
+      var nOpts = 0, nMix = 0, nCells = 0;
+      function spanSum(a) { var n = 0; for (var i = 0; i < a.length; i++) n += (a[i] && a[i].s) || 1; return n; }
+      D.clauses.forEach(function (c) {
+        var st = window.__gbSt(c.id); if (!st) return;
+        st.ev = st.ev || {};
+        if (c.id === '5.2.8') st.btPick = 'rp';
+        if (c.id === '7.2.15') { st.ev.bt715_0 = true; st.ev.bt715_1 = true; st.ev.bt715_2 = true; }
+        if (c.mt && c.mt.length) st.mt = c.mt.map(function () { return 1; });
+        var lastP = '';
+        (c.ev || []).forEach(function (b, bi) {
+          if (b.t === 'p' && typeof b.v === 'string') lastP = b.v;
+          if (b.t === 'opts' && b.raw) {
+            nOpts++;
+            var items = b.items || [];
+            var yn = items.length === 2 && items.indexOf('是') >= 0 && items.indexOf('否') >= 0;
+            items.forEach(function (it, ii) {
+              var on = yn ? (ii === 0) : true;
+              if (on) st.ev['o' + bi + '_' + ii] = true;
+              if (/^其他/.test(String(it))) {
+                if (!on) { st.ev['o' + bi + '_' + ii] = true; }
+                st.ev['o' + bi + '_' + ii + '_t'] = '补充说明';
+              }
+            });
+          }
+          if (b.t === 'mix' && b.parts) {
+            var hasCb = b.parts.some(function (x) { return x.cb; });
+            var btRaw = String(b.raw || b.v || '').replace(/[\\s\\u3000]/g, '');
+            var isBtHead = (b.bt === 'r' || b.bt === 'p') && (btRaw === '住宅建筑' || btRaw === '公共建筑');
+            if (c.id === '7.2.15' && (bi === 0 || bi === 8 || bi === 13)) return;
+            if (hasCb && !isBtHead) {
+              nMix++;
+              var ci = 0, mi = 0;
+              b.parts.forEach(function (pt) {
+                if (pt.cb) st.ev['mc' + bi + '_' + (ci++)] = true;
+                else if (pt.v == null && !pt.br) st.ev['m' + bi + '_' + (mi++)] = 'X';
+              });
+            }
+          }
+          if (b.t === 'tb' && b.r) {
+            var ncol = spanSum(b.h || []);
+            b.r.forEach(function (row, ri) {
+              if (!row) return;
+              var pad = Math.max(0, ncol - spanSum(row)), pos = pad;
+              row.forEach(function (cell) {
+                if (!cell) return;
+                var sp = cell.s || 1, col = pos; pos += sp;
+                if (cell.loc == null || cell.hid) return;
+                var base = 't' + bi + '_' + ri + '_' + col + '_' + sp, cbN = 0;
+                if (cell.items && cell.items.length) {
+                  (cell.parts || []).forEach(function (pt) { if (pt.cb) cbN++; });
+                  if (!cbN) cbN = cell.items.length;
+                } else if (cell.cb1) cbN = 1;
+                if (cbN) {
+                  nCells++;
+                  for (var k = 0; k < cbN; k++) {
+                    if (cell.cb1 && !cell.items) { if (k === 0) st.ev[base] = true; }
+                    else st.ev[base + '_' + k] = true;
+                  }
+                }
+                if (cell.parts && cell.parts.length) {
+                  var xi = 0;
+                  cell.parts.forEach(function (pt) {
+                    if (!pt.cb && pt.v == null && pt.in) st.ev[base + '_x' + (xi++)] = 'V';
+                  });
+                }
+              });
+            });
+          }
+        });
+        if (c.st) {
+          var scan = function (rows) {
+            (rows || []).forEach(function (row) {
+              (row || []).forEach(function (cl2) {
+                if (!cl2 || cl2.loc == null) return;
+                var rk = 's' + cl2.loc, cbN = 0;
+                if (cl2.items && cl2.items.length) {
+                  (cl2.parts || []).forEach(function (pt) { if (pt.cb) cbN++; });
+                  if (!cbN) cbN = cl2.items.length;
+                } else if (cl2.cb1) cbN = 1;
+                if (cbN) {
+                  nCells++;
+                  for (var k = 0; k < cbN; k++) {
+                    if (cl2.cb1 && !cl2.items) { if (k === 0) st.ev[rk] = true; }
+                    else st.ev[rk + '_' + k] = true;
+                  }
+                }
+              });
+            });
+          };
+          scan(c.st.r); (c.st.more || []).forEach(function (t) { scan(t.r); });
+        }
+      });
+      return { fills: window.__gbFills(), nOpts: nOpts, nMix: nMix, nCells: nCells };
+    })()`);
+    const out40 = path.join(PROFILE, 'opt-audit-all-40.docx');
+    const res40 = await eng40.fillTemplate(tpl40, all40.fills, out40);
+    const rd40 = await readParas40(out40);
+    const optF40 = all40.fills.filter(function (f) { return f.t === 'paraByText' && Object.prototype.hasOwnProperty.call(f, 'vOpts'); });
+    const mixF40 = all40.fills.filter(function (f) { return f.t === 'paraAll' && Array.isArray(f.segs) && !(f.scope === '7.2.8' && /建筑能耗降低幅度/.test(String(f.old))); });
+    const cellF40 = all40.fills.filter(function (f) { return f.t === 'cellChecks'; });
+    const outNorm40 = rd40.paras.map(norm40);
+    const missingOpt40 = optF40.filter(function (f) {
+      const key = norm40(f.vOpts);
+      return !outNorm40.some(function (t) { return t === key || t.slice(-key.length) === key; });
+    }).length;
+    const missingMix40 = mixF40.filter(function (f) {
+      const key = norm40(f.v);
+      return !outNorm40.some(function (t) { return t === key || t.indexOf(key) >= 0; });
+    }).length;
+    const badCell40 = cellF40.filter(function (f) {
+      return !(f.marks && f.marks.length && f.marks.every(function (x) { return x === '☑'; }));
+    }).length;
+    const all40Ok = !!(all40.nOpts === 110 && all40.nMix === 53 && all40.nCells === 82 &&
+      optF40.length === 110 && mixF40.length === 53 && cellF40.length === 82 &&
+      missingOpt40 === 0 && missingMix40 === 0 && badCell40 === 0 &&
+      res40.missPara.length === 0 && res40.conflicts.length === 0 &&
+      (rd40.xml.match(/<w:control\b/g) || []).length === 0 &&
+      (all40.fills.filter(function (f) { return f.t === 'paraByText' && f.scope === '7.2.15' && /^☑/.test(String(f.v)); }).length === 3));
+    report('#40 8.2.3「是」勾选导出写入正确段落且不串改 6.1.3 表格；国标全部 110 条选项/53 勾选段/82 表格勾选格与 7.2.15 结构勾选全量逐项导出',
+      !!(ok823 && all40Ok),
+      JSON.stringify({ ok823: ok823, ev: fill823 && { yes: fill823.yes, kid: fill823.kid }, hit823: hit823.length,
+        n: { opts: all40.nOpts, mix: all40.nMix, cells: all40.nCells },
+        f: { opts: optF40.length, mix: mixF40.length, cells: cellF40.length },
+        missingOpt: missingOpt40, missingMix: missingMix40, badCell: badCell40,
+        miss: res40.missPara.length, conflicts: res40.conflicts.length,
+        ctl: (rd40.xml.match(/<w:control\b/g) || []).length }));
+  } catch (e40) {
+    report('#40 8.2.3 与国标选项全量勾选导出回归', false, String(e40 && e40.stack || e40));
+  }
+
+  /* #41 9.2.6 / 9.2.7 得分表模板宽度 8381 超出版心且左对齐，导出需收敛到版心宽度并水平居中 */
+  try {
+    const eng41 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip41 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl41 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out41 = path.join(PROFILE, 'fit-tbl-926-41.docx');
+    await eng41.fillTemplate(tpl41, [{ t: 'paraAll', old: '__no_such_para_41__', v: '', scope: '__none__' }], out41);
+    const x41 = await (await JSZip41.loadAsync(fs.readFileSync(out41))).file('word/document.xml').async('string');
+    const pgSz41 = /<w:pgSz\b[^>]*\bw:w="(\d+)"/.exec(x41);
+    const pgMar41 = /<w:pgMar\b[^>]*>/.exec(x41);
+    const ml41 = /\bleft="(\d+)"/.exec(pgMar41[0])[1], mr41 = /\bright="(\d+)"/.exec(pgMar41[0])[1];
+    const target41 = (+pgSz41[1]) - (+ml41) - (+mr41);
+    const tbls41 = [];
+    const re41 = /<w:tbl>([\s\S]*?)<\/w:tbl>/g;
+    let m41;
+    while ((m41 = re41.exec(x41)) !== null) {
+      const tb41 = m41[1];
+      if (!/评价内容/.test(tb41) || !/自评得分/.test(tb41)) continue;
+      const before41 = x41.slice(Math.max(0, m41.index - 8000), m41.index);
+      const ids41 = before41.match(/\d+\.\d+\.\d+/g) || [];
+      const id41 = ids41[ids41.length - 1] || '';
+      if (id41 !== '9.2.6' && id41 !== '9.2.7') continue;
+      const pr41 = (tb41.match(/<w:tblPr>[\s\S]*?<\/w:tblPr>/) || [''])[0];
+      const w41 = (pr41.match(/<w:tblW w:w="(\d+)"/) || [])[1];
+      const jc41 = (pr41.match(/<w:jc w:val="(\w+)"/) || [])[1];
+      const grid41 = (tb41.match(/<w:tblGrid>[\s\S]*?<\/w:tblGrid>/) || [''])[0];
+      const gs41 = (grid41.match(/w:w="(\d+)"/g) || []).reduce(function (a, s) { return a + (+s.replace(/\D/g, '')); }, 0);
+      tbls41.push({ id: id41, w: +w41, jc: jc41, gs: gs41 });
+    }
+    const ok41 = tbls41.length === 2 && tbls41.every(function (q) { return q.w === target41 && q.gs === target41 && q.jc === 'center'; });
+    report('#41 9.2.6/9.2.7 得分表导出宽度收敛到版心并水平居中', ok41, JSON.stringify({ target: target41, tbls: tbls41 }));
+  } catch (e41) {
+    report('#41 9.2.6/9.2.7 得分表导出宽度收敛到版心并水平居中', false, String(e41 && e41.stack || e41));
+  }
+
+  /* #42 7.2.15 勾选混合结构自动填入两部分得分并取平均；计分只按混合结构表，不三表合并平均 */
+  try {
+    const r42 = await run(`(async function(){
+      var T = window.__gbTest; T.docNew();
+      location.hash = '#/c/7/7.2.15';
+      await new Promise(function(r){ setTimeout(r, 350); });
+      var st = window.__gbSt('7.2.15');
+      st.s = [5, 0, 4, '', '', ''];
+      st.ev = {}; st.q = ''; st.ql = 's';
+      var cb2 = document.querySelector('#view .bt715[data-i="2"]');
+      if (cb2) cb2.click();
+      await new Promise(function(r){ setTimeout(r, 250); });
+      var s1 = window.__gbSt('7.2.15');
+      var step1 = { s: s1.s.slice(0, 9), raw: T.clauseRaw('7.2.15') };
+      var chip = document.querySelector('#view .opt-chip[data-i="1"][data-v="5"]');
+      if (chip) chip.click();
+      await new Promise(function(r){ setTimeout(r, 250); });
+      var s2 = window.__gbSt('7.2.15');
+      var step2 = { s: s2.s.slice(0, 9), raw: T.clauseRaw('7.2.15') };
+      var cb0 = document.querySelector('#view .bt715[data-i="0"]');
+      if (cb0) cb0.click();
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var cb1 = document.querySelector('#view .bt715[data-i="1"]');
+      if (cb1) cb1.click();
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var step3a = { raw: T.clauseRaw('7.2.15'), ev: JSON.parse(JSON.stringify(window.__gbSt('7.2.15').ev)) };
+      var sel = document.querySelector('#view .score-sel[data-i="8"]');
+      if (sel) { sel.value = '9'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var step3 = { s: window.__gbSt('7.2.15').s.slice(0, 9), raw: T.clauseRaw('7.2.15') };
+      var cb2b = document.querySelector('#view .bt715[data-i="2"]');
+      if (cb2b) cb2b.click();
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var step4 = { raw: T.clauseRaw('7.2.15') };
+      return { step1: step1, step2: step2, step3a: step3a, step3: step3, step4: step4 };
+    })()`);
+    const ok42 = !!(r42 && r42.step1.s[6] === 5 && r42.step1.s[7] === 4 && r42.step1.s[8] === 5 && r42.step1.raw === 5 &&
+      r42.step2.s[6] === 10 && r42.step2.s[7] === 4 && r42.step2.s[8] === 7 && r42.step2.raw === 7 &&
+      r42.step3a.raw === 7 && r42.step3.s[8] === 9 && r42.step3.raw === 9 && r42.step4.raw === 7);
+    report('#42 7.2.15 勾选混合结构自动填入混凝土/钢结构部分得分并取平均，计分只按混合结构表不再三表合并平均',
+      ok42, JSON.stringify(r42));
+  } catch (e42) {
+    report('#42 7.2.15 混合结构自动填值与计分口径', false, String(e42 && e42.stack || e42));
+  }
+
+  /* #43 8.1.1 气候区改为行内下划线「点击填写」样式下拉（Ⅰ~Ⅵ 气候区，无Ⅶ），旧手填值保留显示，导出写回段落 */
+  try {
+    const r43 = await run(`(async function(){
+      var T = window.__gbTest; T.docNew();
+      location.hash = '#/c/8/8.1.1';
+      await new Promise(function(r){ setTimeout(r, 350); });
+      var sel = document.querySelector('#view select.ev-sel-811');
+      var opts = sel ? Array.prototype.map.call(sel.options, function(o){ return o.value; }) : [];
+      var optTexts = sel ? Array.prototype.map.call(sel.options, function(o){ return o.textContent; }) : [];
+      var phText = sel && sel.options[0] ? sel.options[0].textContent : '';
+      var initCls = sel ? sel.className : '';
+      var initPh = !!(sel && sel.classList.contains('is-ph'));
+      var rect0 = sel ? sel.getBoundingClientRect() : null;
+      var parentW = sel && sel.parentElement ? sel.parentElement.getBoundingClientRect().width : 0;
+      var cs = sel ? getComputedStyle(sel) : null;
+      var borderBottom0 = cs ? cs.borderBottomStyle : '';
+      if (sel) { sel.value = 'Ⅵ气候区'; sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true })); }
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var st = window.__gbSt('8.1.1');
+      var m2sel = (st.ev || {}).m2_0;
+      var fills = window.__gbFills().filter(function(f){ return f.scope === '8.1.1' && f.t === 'paraFill'; });
+      var sel2 = document.querySelector('#view select.ev-sel-811');
+      var clsAfter = sel2 ? sel2.className : '';
+      /* 旧手填值兼容：改为旧值后重新进入条文，下拉仍显示原值 */
+      st.ev.m2_0 = '夏热冬暖';
+      location.hash = '#/c/8/8.1.2';
+      await new Promise(function(r){ setTimeout(r, 200); });
+      location.hash = '#/c/8/8.1.1';
+      await new Promise(function(r){ setTimeout(r, 350); });
+      var selOld = document.querySelector('#view select.ev-sel-811');
+      var oldVal = selOld ? selOld.value : null;
+      var oldOpts = selOld ? Array.prototype.map.call(selOld.options, function(o){ return o.value; }) : [];
+      return { hasSel: !!sel, opts: opts, optTexts: optTexts, phText: phText, initCls: initCls,
+        initPh: initPh, width: rect0 ? rect0.width : 0, parentW: parentW, borderBottom: borderBottom0,
+        m2: m2sel, fills: fills, sel2Value: sel2 ? sel2.value : null, clsAfter: clsAfter,
+        oldVal: oldVal, oldOpts: oldOpts };
+    })()`);
+    const ok43 = !!(r43 && r43.hasSel &&
+      r43.opts.join('|') === '|Ⅰ气候区|Ⅱ气候区|Ⅲ气候区|Ⅳ气候区|Ⅴ气候区|Ⅵ气候区' &&
+      r43.optTexts.join('|') === '点击填写|Ⅰ气候区|Ⅱ气候区|Ⅲ气候区|Ⅳ气候区|Ⅴ气候区|Ⅵ气候区' &&
+      r43.opts.indexOf('Ⅶ气候区') < 0 && r43.phText === '点击填写' &&
+      /fill-in/.test(r43.initCls) && !/ev-sel(\s|$)/.test(r43.initCls) && r43.initPh &&
+      r43.width > 0 && r43.width < r43.parentW * 0.8 && r43.borderBottom === 'solid' &&
+      r43.m2 === 'Ⅵ气候区' && r43.fills && r43.fills.length === 1 && r43.fills[0].vals && r43.fills[0].vals[0] === 'Ⅵ气候区' &&
+      r43.sel2Value === 'Ⅵ气候区' && !/is-ph/.test(r43.clsAfter) &&
+      r43.oldVal === '夏热冬暖' && r43.oldOpts.indexOf('夏热冬暖') >= 0);
+    report('#43 8.1.1 气候区改为行内下划线「点击填写」下拉（Ⅰ~Ⅵ 气候区，无Ⅶ），导出写回段落', ok43, JSON.stringify(r43));
+  } catch (e43) {
+    report('#43 8.1.1 行内气候区下拉', false, String(e43 && e43.stack || e43));
+  }
+
+  /* #44 7.2.1 顶部「评价条件」气候区划/楼层数与模板导出同源：界面选Ⅶ必须导出☑Ⅶ（不能再输出旧值Ⅳ）；
+     评价要点不再重复渲染一套 mc1_/mc2_ 勾选；旧项目 pc* 与 mc* 冲突时以顶部可见选择为准，只有 mc* 时迁移回顶部 */
+  try {
+    const r44 = await run(`(async function(){
+      var T = window.__gbTest; T.docNew();
+      T.rvSetProj({ type: '住宅+公建混合' });
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      location.hash = '#/c/7/7.2.1'; await sleep(380);
+      var dup = document.querySelectorAll('#view .opt-i[data-opts^="mc1_"], #view .opt-i[data-opts^="mc2_"]').length;
+      var pcC = document.querySelector('#view .pc-opt[data-pc="pc_7.2.1_climate_6"]');
+      var pcF = document.querySelector('#view .pc-opt[data-pc="pc_7.2.1_floor_4"]');
+      if (pcC) pcC.click(); if (pcF) pcF.click(); await sleep(150);
+      var st = window.__gbSt('7.2.1');
+      function fills721(){ return window.__gbFills().filter(function(f){ return f.scope === '7.2.1' && f.t === 'paraAll' && /建筑气候|楼层数/.test(f.old || ''); }); }
+      var click = { dup: dup, ev: JSON.parse(JSON.stringify(st.ev)), fills: fills721(),
+        on: Array.prototype.map.call(document.querySelectorAll('#view .pc-opt.on'), function(e){ return e.getAttribute('data-pc'); }) };
+      /* 旧数据冲突：pc 选Ⅶ、mc 还是Ⅳ → 重进条文后 pc 胜出并同步 mc */
+      st.ev = { 'pc_7.2.1_climate_6': true, mc1_3: true, mc2_4: true };
+      location.hash = '#/c/7/7.2.2'; await sleep(240);
+      location.hash = '#/c/7/7.2.1'; await sleep(360);
+      var st2 = window.__gbSt('7.2.1');
+      var migPc = { ev: JSON.parse(JSON.stringify(st2.ev)),
+        on: Array.prototype.map.call(document.querySelectorAll('#view .pc-opt.on'), function(e){ return e.getAttribute('data-pc'); }),
+        fills: fills721() };
+      /* 只有旧 mc（无 pc）→ 自动迁移出顶部勾选 */
+      st2.ev = { mc1_3: true, mc2_4: true };
+      location.hash = '#/c/7/7.2.2'; await sleep(240);
+      location.hash = '#/c/7/7.2.1'; await sleep(360);
+      var st3 = window.__gbSt('7.2.1');
+      var migMc = { ev: JSON.parse(JSON.stringify(st3.ev)),
+        on: Array.prototype.map.call(document.querySelectorAll('#view .pc-opt.on'), function(e){ return e.getAttribute('data-pc'); }),
+        fills: fills721() };
+      return { click: click, migPc: migPc, migMc: migMc };
+    })()`);
+    const eng44 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip44 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl44 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out44 = path.join(PROFILE, 'pc721-44.docx');
+    await eng44.fillTemplate(tpl44, r44.click.fills, out44);
+    const xml44 = await (await JSZip44.loadAsync(fs.readFileSync(out44))).file('word/document.xml').async('string');
+    const paras44 = (xml44.match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || []).map(function (p) {
+      return (p.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]/g, '');
+    });
+    const fv44 = function (fills, re) { var x = (fills || []).filter(function (f) { return re.test(f.old || ''); })[0]; return x ? String(x.v || '').replace(/[\s\u3000]/g, '') : ''; };
+    const c44 = r44.click;
+    const ok44 = !!(c44 && c44.dup === 0 && c44.ev.mc1_6 === true && c44.ev.mc2_4 === true && !c44.ev.mc1_3 &&
+      c44.on.join(',') === 'pc_7.2.1_climate_6,pc_7.2.1_floor_4' &&
+      paras44.filter(function (t) { return t === '建筑气候区划：□Ⅰ□Ⅱ□Ⅲ□Ⅳ□Ⅴ□Ⅵ☑Ⅶ'; }).length === 1 &&
+      paras44.filter(function (t) { return t === '楼层数：□3层及以下□4~6层□7~12层□13~18层☑19层及以上'; }).length === 1 &&
+      r44.migPc.ev['pc_7.2.1_climate_6'] === true && r44.migPc.ev.mc1_6 === true && !r44.migPc.ev.mc1_3 &&
+      r44.migPc.on.join(',') === 'pc_7.2.1_climate_6,pc_7.2.1_floor_4' &&
+      /建筑气候区划：.*☑Ⅶ$/.test(fv44(r44.migPc.fills, /建筑气候区划/)) &&
+      r44.migMc.ev['pc_7.2.1_climate_3'] === true && r44.migMc.ev.mc1_3 === true &&
+      r44.migMc.on.join(',') === 'pc_7.2.1_climate_3,pc_7.2.1_floor_4' &&
+      /建筑气候区划：.*☑Ⅳ.*□Ⅶ/.test(fv44(r44.migMc.fills, /建筑气候区划/)));
+    report('#44 7.2.1 顶部评价条件气候区/楼层勾选与 Word 导出同源（选Ⅶ导☑Ⅶ），旧数据冲突以顶部为准并双向同步',
+      ok44, JSON.stringify({ dup: r44.click && r44.click.dup, clickEv: r44.click && r44.click.ev,
+        clickOn: r44.click && r44.click.on, paras: paras44.filter(function (t) { return /^(建筑气候区划|楼层数)：/.test(t); }),
+        migPc: r44.migPc && { ev: r44.migPc.ev, on: r44.migPc.on, v: fv44(r44.migPc.fills, /建筑气候区划/) },
+        migMc: r44.migMc && { ev: r44.migMc.ev, on: r44.migMc.on, v: fv44(r44.migMc.fills, /建筑气候区划/) } }));
+  } catch (e44) {
+    report('#44 7.2.1 顶部评价条件与导出同源', false, String(e44 && e44.stack || e44));
+  }
+
+  /* #45 得分表合计/单元格 loc 全量审计与 7.2.3 / 8.2.3 公建合计导出修复：
+     7.2.3、8.2.3 的 tlocs.p 原来错指向「评价分值」合计格，导出会把总分拼在原 8/16 后面变成 88/1616，
+     真正的「自评得分」合计格反而空着；全量核对所有得分表 loc 必须位于模板行最右格且模板为空白占位，
+     tlocs 必须位于「合计」行最右格；同时把模板中落后的 5.1.1 标准值、7.2.4 传热系数K 标签按界面数据导出 */
+  try {
+    const eng45 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip45 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl45 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const xmlTpl45 = await (await JSZip45.loadAsync(fs.readFileSync(tpl45))).file('word/document.xml').async('string');
+    const crTpl45 = eng45.indexCells(xmlTpl45);
+    const cellTxt45 = function (x, s, e) {
+      return (x.slice(s, e).match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
+        .map(function (t) { return t.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]+/g, '');
+    };
+    const ph45 = function (t) {
+      const n = String(t || '').replace(/[\s\u3000]+/g, '');
+      return n === '' || n.indexOf('点击填写') >= 0 || n.indexOf('单击') >= 0 || ['输入', '√', '□', '—', '-', '/'].indexOf(n) >= 0;
+    };
+    const tplCell45 = function (loc) {
+      if (!(loc >= 0 && loc < crTpl45.length)) return null;
+      const st = crTpl45[loc][0], en = crTpl45[loc][1];
+      const trA = xmlTpl45.lastIndexOf('<w:tr>', st), trB = xmlTpl45.lastIndexOf('<w:tr ', st);
+      const trS = Math.max(trA, trB), trE = xmlTpl45.indexOf('</w:tr>', en);
+      const tr = trS >= 0 && trE > trS ? xmlTpl45.slice(trS, trE) : '';
+      const rc = tr ? eng45.indexCells(tr) : [];
+      const right = !!(rc.length && (trS + rc[rc.length - 1][0]) === st);
+      return { text: cellTxt45(xmlTpl45, st, en), right: right, rowText: tr.replace(/<[^>]+>/g, '') };
+    };
+    const clauses45 = await run(`(function () {
+      return (window.GB_DATA.clauses || []).map(function (c) {
+        var st = c.st;
+        return {
+          id: c.id, tloc: c.tloc,
+          st: st ? {
+            tloc: st.tloc, tlocs: st.tlocs || null,
+            tables: [st].concat(st.more || []).map(function (t) {
+              return t && (t.r || t.tloc != null) ? {
+                tloc: t.tloc,
+                r: (t.r || []).map(function (row) { return (row || []).map(function (x) { return x && x.loc != null ? x.loc : null; }); })
+              } : null;
+            }).filter(Boolean)
+          } : null
+        };
+      });
+    })()`);
+    const issues45 = [];
+    clauses45.forEach(function (c) {
+      if (c.st) {
+        c.st.tables.forEach(function (tb) {
+          (tb.r || []).forEach(function (row, ri) {
+            const last = row[row.length - 1];
+            const ci = tplCell45(last);
+            if (!ci || !ci.right || !ph45(ci.text)) issues45.push(c.id + ' 行' + ri + ' 末格loc=' + last + ' 非最右或非占位');
+          });
+          if (tb.tloc != null) {
+            const ci = tplCell45(tb.tloc);
+            if (!ci || !ci.right || ci.rowText.indexOf('合计') < 0 || !ph45(ci.text)) issues45.push(c.id + ' 合计tloc=' + tb.tloc + ' 错位');
+          }
+        });
+        if (c.st.tlocs) Object.keys(c.st.tlocs).forEach(function (k) {
+          const loc = c.st.tlocs[k], ci = tplCell45(loc);
+          if (!ci || !ci.right || ci.rowText.indexOf('合计') < 0 || !ph45(ci.text)) issues45.push(c.id + ' tlocs.' + k + '=' + loc + ' 错位');
+        });
+      }
+      if (c.tloc != null) {
+        const ci = tplCell45(c.tloc);
+        if (!ci || !ci.right || ci.rowText.indexOf(c.id) < 0 || !ph45(ci.text)) issues45.push(c.id + ' 汇总tloc=' + c.tloc + ' 错位');
+      }
+    });
+    /* 7.2.3 / 8.2.3 公建合计导出到正确的自评得分合计格，评价分值合计格不再被拼成 88/1616 */
+    const r45 = await run(`(async function () {
+      var T = window.__gbTest; T.docNew();
+      T.rvSetProj({ type: '住宅+公建混合' });
+      var s723 = window.__gbSt('7.2.3'); s723.s = [8, 8]; s723.ql = 's'; s723.q = '';
+      var s823 = window.__gbSt('8.2.3'); s823.s = []; s823.s[0] = 10; s823.s[7] = 10; s823.s[8] = 6; s823.ql = 's'; s823.q = '';
+      await new Promise(function (r) { setTimeout(r, 180); });
+      return { fills: window.__gbFills(), tlocs723: window.GB_DATA.clauses.filter(function (c) { return c.id === '7.2.3'; })[0].st.tlocs,
+        tlocs823: window.GB_DATA.clauses.filter(function (c) { return c.id === '8.2.3'; })[0].st.tlocs };
+    })()`);
+    const out45 = path.join(PROFILE, 'loc-audit-45.docx');
+    const res45 = await eng45.fillTemplate(tpl45, r45.fills, out45);
+    const xml45 = await (await JSZip45.loadAsync(fs.readFileSync(out45))).file('word/document.xml').async('string');
+    const cr45 = eng45.indexCells(xml45);
+    const outCell45 = function (loc) { return cr45[loc] ? cellTxt45(xml45, cr45[loc][0], cr45[loc][1]) : ''; };
+    const p723 = r45.tlocs723.p, p823 = r45.tlocs823.p;
+    const okCells45 = !!(outCell45(p723 - 1) === '8' && outCell45(p723) === '8' && outCell45(p723).indexOf('88') < 0 &&
+      outCell45(p823 - 1) === '16' && outCell45(p823) === '16' &&
+      outCell45(1287) === '标准值≤0.08' && outCell45(1288) === '标准值≤0.03' && outCell45(1290) === '标准值≤300' &&
+      outCell45(5822) === '传热系数K' && outCell45(5824) === 'W/(m2·K)');
+    report('#45 全量得分表/汇总 loc 与模板映射审计通过；7.2.3/8.2.3 公建合计写入自评得分列不再拼出88/16+16；5.1.1标准值、7.2.4传热系数K标签按界面数据导出',
+      issues45.length === 0 && okCells45 && res45.missPara.length === 0 && res45.conflicts.length === 0,
+      JSON.stringify({ issues: issues45.slice(0, 8), p723: p723, p823: p823,
+        out: { v723: outCell45(p723 - 1), s723: outCell45(p723), v823: outCell45(p823 - 1), s823: outCell45(p823),
+          v511: [outCell45(1287), outCell45(1288), outCell45(1290)], lab724: outCell45(5822), unit724: outCell45(5824) },
+        miss: res45.missPara.length, conflicts: res45.conflicts.length }));
+  } catch (e45) {
+    report('#45 全量得分表 loc 审计与 7.2.3/8.2.3 合计导出', false, String(e45 && e45.stack || e45));
+  }
+
+  /* #46 同一款并列选项（7.2.11 第一款两项各 6 分、4.2.8 两项各 10 分、8.2.1 三项各 10 分）：
+     可同时勾选并保持钉住，共用该款一个自评得分格且只按最高分计一次，不能点第二个把前一个分数点没 */
+  try {
+    const r46 = await run(`(async function(){
+      var T = window.__gbTest;
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      function snap(cid){
+        var st = window.__gbSt(cid);
+        return {
+          s: (st.s || []).slice(),
+          ev: JSON.parse(JSON.stringify(st.ev || {})),
+          raw: T.clauseRaw(cid),
+          pill: (document.getElementById('clausePill') || {}).textContent || '',
+          chips: Array.prototype.map.call(document.querySelectorAll('#view .opt-chip'), function(e){
+            return { r: e.dataset.r || '', par: e.dataset.par || '', v: e.dataset.v || '', on: e.classList.contains('on') };
+          })
+        };
+      }
+      T.docNew(); location.hash = '#/c/7/7.2.11'; await sleep(350);
+      var st = window.__gbSt('7.2.11'); st.s = []; st.ev = {}; st.q = ''; st.ql = '';
+      location.hash = '#/c/7/7.2.11'; await sleep(300);
+      var init = snap('7.2.11');
+      var r0 = document.querySelector('#view .opt-chip[data-r="0"]'); if (r0) r0.click(); await sleep(150);
+      var a = snap('7.2.11');
+      var r1 = document.querySelector('#view .opt-chip[data-r="1"]'); if (r1) r1.click(); await sleep(150);
+      var b = snap('7.2.11');
+      var g2 = document.querySelector('#view .opt-chip[data-i="2"][data-v="6"]'); if (g2) g2.click(); await sleep(150);
+      var c = snap('7.2.11');
+      location.hash = '#/c/7/7.2.11'; await sleep(300);
+      var re = snap('7.2.11');
+      var d0 = document.querySelector('#view .opt-chip[data-r="0"]'); if (d0) d0.click(); await sleep(150);
+      var d = snap('7.2.11');
+      var d1 = document.querySelector('#view .opt-chip[data-r="1"]'); if (d1) d1.click(); await sleep(150);
+      var e = snap('7.2.11');
+      async function parTest(cid, hash, rlist){
+        T.docNew(); location.hash = hash; await sleep(350);
+        var s0 = window.__gbSt(cid); s0.s = []; s0.ev = {}; s0.q = ''; s0.ql = '';
+        location.hash = hash; await sleep(300);
+        rlist.forEach(function(rr){
+          var el = document.querySelector('#view .opt-chip[data-r="' + rr + '"]'); if (el) el.click();
+        });
+        await sleep(200);
+        return snap(cid);
+      }
+      var t428 = await parTest('4.2.8', '#/c/4/4.2.8', ['0','1']);
+      var t821 = await parTest('8.2.1', '#/c/8/8.2.1', ['0','1','2']);
+      return { init: init, a: a, b: b, c: c, re: re, d: d, e: e, t428: t428, t821: t821 };
+    })()`);
+    const chips46 = function (v, list) {
+      const m = {};
+      (v.chips || []).forEach(function (x) { if (x.r !== '') m[x.r] = x; });
+      return list.every(function (r) { return !!(m[r] && m[r].on) === true; });
+    };
+    const par0 = r46.init.chips.filter(function (x) { return x.par === '1' && x.r !== ''; });
+    const ok46 = !!(par0.length === 2 && par0.every(function (x) { return !x.on; }) &&
+      r46.a.s[0] === 6 && r46.a.raw === 6 && chips46(r46.a, ['0']) && !chips46(r46.a, ['1']) && r46.a.ev.mpick_0 === 1 && !r46.a.ev.mpick_1 &&
+      r46.b.s[0] === 6 && r46.b.raw === 6 && chips46(r46.b, ['0', '1']) && r46.b.ev.mpick_0 === 1 && r46.b.ev.mpick_1 === 1 &&
+      r46.c.s[0] === 6 && r46.c.s[2] === 6 && r46.c.raw === 12 && r46.c.pill.indexOf('12 / 12') >= 0 &&
+      r46.re.s[0] === 6 && r46.re.raw === 12 && chips46(r46.re, ['0', '1']) &&
+      r46.d.s[0] === 6 && r46.d.raw === 12 && !chips46(r46.d, ['0']) && chips46(r46.d, ['1']) &&
+      (r46.e.s[0] === '' || r46.e.s[0] == null) && r46.e.raw === 6 && !chips46(r46.e, ['0']) && !chips46(r46.e, ['1']) &&
+      r46.t428.s[0] === 10 && r46.t428.raw === 10 && chips46(r46.t428, ['0', '1']) &&
+      r46.t821.s[0] === 10 && r46.t821.raw === 10 && chips46(r46.t821, ['0', '1', '2']));
+    report('#46 7.2.11 第一款并列选项可同时勾选且仍按 6 分计一次；4.2.8、8.2.1 同类同款并列选项一并修复',
+      ok46, JSON.stringify({ init: par0, a: r46.a, b: r46.b, c: r46.c, re: r46.re, d: r46.d, e: r46.e,
+        t428: { s: r46.t428.s, raw: r46.t428.raw, chips: r46.t428.chips }, t821: { s: r46.t821.s, raw: r46.t821.raw, chips: r46.t821.chips } }));
+  } catch (e46) {
+    report('#46 7.2.11 第一款并列选项同时勾选且最高 6 分', false, String(e46 && e46.stack || e46));
+  }
+
+  /* #47 7.2.18 绿色建材用量：模板段 P1391 的 FORMTEXT 域可见结果是 5 个 U+2002 空白而非「点击填写」，
+     旧 fillParaFields 只识别字面「点击填写」，导致界面已填 12 t 导出仍为空白；同时验证同条其余两个
+     混排填空（绿色建筑类型、应用比例）及回导不受影响，且全量模板不存在第二个同类空白域段 */
+  try {
+    const eng47 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip47 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl47 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const xmlTpl47 = await (await JSZip47.loadAsync(fs.readFileSync(tpl47))).file('word/document.xml').async('string');
+    const field47Count = (xmlTpl47.match(/FORMTEXT/g) || []).length;
+    const r47 = await run(`(async function(){
+      var T = window.__gbTest;
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      T.docNew(); location.hash = '#/c/7/7.2.18'; await sleep(350);
+      var opt = document.querySelector('#view .opt-i[data-opts="o2_0"]'); if (opt) opt.click();
+      await sleep(100);
+      var got = {};
+      ['m3_0', 'm4_0', 'm5_0'].forEach(function (k, i) {
+        var el = document.querySelector('#view [data-ek="' + k + '"]');
+        got[k] = !!el;
+        if (el) { el.value = ['2', '12', '2'][i]; el.dispatchEvent(new Event('input', { bubbles: true })); }
+      });
+      await sleep(180);
+      var st = window.__gbSt('7.2.18');
+      return { got: got, ev: JSON.parse(JSON.stringify(st.ev || {})),
+        fills: window.__gbFills().filter(function (f) { return f.scope === '7.2.18'; }) };
+    })()`);
+    const out47 = path.join(PROFILE, 'fix-7218-47.docx');
+    const res47 = await eng47.fillTemplate(tpl47, r47.fills, out47);
+    const xml47 = await (await JSZip47.loadAsync(fs.readFileSync(out47))).file('word/document.xml').async('string');
+    const paraOf47 = function (label) {
+      const all = xml47.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) || [];
+      for (let i = 0; i < all.length; i++) {
+        const t = (all[i].match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
+          .map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('');
+        if (t.indexOf(label) >= 0) return { text: t, raw: t.replace(/[\u2002\u2003\u00a0]/g, ' ').replace(/[\s\u3000]+/g, ' ') };
+      }
+      return null;
+    };
+    const u47 = paraOf47('绿色建材用量：'), t47 = paraOf47('绿色建筑类型：'), p47 = paraOf47('绿色建材应用比例：');
+    const sb47 = { window: {} }; sb47.window = sb47;
+    require('vm').createContext(sb47);
+    run50378DataInContext(sb47);
+    require('vm').runInContext(fs.readFileSync(path.join(ROOT, 'app', 'report-io.js'), 'utf8'), sb47);
+    const D47 = sb47.GB_DATA, C47 = D47.clauses.filter(function (c) { return c.id === '7.2.18'; });
+    const B47 = {}; D47.clauses.forEach(function (c) { B47[c.id] = c; });
+    const imp47 = sb47.GBReportIO.parseDocxReport(xml47, { D: D47, CS: C47, BY: B47, stTables: function () { return []; } }, {});
+    const ev47 = (imp47.c['7.2.18'] || {}).ev || {};
+    const ok47 = !!(r47.got.m3_0 && r47.got.m4_0 && r47.got.m5_0 &&
+      r47.ev.m4_0 === '12' && r47.ev.m3_0 === '2' && r47.ev.m5_0 === '2' &&
+      u47 && u47.text.indexOf('点击填写') < 0 && u47.raw.indexOf('绿色建材用量：12 t') >= 0 &&
+      t47 && t47.raw.indexOf('绿色建筑类型：2') >= 0 &&
+      p47 && p47.raw.indexOf('绿色建材应用比例：2%') >= 0 &&
+      !res47.missPara.some(function (m) { return (m.scope || '') === '7.2.18'; }) &&
+      res47.conflicts.length === 0 &&
+      ev47.o2_0 === true && ev47.m3_0 === '2' && ev47.m4_0 === '12' && ev47.m5_0 === '2');
+    report('#47 7.2.18 绿色建材用量模板空白 FORMTEXT 域可写入 12 t，绿色建筑类型/应用比例同步导出，回导一致',
+      ok47, JSON.stringify({ got: r47.got, ev: r47.ev, usage: u47 && u47.raw, type: t47 && t47.raw, ratio: p47 && p47.raw,
+        fieldCount: field47Count, miss: res47.missPara.filter(function (m) { return (m.scope || '') === '7.2.18'; }),
+        conflicts: res47.conflicts.length, imp: ev47 }));
+  } catch (e47) {
+    report('#47 7.2.18 绿色建材用量空白表单域导出', false, String(e47 && e47.stack || e47));
+  }
+
+  /* #48 8.1.6「场地内是否有以下建筑或设施」被模板拆成连续两个 opts 块：
+     前块 餐饮类建筑/锅炉房/垃圾运转站，后块 其他…/以上皆无。
+     勾选「以上皆无」必须跨块清掉前面所有勾选（含「其他…」手填值）；反向勾前面任一项也要取消「以上皆无」 */
+  try {
+    const r48 = await run(`(async function(){
+      var T = window.__gbTest;
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      T.docNew(); location.hash = '#/c/8/8.1.6'; await sleep(350);
+      var q = function(sel){ return document.querySelector('#view ' + sel); };
+      var groups = Array.prototype.map.call(document.querySelectorAll('#view .ev-opts'), function(g){
+        return g.getAttribute('data-og');
+      });
+      q('.opt-i[data-opts="o2_0"]').click(); await sleep(60);
+      q('.opt-i[data-opts="o2_1"]').click(); await sleep(60);
+      var oth = q('.opt-i[data-opts="o3_0"]'); if (oth) oth.click();
+      var inp = q('[data-ek="o3_0_t"]');
+      if (inp) { inp.value = '备餐间'; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+      await sleep(120);
+      var before = JSON.parse(JSON.stringify(window.__gbSt('8.1.6').ev || {}));
+      q('.opt-i[data-opts="o3_1"]').click(); await sleep(150);
+      var st1 = JSON.parse(JSON.stringify(window.__gbSt('8.1.6').ev || {}));
+      var ui1 = {};
+      ['o2_0','o2_1','o2_2','o3_0','o3_1'].forEach(function(k){
+        var el = q('.opt-i[data-opts="' + k + '"]'); ui1[k] = el ? el.classList.contains('on') : null;
+      });
+      var inp1 = q('[data-ek="o3_0_t"]');
+      q('.opt-i[data-opts="o2_2"]').click(); await sleep(150);
+      var st2 = JSON.parse(JSON.stringify(window.__gbSt('8.1.6').ev || {}));
+      var ui2 = {};
+      ['o2_0','o2_1','o2_2','o3_0','o3_1'].forEach(function(k){
+        var el = q('.opt-i[data-opts="' + k + '"]'); ui2[k] = el ? el.classList.contains('on') : null;
+      });
+      return { groups: groups, before: before, st1: st1, ui1: ui1, inp1: inp1 ? inp1.value : null,
+        st2: st2, ui2: ui2 };
+    })()`);
+    const ok48 = !!(r48.groups.length === 2 && r48.groups[0] && r48.groups[0] === r48.groups[1] &&
+      r48.before.o2_0 === true && r48.before.o2_1 === true && r48.before.o3_0 === true && r48.before.o3_0_t === '备餐间' &&
+      r48.st1.o2_0 === undefined && r48.st1.o2_1 === undefined && r48.st1.o2_2 === undefined &&
+      r48.st1.o3_0 === undefined && r48.st1.o3_0_t === undefined && r48.st1.o3_1 === true &&
+      r48.ui1.o2_0 === false && r48.ui1.o2_1 === false && r48.ui1.o2_2 === false &&
+      r48.ui1.o3_0 === false && r48.ui1.o3_1 === true && r48.inp1 === '' &&
+      r48.st2.o2_2 === true && r48.st2.o3_1 === undefined && r48.ui2.o2_2 === true && r48.ui2.o3_1 === false);
+    report('#48 8.1.6 拆块选项「以上皆无」跨块清空前面勾选及「其他…」手填值，反向勾选也取消「以上皆无」',
+      ok48, JSON.stringify(r48));
+  } catch (e48) {
+    report('#48 8.1.6 拆块选项「以上皆无」跨块互斥', false, String(e48 && e48.stack || e48));
+  }
+
+  /* #49 9.2.5 钢结构/木结构/混凝土结构不互斥，可同时勾选（以上皆无仍排他）；
+     得分自评两款可同时填写，取平均值并四舍五入，界面、合计、Word 导出与回导一致 */
+  try {
+    const r49 = await run(`(async function(){
+      var T = window.__gbTest;
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      T.docNew(); location.hash = '#/c/9/9.2.5'; await sleep(350);
+      var q = function(sel){ return document.querySelector('#view ' + sel); };
+      function clickOpt(k){ var el = q('.opt-i[data-opts="' + k + '"]'); if (el) el.click(); }
+      function optOn(k){ var el = q('.opt-i[data-opts="' + k + '"]'); return !!(el && el.classList.contains('on')); }
+      var opts = q('.ev-opts');
+      var single = opts ? opts.getAttribute('data-single') : 'missing';
+      clickOpt('o0_0'); await sleep(60);
+      clickOpt('o0_1'); await sleep(60);
+      clickOpt('o0_2'); await sleep(150);
+      var allOn = { o0_0: optOn('o0_0'), o0_1: optOn('o0_1'), o0_2: optOn('o0_2') };
+      var evAll = JSON.parse(JSON.stringify(window.__gbSt('9.2.5').ev || {}));
+      clickOpt('o0_3'); await sleep(150);
+      var exclOn = { o0_0: optOn('o0_0'), o0_1: optOn('o0_1'), o0_2: optOn('o0_2'), o0_3: optOn('o0_3') };
+      var evExcl = JSON.parse(JSON.stringify(window.__gbSt('9.2.5').ev || {}));
+      clickOpt('o0_0'); await sleep(150);
+      var backOn = { o0_0: optOn('o0_0'), o0_3: optOn('o0_3') };
+      function clickChip(i, v){ var el = q('.opt-chip[data-i="' + i + '"][data-v="' + v + '"]'); if (el) el.click(); }
+      clickChip(0, 10); await sleep(120);
+      clickChip(1, 5); await sleep(180);
+      var st1 = window.__gbSt('9.2.5');
+      var both1 = {
+        s: st1.s.slice(0, 3), raw: T.clauseRaw('9.2.5'), score: T.clauseScore('9.2.5'),
+        pill: (document.getElementById('clausePill') || {}).textContent || '',
+        tot: (q('.tot-score') || {}).textContent || ''
+      };
+      clickChip(1, 10); await sleep(180);
+      var st2 = window.__gbSt('9.2.5');
+      var both2 = { s: st2.s.slice(0, 3), raw: T.clauseRaw('9.2.5'), score: T.clauseScore('9.2.5') };
+      clickChip(1, 5); await sleep(180);
+      var stF = window.__gbSt('9.2.5');
+      var c = window.GB_DATA.clauses.filter(function(x){ return x.id === '9.2.5'; })[0];
+      var locs = { r0: c.st.r[0][c.st.r[0].length - 1].loc,
+        r1: c.st.r[1][c.st.r[1].length - 1].loc, total: c.st.tloc, sum: c.tloc };
+      var fills = window.__gbFills().filter(function(f){
+        return f.t === 'text' && (f.l === locs.r0 || f.l === locs.r1 || f.l === locs.total || f.l === locs.sum);
+      });
+      var hint = (document.querySelector('#view .hint') || {}).textContent || '';
+      return { single: single, allOn: allOn, evAll: evAll, exclOn: exclOn, evExcl: evExcl,
+        backOn: backOn, both1: both1, both2: both2, stF: stF.s.slice(0, 3),
+        rawF: T.clauseRaw('9.2.5'), scoreF: T.clauseScore('9.2.5'), expF: T.clauseExportScore('9.2.5'),
+        locs: locs, fills: fills, hint: hint };
+    })()`);
+    const fillVal49 = function (loc) {
+      const f49 = (r49.fills || []).filter(function (x) { return x.l === loc; })[0];
+      return f49 ? String(f49.v) : null;
+    };
+    const eng49 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip49 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl49 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out49 = path.join(PROFILE, 'fix-925-49.docx');
+    const res49 = await eng49.fillTemplate(tpl49, r49.fills, out49);
+    const xml49 = await (await JSZip49.loadAsync(fs.readFileSync(out49))).file('word/document.xml').async('string');
+    const sb49 = { window: {} }; sb49.window = sb49;
+    require('vm').createContext(sb49);
+    run50378DataInContext(sb49);
+    require('vm').runInContext(fs.readFileSync(path.join(ROOT, 'app', 'report-io.js'), 'utf8'), sb49);
+    const D49 = sb49.GB_DATA, C49 = D49.clauses.filter(function (c) { return c.id === '9.2.5'; });
+    const B49 = {}; D49.clauses.forEach(function (c) { B49[c.id] = c; });
+    const imp49 = sb49.GBReportIO.parseDocxReport(xml49, { D: D49, CS: C49, BY: B49, stTables: function (cc) { return cc && cc.st ? [cc.st] : []; } }, {});
+    const c49 = imp49.c['9.2.5'] || {};
+    const ok49 = !!(r49.single === null &&
+      r49.allOn.o0_0 && r49.allOn.o0_1 && r49.allOn.o0_2 &&
+      r49.evAll.o0_0 === true && r49.evAll.o0_1 === true && r49.evAll.o0_2 === true && !r49.evAll.o0_3 &&
+      !r49.exclOn.o0_0 && !r49.exclOn.o0_1 && !r49.exclOn.o0_2 && r49.exclOn.o0_3 &&
+      !r49.evExcl.o0_0 && !r49.evExcl.o0_1 && !r49.evExcl.o0_2 && r49.evExcl.o0_3 === true &&
+      r49.backOn.o0_0 === true && r49.backOn.o0_3 === false &&
+      r49.both1.s[0] === 10 && r49.both1.s[1] === 5 && r49.both1.raw === 8 && r49.both1.score === 8 &&
+      r49.both1.pill.indexOf('8 / 10') >= 0 && r49.both1.tot.trim() === '8' &&
+      r49.both2.s[0] === 10 && r49.both2.s[1] === 10 && r49.both2.raw === 10 && r49.both2.score === 10 &&
+      r49.stF[0] === 10 && r49.stF[1] === 5 && r49.rawF === 8 && r49.scoreF === 8 && r49.expF === 8 &&
+      fillVal49(r49.locs.r0) === '10' && fillVal49(r49.locs.r1) === '5' &&
+      fillVal49(r49.locs.total) === '8' && fillVal49(r49.locs.sum) === '8' &&
+      r49.hint.indexOf('第 1、2 款可以同时填写') >= 0 && r49.hint.indexOf('取平均值') >= 0 &&
+      !res49.missPara.some(function (m) { return (m.scope || '') === '9.2.5'; }) &&
+      res49.conflicts.length === 0 &&
+      c49.s && c49.s[0] === 10 && c49.s[1] === 5 && c49.tot === 8);
+    report('#49 9.2.5 钢结构/木结构/混凝土结构可同时勾选，两款得分同填取平均值，导出与回导一致',
+      ok49, JSON.stringify({ single: r49.single, allOn: r49.allOn, exclOn: r49.exclOn,
+        backOn: r49.backOn, both1: r49.both1, both2: r49.both2, stF: r49.stF, rawF: r49.rawF,
+        scoreF: r49.scoreF, expF: r49.expF, fills: r49.fills, imp: { s: c49.s, tot: c49.tot },
+        hint: r49.hint.slice(0, 200), miss: res49.missPara.filter(function (m) { return (m.scope || '') === '9.2.5'; }),
+        conflicts: res49.conflicts.length }));
+  } catch (e49) {
+    report('#49 9.2.5 结构选项不互斥与两款平均计分', false, String(e49 && e49.stack || e49));
+  }
+
+  /* #50 9.2.6 / 9.2.7 得分格居中：模板占位格是「全角空格 + 点击填写 + 全角空格」，
+     且部分段落带 firstLineChars=100 首行缩进。导出居中时必须同时清掉残留空白 run 和首行缩进，
+     否则数字虽带 jc=center 仍会被推偏。全表所有纯数字格逐一核对：文本无前后空白、居中、无缩进。 */
+  try {
+    const r50 = await run(`(async function(){
+      var T = window.__gbTest;
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      T.docNew();
+      location.hash = '#/c/9/9.2.6'; await sleep(350);
+      var s6 = document.querySelector('#view .score-sel[data-i="0"]');
+      if (!s6) return { err: 'no-score-sel-926' };
+      s6.value = '10'; s6.dispatchEvent(new Event('change', { bubbles: true })); await sleep(120);
+      location.hash = '#/c/9/9.2.7'; await sleep(350);
+      var s7 = document.querySelector('#view .score-sel[data-i="0"]');
+      if (s7) { s7.value = '10'; s7.dispatchEvent(new Event('change', { bubbles: true })); }
+      else {
+        var n7 = document.querySelector('#view .score-num[data-i="0"]');
+        if (!n7) return { err: 'no-score-input-927' };
+        n7.value = '10'; n7.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      await sleep(150);
+      var c6 = window.GB_DATA.clauses.filter(function(c){ return c.id === '9.2.6'; })[0];
+      var c7 = window.GB_DATA.clauses.filter(function(c){ return c.id === '9.2.7'; })[0];
+      var lastLoc = function(c){ var row = c.st.r[0]; return row[row.length - 1].loc; };
+      return { fills: window.__gbFills(), s926: T.clauseScore('9.2.6'), s927: T.clauseScore('9.2.7'),
+        locs: { r926: lastLoc(c6), t926: c6.st.tloc, r927: lastLoc(c7), t927: c7.st.tloc } };
+    })()`);
+    const eng50 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip50 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const out50 = path.join(PROFILE, 'fix-926-927-center-50.docx');
+    const res50 = await eng50.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'), r50.fills || [], out50);
+    const xml50 = await (await JSZip50.loadAsync(fs.readFileSync(out50))).file('word/document.xml').async('string');
+    const tbls50 = xml50.match(/<w:tbl(?:\s[^>]*)?>[\s\S]*?<\/w:tbl>/g) || [];
+    const plain50 = function (s) {
+      return (s.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('');
+    };
+    const audit50 = function (marker) {
+      const tb = tbls50.filter(function (t) { return plain50(t).indexOf(marker) >= 0; })[0];
+      if (!tb) return { found: false, bad: [] };
+      const tcs = tb.match(/<w:tc(?:\s[^>]*)?>[\s\S]*?<\/w:tc>/g) || [];
+      const bad = [];
+      let numeric = 0;
+      tcs.forEach(function (tc, i) {
+        const txt = plain50(tc);
+        const trim = txt.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+        if (!/^[0-9]+(?:\.[0-9]+)?$/.test(trim)) return;
+        numeric++;
+        const pprs = tc.match(/<w:pPr>[\s\S]*?<\/w:pPr>/g) || [];
+        const centered = pprs.length > 0 && pprs.every(function (p) { return /<w:jc\b[^>]*w:val="center"\s*\/>/.test(p); });
+        const noIndent = !pprs.some(function (p) {
+          return (p.match(/<w:ind\b[^>]*\/>/g) || []).some(function (ind) {
+            const rest = ind.replace(/\bw:(?:firstLine|firstLineChars|hanging|hangingChars|left|leftChars|right|rightChars|start|end)="0"/g, '');
+            return /\bw:(?:firstLine|firstLineChars|hanging|hangingChars|left|leftChars|right|rightChars|start|end)=/.test(rest);
+          });
+        });
+        const exact = txt === trim;
+        if (!centered || !noIndent || !exact) bad.push({ i: i, text: txt, centered: centered, noIndent: noIndent });
+      });
+      return { found: true, numeric: numeric, bad: bad };
+    };
+    const a926 = audit50('三个阶段应用');
+    const a927 = audit50('再降低1%');
+    const ok50 = !r50.err && r50.s926 === 10 && r50.s927 === 10 &&
+      res50.conflicts.length === 0 && !res50.missPara.some(function (m) { return (m.scope || '') === '9.2.6' || (m.scope || '') === '9.2.7'; }) &&
+      a926.found && a926.numeric > 0 && a926.bad.length === 0 &&
+      a927.found && a927.numeric > 0 && a927.bad.length === 0;
+    report('#50 9.2.6/9.2.7 得分格与合计格导出居中：无残留全角空格、无首行缩进，所有数字格水平居中',
+      ok50, JSON.stringify({ err: r50.err, s926: r50.s926, s927: r50.s927, locs: r50.locs,
+        a926: a926, a927: a927, conflicts: res50.conflicts.length }));
+  } catch (e50) {
+    report('#50 9.2.6/9.2.7 得分格导出居中', false, String(e50 && e50.stack || e50));
+  }
+
+  /* #51 导出收口清理残留 ActiveX：未命中业务填充的选项段落不再原样带出可点击控件，
+     统一原位转普通 □ 文字（按控件高度设字号、段落 spacing 不变），内置模板与自定义模板都覆盖。 */
+  try {
+    const eng51 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip51 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tplEng51 = require(path.join(ROOT, 'desktop', 'template-engine.js'));
+    const tpl51 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out51 = path.join(PROFILE, 'activex-residual-51.docx');
+    await eng51.fillTemplate(tpl51, [], out51);
+    const xt51 = await (await JSZip51.loadAsync(fs.readFileSync(tpl51))).file('word/document.xml').async('string');
+    const xe51 = await (await JSZip51.loadAsync(fs.readFileSync(out51))).file('word/document.xml').async('string');
+    const txt51 = function (p) {
+      return (p.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('');
+    };
+    const spacing51 = function (p) { return (/<w:spacing\b[^>]*\/>/.exec(p) || [''])[0]; };
+    const paras51 = function (x) { return x.match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || []; };
+    const tplPs51 = paras51(xt51), expPs51 = paras51(xe51);
+    const rows51 = [
+      ['墙高超过一定高度与长度即设腰梁及构造柱', 1],
+      ['是否存在可变换功能的室内空间', 2],
+      ['项目设集中供暖系统', 2],
+      ['是否种植无需永久灌溉植物', 2],
+      ['景观水体补水来源', 4],
+      ['项目场地内是否有湿地', 4],
+      ['项目场地内是否有植被', 4],
+      ['距离建筑出入口、新风进气口', 3]
+    ];
+    const bad51 = [];
+    rows51.forEach(function (row) {
+      const mark = row[0], nBox = row[1];
+      const ep = expPs51.find(function (p) { return txt51(p).indexOf(mark) >= 0; }) || '';
+      const tp = tplPs51.find(function (p) { return txt51(p).indexOf(mark) >= 0; }) || '';
+      const nGlyph = (txt51(ep).match(/□/g) || []).length;
+      const szOk = /<w:sz w:val="27"\/>/.test(ep);
+      const spOk = !!ep && !!tp && spacing51(ep) === spacing51(tp);
+      if (!ep || /<w:control\b|<w:object\b/.test(ep) || nGlyph !== nBox || !szOk || !spOk) {
+        bad51.push({ mark: mark, nGlyph: nGlyph, szOk: szOk, spOk: spOk });
+      }
+    });
+    const ctlTpl51 = (xt51.match(/<w:control\b/g) || []).length;
+    const ctlExp51 = (xe51.match(/<w:control\b/g) || []).length;
+    const objExp51 = (xe51.match(/<w:object\b/g) || []).length;
+    const z51 = new JSZip51();
+    z51.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>项目名称：{{项目名称}}</w:t></w:r></w:p><w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>是否：</w:t><w:object><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="height:13.5pt;width:11.25pt;"/><w:control xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:name="CheckBox1"/></w:object></w:r></w:p></w:body></w:document>');
+    const buf51 = await z51.generateAsync({ type: 'nodebuffer' });
+    const tr51 = await tplEng51.fillBuffer(buf51, 'self', { project: { name: '自定义模板测试' } });
+    const tx51 = await (await JSZip51.loadAsync(tr51.buf)).file('word/document.xml').async('string');
+    const customOk51 = !/<w:control\b|<w:object\b/.test(tx51) && tx51.indexOf('自定义模板测试') >= 0 &&
+      /<w:t>□<\/w:t>/.test(tx51) && /<w:sz w:val="27"\/>/.test(tx51);
+    const ok51 = ctlTpl51 > 0 && ctlExp51 === 0 && objExp51 === 0 && bad51.length === 0 && customOk51;
+    report('#51 导出收口清理残留 ActiveX：未填充复选框原位转 □、字号/行距保持，内置与自定义模板均无控件残留',
+      ok51, JSON.stringify({ ctlTpl: ctlTpl51, ctlExp: ctlExp51, objExp: objExp51, bad: bad51, customOk: customOk51 }));
+  } catch (e51) {
+    report('#51 导出收口清理残留 ActiveX', false, String(e51 && e51.stack || e51));
+  }
+
+  /* #52 表格分页正式化：行不跨页拆、表头跨页重复、中小表整表同页、大表首尾绑定，
+     模板显式 keepNext/keepLines/tblHeader="0" 要改为打开，独立分页空段并到下一段且不出空白页 */
+  try {
+    const eng52 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip52 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const fix52 = eng52._fixTablePageFlow;
+    const mkRow52 = function (cells, trPr) {
+      return '<w:tr>' + (trPr || '') + cells.map(function (t) {
+        return '<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:keepNext w:val="0"/><w:keepLines w:val="0"/></w:pPr><w:r><w:t>' + t + '</w:t></w:r></w:p></w:tc>';
+      }).join('') + '</w:tr>';
+    };
+    const head52 = '<w:tbl><w:tblPr><w:tblW w:w="7200" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>';
+    const small52 = '<w:document><w:body>' +
+      '<w:p><w:pPr><w:keepNext w:val="0"/></w:pPr><w:r><w:t>表前导语</w:t></w:r></w:p>' +
+      head52 + mkRow52(['序号', '评价内容', '自评得分'], '<w:trPr><w:tblHeader w:val="0"/></w:trPr>') +
+      mkRow52(['1', '内容一', '5']) + mkRow52(['2', '内容二', '5']) + '</w:tbl>' +
+      '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' +
+      '<w:p><w:r><w:t>二、项目效果图</w:t></w:r></w:p></w:body></w:document>';
+    const out52 = fix52(small52);
+    const rows52 = out52.match(/<w:tr>[\s\S]*?<\/w:tr>/g) || [];
+    const countIn52 = function (s, re) { return (s.match(re) || []).length; };
+    const smallOk52 = rows52.length === 3 && rows52.every(function (r) { return /<w:cantSplit\/>/.test(r); }) &&
+      /<w:tblHeader\/>/.test(rows52[0]) && !/<w:tblHeader w:val="0"/.test(out52) &&
+      (rows52[0].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (rows52[1].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (rows52[2].match(/<w:keepNext\/>/g) || []).length === 0 &&
+      (rows52[1].match(/<w:keepLines\/>/g) || []).length === 3 && !/<w:keepLines w:val="0"/.test(out52) &&
+      /<w:keepNext\/>/.test((out52.match(/<w:p>[\s\S]*?<\/w:p>/) || [''])[0]) &&
+      !/<w:br\b[^>]*w:type="page"/.test(out52) && /<w:pageBreakBefore\/>/.test(out52);
+    let bigRows52 = mkRow52(['序号', '评价内容', '自评得分']);
+    for (let i52 = 0; i52 < 21; i52++) bigRows52 += mkRow52([String(i52 + 1), '大表内容' + i52, '5']);
+    const big52 = fix52('<w:document><w:body>' + head52 + bigRows52 + '</w:tbl></w:body></w:document>');
+    const brows52 = big52.match(/<w:tr>[\s\S]*?<\/w:tr>/g) || [];
+    const bigOk52 = brows52.length === 22 && brows52.every(function (r) { return /<w:cantSplit\/>/.test(r); }) &&
+      /<w:tblHeader\/>/.test(brows52[0]) && (brows52[0].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (brows52[1].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (brows52[20].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (brows52[10].match(/<w:keepNext\/>/g) || []).length === 0;
+    const outTpl52 = path.join(PROFILE, 'tableflow-52.docx');
+    await eng52.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'), [], outTpl52);
+    const x52 = await (await JSZip52.loadAsync(fs.readFileSync(outTpl52))).file('word/document.xml').async('string');
+    const trs52 = x52.match(/<w:tr(?=[\s>])[^>]*>/g) || [];
+    const cants52 = x52.match(/<w:cantSplit\/>/g) || [];
+    const effPs52 = x52.match(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/g) || [];
+    const effPbb52 = effPs52.some(function (p) { return p.indexOf('二、项目效果图') >= 0 && /<w:pageBreakBefore\/>/.test(p); });
+    const tplOk52 = trs52.length > 300 && cants52.length >= trs52.length && effPbb52;
+    report('#52 表格分页正式化：行不拆、表头重复、中小表同页、大表首尾绑定，独立分页空段并给下一段且无空白页',
+      smallOk52 && bigOk52 && tplOk52, JSON.stringify({ smallOk52, bigOk52, tplOk52, rows: rows52.length, brows: brows52.length,
+        trs: trs52.length, cants: cants52.length, effPbb: effPbb52 }));
+  } catch (e52) {
+    report('#52 表格分页正式化', false, String(e52 && e52.stack || e52));
   }
 
 };
