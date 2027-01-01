@@ -111,7 +111,13 @@
   function esc(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
-  function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+  function normNumText(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\uFF10-\uFF19]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+      .replace(/\uFF0E/g, '.')
+      .replace(/\uFF0D/g, '-');
+  }
+  function num(v) { var n = parseFloat(normNumText(v)); return isFinite(n) ? n : 0; }
   function fmt(n) {
     n = num(n);
     return String(Math.round(n * 100) / 100);
@@ -149,15 +155,23 @@
       if (!d.file) { drop.push(d); return; }
       if (!(window.GBApi && window.GBApi.readTextFile)) { reads.push(Promise.reject(new Error('桌面版才支持读取项目文件'))); return; }
       reads.push(window.GBApi.readTextFile(d.file).then(function (r) {
-        if (!r || !r.ok) { drop.push(d); return; }
+        if (!r || !r.ok) { drop.push(d); return null; }
         var txt = typeof r.content === 'string' ? r.content : (typeof r.text === 'string' ? r.text : '');
         var pr = IO.parseGbr(txt);
-        if (!pr.ok) { drop.push(d); return; }
-        d.state = pr.state;
-        invalidateDocBody(d);
-        d.dirty = false;
+        if (!pr.ok) { drop.push(d); return null; }
+        var adopt = (window.GBFileStale && typeof window.GBFileStale.adoptBaseline === 'function')
+          ? window.GBFileStale.adoptBaseline(d.file, r)
+          : Promise.resolve({ ok: true });
+        return Promise.resolve(adopt).then(function (ar) {
+          if (!ar || ar.ok === false) { drop.push(d); return null; }
+          d.state = pr.state;
+          invalidateDocBody(d);
+          d.dirty = false;
+          return null;
+        });
       }, function () {
         drop.push(d);
+        return null;
       }));
     });
     return Promise.all(reads).then(function () {
@@ -182,6 +196,17 @@
     el.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.classList.remove('show'); }, ms || 2800);
+  }
+  /* 手填自由文本单字段上限与 normalizeState 保持一致；超长粘贴立即截断并提示。 */
+  function clipFieldInput(t) {
+    var max = (typeof IO !== 'undefined' && IO && IO.FREE_TEXT_MAX) || 50000;
+    var v = String(t && t.value != null ? t.value : '');
+    if (v.length > max) {
+      v = v.slice(0, max);
+      if (t) t.value = v;
+      toast('单个字段最多 ' + max + ' 字，超出部分已截断');
+    }
+    return v;
   }
   function cur() { return DOCS[ACTIVE] || DOCS[0]; }
   function S() { return cur().state; }
@@ -304,7 +329,11 @@
     var mid = $('topbarMid');
     if (!mid) return;
     var T = IO.totals(S(), DATA);
-    var starCls = T.star ? 'gold' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray'));
+    var decl = String((S().project && S().project.level) || '').trim();
+    var declRank = IO.levelRank(decl);
+    var showRank = declRank || T.star || 0;
+    var showDisp = decl ? IO.levelStars(decl) : IO.levelStars(T.starLabel);
+    var starCls = showRank ? 'gold' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray'));
     var reqTitle = '设计阶段参评必达分合计 ' + fmt(T.requiredNeed) + ' 分';
     if (T.requiredState === 'pending') reqTitle += '；待确认：' + T.requiredPending.join('、');
     if (T.requiredState === 'fail') reqTitle += '；低于必达分：' + T.failRequired.join('、');
@@ -313,7 +342,7 @@
       : '<span class="pill ' + (T.requiredState === 'fail' ? 'red' : '') + '" title="' + esc(reqTitle) + '">必达分 ' + fmt(T.requiredEarned) + ' / ' + fmt(T.requiredNeed) + '</span>';
     mid.innerHTML =
       '<span class="pill">总得分 <b style="font-size:13px">' + fmt(T.total) + '</b></span>' +
-      '<span class="pill ' + starCls + '">' + esc(IO.levelStars(T.starLabel)) + '</span>' + reqPill;
+      '<span class="pill ' + starCls + '">' + esc(showDisp) + '</span>' + reqPill;
   }
   function updateStdName() {
     var t = $('stdNameText');
@@ -344,7 +373,8 @@
     var items = [{ c: '', n: '总览' }].concat(CHS.map(function (c) { return { c: c.code, n: c.name }; }));
     nav.innerHTML = items.map(function (it) {
       var on = it.c === '' ? !curCh : curCh === it.c;
-      return '<a class="' + (on ? 'on' : '') + '" href="' + (it.c ? '#/c/' + it.c : '#/') + '" data-go="' + (it.c ? '#/c/' + it.c : '#/') + '">' +
+      return '<a class="' + (on ? 'on' : '') + '" href="' + (it.c ? '#/c/' + it.c : '#/') + '" data-go="' + (it.c ? '#/c/' + it.c : '#/') + '"' +
+        (on ? ' aria-current="page"' : '') + '>' +
         (it.c ? '<i>' + it.c + '</i>' : '') + esc(it.n) + '</a>';
     }).join('');
   }
@@ -583,21 +613,83 @@
     });
   }
   function closeExportDone() { var r = $('expDone'); if (r) r.hidden = true; }
-  function showExportDone(pathOrList, dir) {
+  function expFailNameInd(f) {
+    var p = f && f.path ? baseName(f.path) : '';
+    if (p) return p;
+    if (f && f.kind === 'self') return '绿色工业建筑自评估报告';
+    if (f && f.kind === 'shenzhen') return '绿色专篇（工业建筑·设计阶段）';
+    return '报告';
+  }
+  function expFailReasonInd(f) {
+    if (!f) return '未完成';
+    if (f.canceled) return '已取消导出';
+    return String(f.error || '未完成');
+  }
+  function expFailedFilesInd(r) {
+    return ((r && r.files) || []).filter(function (f) { return f && !f.ok; });
+  }
+  function expFailBriefInd(r) {
+    var bad = expFailedFilesInd(r);
+    if (bad.length > 1) return bad.map(function (f) { return expFailNameInd(f) + '：' + expFailReasonInd(f); }).join('；');
+    return String((r && r.error) || (bad[0] && expFailReasonInd(bad[0])) || '未知错误');
+  }
+  function expShowAllDoneInd(r, dir) {
+    var files = (r && r.files) || [];
+    var good = files.filter(function (f) { return f && f.ok && f.path; }).map(function (f) { return f.path; });
+    var failed = expFailedFilesInd(r);
+    var opts = {};
+    if (failed.length) opts.failed = failed;
+    var extra = '';
+    if (r && r.overwritten && r.overwritten.length) extra = '已覆盖 ' + r.overwritten.length + ' 个旧文件。';
+    else if (r && r.renamed && r.renamed.length) extra = '旧文件已保留，部分新文件已自动改名。';
+    if (extra) opts.note = extra;
+    showExportDone(good, dir || (r && r.dir) || '', opts);
+  }
+  function showExportDone(pathOrList, dir, opts) {
     expProgHideSticky();
-    var list = Array.isArray(pathOrList) ? pathOrList.filter(Boolean) : (pathOrList ? [pathOrList] : []);
+    var o = opts || {};
+    var raw = Array.isArray(pathOrList) ? pathOrList : (pathOrList ? [pathOrList] : []);
+    var list = [];
+    raw.forEach(function (f) {
+      if (!f) return;
+      if (typeof f === 'string') list.push({ path: f });
+      else if (f.ok !== false && f.path) list.push(f);
+    });
+    var failed = (o.failed || []).filter(function (f) { return f && f.ok === false; });
+    if (!list.length && !failed.length) return;
     var root = $('expDone'), body = $('expDoneBody');
-    if (!root || !body) { toast('已导出：' + list.join('、')); return; }
-    if (!dir && list[0]) dir = String(list[0]).replace(/[\\/][^\\/]+$/, '');
+    if (!root || !body) {
+      var msg = list.length
+        ? ('已导出 ' + list.length + ' 份到：' + (dir || '') + (failed.length ? '；另有 ' + failed.length + ' 份未导出' : ''))
+        : ('以下报告未导出：' + failed.map(function (f) { return expFailNameInd(f) + '（' + expFailReasonInd(f) + '）'; }).join('；'));
+      toast(msg);
+      return;
+    }
+    if (!dir && list[0]) dir = String(list[0].path || '').replace(/[\\/][^\\/]+$/, '');
     EXP_DONE.dir = dir || '';
-    body.innerHTML = '<div class="exp-done-dir">导出位置：' + esc(dir) + '</div>' +
-      '<div class="exp-done-list">' + list.map(function (path) {
+    var html = '';
+    if (dir) html += '<div class="exp-done-dir">导出位置：' + esc(dir) + '</div>';
+    if (list.length) {
+      html += '<div class="exp-done-list">' + list.map(function (f) {
+        var p = String(f.path || ''), nm = baseName(p);
         return '<div class="exp-done-item"><span class="exp-done-ico">DOCX</span>' +
-          '<div class="exp-done-info"><b>' + esc(baseName(path)) + '</b><span>' + esc(path) + '</span></div>' +
-          '<button class="btn sm ghost" type="button" data-exp-open="' + esc(path) + '">直接打开文档</button></div>';
+          '<div class="exp-done-info"><b>' + esc(nm) + '</b><span>' + esc(p) + '</span></div>' +
+          '<button class="btn sm ghost" type="button" data-exp-open="' + esc(p) + '">直接打开文档</button></div>';
       }).join('') + '</div>';
-    if ($('expDoneSum')) $('expDoneSum').textContent = '已导出 ' + list.length + ' 份';
-    if ($('expDoneTip')) $('expDoneTip').textContent = '文件已保存到本机';
+    }
+    if (o.note) html += '<div class="exp-done-note">' + esc(o.note) + '</div>';
+    if (failed.length) {
+      html += '<div class="exp-done-warn">以下报告未导出：' +
+        failed.map(function (f) { return esc(expFailNameInd(f)) + '（' + esc(expFailReasonInd(f)) + '）'; }).join('；') +
+        '</div>';
+    }
+    body.innerHTML = html;
+    if ($('expDoneSum')) $('expDoneSum').textContent = failed.length
+      ? ('已导出 ' + list.length + ' 份，未导出 ' + failed.length + ' 份')
+      : ('已导出 ' + list.length + ' 份');
+    if ($('expDoneTip')) $('expDoneTip').textContent = failed.length
+      ? ('成功 ' + list.length + ' 份，其余未导出')
+      : '文件已保存到本机';
     root.hidden = false;
   }
 
@@ -826,22 +918,28 @@
     EXP_PICK.busy = true;
     expRenderTargetInd();
     window.GBApi.exportIndAll({ items: EXP_PICK.items, dir: EXP_PICK.dir, conflictMode: EXP_PICK.conflictMode, knownExisting: (EXP_PICK.docx || []).map(function (f) { return String((f && f.name) || ''); }).filter(Boolean) }).then(function (r) {
-      if (!r || r.canceled) { EXP_PICK.busy = false; expRenderTargetInd(); return; }
-      var good = (r.files || []).filter(function (f) { return f && f.ok; }).length;
+      if (!r) { EXP_PICK.busy = false; expRenderTargetInd(); return; }
+      if (r.canceled) {
+        EXP_PICK.busy = false;
+        expRenderTargetInd();
+        if (r.files && r.files.length) toast('已取消导出，未生成任何文件');
+        return;
+      }
+      var good = (r.files || []).filter(function (f) { return f && f.ok && f.path; });
       if (!r.ok) {
-        if (good) {
+        if (good.length) {
           expClosePickerInd();
-          showExportDone(r.files.filter(function (f) { return f && f.ok; }).map(function (f) { return f.path; }), r.dir || EXP_PICK.dir);
+          expShowAllDoneInd(r, r.dir || EXP_PICK.dir);
           return;
         }
         EXP_PICK.busy = false;
         expRenderTargetInd();
-        toast('一起导出失败：' + ((r && r.error) || '未知错误'));
+        toast('一起导出失败：' + expFailBriefInd(r));
         return;
       }
       var dir = r.dir || EXP_PICK.dir;
       expClosePickerInd();
-      showExportDone((r.files || []).filter(function (f) { return f && f.ok; }).map(function (f) { return f.path; }), dir);
+      expShowAllDoneInd(r, dir);
     }).catch(function (e) {
       EXP_PICK.busy = false;
       expRenderTargetInd();
@@ -854,14 +952,18 @@
     catch (e) { toast('生成导出内容失败：' + ((e && e.message) || e)); return; }
     toast('正在生成 2 份报告，请选择输出文件夹…');
     window.GBApi.exportIndAll({ items: items }).then(function (r) {
-      if (!r || r.canceled) return;
-      var good = (r.files || []).filter(function (f) { return f && f.ok; });
-      if (!r.ok) {
-        if (good.length) { showExportDone(good.map(function (f) { return f.path; }), r.dir || ''); return; }
-        toast('一起导出失败：' + ((r && r.error) || '未知错误'));
+      if (!r) return;
+      if (r.canceled) {
+        if (r.files && r.files.length) toast('已取消导出，未生成任何文件');
         return;
       }
-      showExportDone(good.map(function (f) { return f.path; }), r.dir || '');
+      var good = (r.files || []).filter(function (f) { return f && f.ok && f.path; });
+      if (!r.ok) {
+        if (good.length) { expShowAllDoneInd(r, r.dir || ''); return; }
+        toast('一起导出失败：' + expFailBriefInd(r));
+        return;
+      }
+      expShowAllDoneInd(r, r.dir || '');
     }).catch(function (e) {
       toast('一起导出失败：' + ((e && e.message) || e));
     });
@@ -1034,6 +1136,69 @@
       return false;
     }).catch(function (e) { toast('打开失败：' + ((e && e.message) || e)); return false; });
   }
+  function showStaleConflict(d, r) {
+    var filePath = (d && d.file) || (r && r.path) || '';
+    var fileName = baseName(filePath) || '当前报告';
+    function activate() {
+      if (!d || DOCS.indexOf(d) < 0) { toast('该报告标签已关闭，无法继续保存'); return false; }
+      var di = DOCS.indexOf(d);
+      if (ACTIVE !== di) { ACTIVE = di; selectDocRender(); }
+      return true;
+    }
+    if (!window.GBFileStale || typeof window.GBFileStale.show !== 'function') {
+      toast((r && r.error) || '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新载入磁盘版本，或使用“另存为”保存到新文件名');
+      return;
+    }
+    window.GBFileStale.show({
+      fileName: fileName,
+      onReload: function () { reloadDocFromDisk(d); },
+      onSaveAs: function () {
+        if (!activate()) return;
+        fileSave(true);
+      }
+    });
+  }
+  /* 只有用户明确选择重新载入并成功解析磁盘正文后，才刷新主进程文件锁基线 */
+  function reloadDocFromDisk(d) {
+    var di = DOCS.indexOf(d);
+    if (di < 0) { toast('该报告标签已关闭，无法重新载入'); return Promise.resolve(false); }
+    var filePath = d && d.file;
+    if (!filePath) { toast('当前报告还没有对应的项目文件'); return Promise.resolve(false); }
+    if (!(window.GBApi && window.GBApi.readTextFile)) { toast('桌面版才支持重新载入文件'); return Promise.resolve(false); }
+    if (ACTIVE !== di) { ACTIVE = di; selectDocRender(); }
+    return window.GBApi.readTextFile(filePath).then(function (r) {
+      if (r && r.routed) { toast('该文件所属规范已变化，无法在当前窗口重新载入'); return false; }
+      if (!r || !r.ok) { toast('重新载入失败：' + ((r && r.error) || '读取不到文件')); return false; }
+      var txt = typeof r.content === 'string' ? r.content : (typeof r.text === 'string' ? r.text : '');
+      var pr = IO.parseGbr(txt);
+      if (!pr.ok) { toast('重新载入失败：' + (pr.error || '文件内容无效')); return false; }
+      var diskPath = r.path || filePath;
+      var adopt = (window.GBFileStale && typeof window.GBFileStale.adoptBaseline === 'function')
+        ? window.GBFileStale.adoptBaseline(filePath, r)
+        : Promise.resolve({ ok: true });
+      return Promise.resolve(adopt).then(function (ar) {
+        if (!ar || ar.ok === false) {
+          toast('重新载入失败：' + ((ar && ar.error) || '文件校验失败'));
+          return false;
+        }
+        var curDi = DOCS.indexOf(d);
+        if (curDi < 0) { toast('该报告标签已关闭，无法重新载入'); return false; }
+        if (ACTIVE !== curDi) { ACTIVE = curDi; selectDocRender(); }
+        d.state = pr.state;
+        invalidateDocBody(d);
+        d.file = diskPath;
+        d.dirty = false;
+        d.hash = '#/';
+        d.scroll = 0;
+        selectDocRender();
+        toast('已重新载入磁盘版本：' + baseName(diskPath));
+        return true;
+      });
+    }).catch(function (e) {
+      toast('重新载入失败：' + String((e && e.message) || e));
+      return false;
+    });
+  }
   function fileSave(asNew) {
     var d = cur();
     if (!d || d.saving) return;
@@ -1056,6 +1221,10 @@
         flushAutosave();
         return;
       }
+      if (r && r.stale) {
+        showStaleConflict(d, r);
+        return;
+      }
       if (r && r.conflict) { toast(r.error || '该文件已在另一个标签打开，请换一个文件名'); return; }
       if (r && r.canceled) return;
       toast('保存失败：' + ((r && r.error) || '未知错误'));
@@ -1072,6 +1241,23 @@
     if (!box) return;
     box.innerHTML = indGradeHintHTML(IO.totals(S(), DATA));
   }
+  /* 选择项目自评等级后就地刷新顶栏、首页大星级、表 1 与提示，不整页重建（避免下拉框失焦） */
+  function refreshLevelViewInd() {
+    var T = IO.totals(S(), DATA);
+    var raw = String((S().project && S().project.level) || '').trim();
+    var canon = raw ? IO.canonicalLevel(raw) : '';
+    var rk = canon ? IO.levelRank(canon) : 0;
+    var declared = !!raw, rank = declared ? rk : (T.star || 0);
+    var disp = declared ? IO.levelStars(canon) : IO.levelStars(T.starLabel);
+    var cls = rank ? 'gold' : (declared ? 'gray' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray')));
+    var sr = $('indStarRow');
+    if (sr) [].forEach.call(sr.querySelectorAll('.star'), function (el, i) { el.classList.toggle('on', rank >= i + 1); });
+    var hp = $('indHomeStarPill'); if (hp) { hp.textContent = disp; hp.className = 'pill ' + cls; }
+    var p1 = $('indT1Pill'); if (p1) { p1.textContent = '当前自评 ' + fmt(T.total) + ' 分 · ' + disp; p1.className = 'pill ' + cls; }
+    var ts = $('indT1Star'); if (ts) ts.textContent = '自评星级：' + disp;
+    refreshGradeHint();
+    updateTopSummary();
+  }
   function syncDeclaredLevelInd() {
     var T = IO.totals(S(), DATA);
     if (T.requiredState === 'fail') { toast('必达分未满足，不满足评价要求'); return false; }
@@ -1082,8 +1268,8 @@
     touch();
     var sel = document.querySelector('#view [data-p="level"]');
     if (sel) sel.value = label;
-    refreshGradeHint();
-    toast('已将建设目标设为：' + IO.levelStars(label));
+    refreshLevelViewInd();
+    toast('已将项目自评等级设为：' + IO.levelStars(label));
     return true;
   }
   /* ---------- 路由（与 50378 一致：支持 #/c/<ch>/<id> 与 #/c/<ch>/<id>/exp，兼容旧 #/c/<id>） ---------- */
@@ -2405,17 +2591,17 @@
       var mfK = t.getAttribute('data-mf-k');
       if (mfK) {
         var mfBox = document.querySelector('.mf-list[data-mf="' + mfK + '"]');
-        var mfVals = mfBox ? [].map.call(mfBox.querySelectorAll('input'), function (x) { return x.value; }) : [t.value];
+        var mfVals = mfBox ? [].map.call(mfBox.querySelectorAll('input'), function (x) { return clipFieldInput(x); }) : [clipFieldInput(t)];
         S().project[mfK] = mfVals.join('\n');
         touch();
         return;
       }
       var p = t.getAttribute('data-p');
       if (p) {
-        S().project[p] = t.value;
+        S().project[p] = clipFieldInput(t);
         touch();
         if (p === 'name') { renderTabs(); pushWinLabel(); }
-        if (p === 'level') refreshGradeHint();
+        if (p === 'level') refreshLevelViewInd();
         return;
       }
       var b = t.getAttribute('data-b');
@@ -2432,8 +2618,9 @@
       if (b) {
         if (!S().basic) S().basic = { ev: '', att: '' };
         var battRow = t.getAttribute('data-batt');
-        if (b === 'att' && battRow != null) S().basic.att = attSet(S().basic.att, parseInt(battRow, 10) || 0, t.value, attExplicitRowCount(S().basic));
-        else S().basic[b] = t.value;
+        var basicVal = clipFieldInput(t);
+        if (b === 'att' && battRow != null) S().basic.att = attSet(S().basic.att, parseInt(battRow, 10) || 0, basicVal, attExplicitRowCount(S().basic));
+        else S().basic[b] = basicVal;
         touch();
         return;
       }
@@ -2450,8 +2637,9 @@
       if (cid && k) {
         var o = cs(cid, true);
         var attRow = t.getAttribute('data-att');
-        if (k === 'att' && attRow != null) o.att = attSet(o.att, parseInt(attRow, 10) || 0, t.value, attExplicitRowCount(o));
-        else o[k] = t.value;
+        var clauseVal = clipFieldInput(t);
+        if (k === 'att' && attRow != null) o.att = attSet(o.att, parseInt(attRow, 10) || 0, clauseVal, attExplicitRowCount(o));
+        else o[k] = clauseVal;
         clearAuto(o); /* 人工改过评价要点/材料后，不再当作本地自动识别结果被覆盖 */
         touch();
       }
@@ -2463,7 +2651,7 @@
       if (pSel && t.tagName === 'SELECT') {
         S().project[pSel] = t.value;
         touch();
-        if (pSel === 'level') refreshGradeHint();
+        if (pSel === 'level') refreshLevelViewInd();
         return;
       }
       var id = t.getAttribute('data-score');
@@ -2558,6 +2746,34 @@
       if ($('pubVer')) $('pubVer').value = v.slice(0, 2).join('.') + '.' + ((parseInt(v[2] || '0', 10) || 0) + 1);
     }).catch(function (e) { updSetState('读取版本信息失败：' + ((e && e.message) || e || '未知错误'), 'err'); });
   }
+  function updFillFoundInd(info, current) {
+    UPD_PENDING = info;
+    updSetState('发现新版本 v' + info.version + '（当前 v' + (current || '') + '）' +
+      (info.size ? '\n安装包 ' + updFmtSize(info.size) : '') + '\n将下载整包并自动重启完成更新。', 'ok');
+    if ($('updNotes')) $('updNotes').textContent = (info.notes || '').slice(0, 4000) || '（本版本没有填写更新说明）';
+    if ($('updGoBtn')) { $('updGoBtn').hidden = false; $('updGoBtn').disabled = false; }
+  }
+  function updShowFoundInd(info, current, autoStart) {
+    var api = window.GBApi && window.GBApi.update;
+    var root = $('upd');
+    if (!api || !root || !info || !info.version) return false;
+    initUpdateUI();
+    root.hidden = false;
+    updSwitchTab('check');
+    if ($('updCur')) $('updCur').textContent = '当前版本 v' + (current || '');
+    updFillFoundInd(info, current);
+    api.info().then(function (r) {
+      if (!r || !r.ok) return;
+      UPD_CUR = r;
+      var pubTab = root.querySelector('.upd-tab[data-tab="publish"]');
+      if (pubTab) pubTab.hidden = !!r.packaged;
+      if (r.packaged) updSwitchTab('check');
+      updFillCfg(r.cfg || {});
+      if (!current && $('updCur')) $('updCur').textContent = '当前版本 v' + r.version;
+    }).catch(function () { });
+    if (autoStart) updGoInd();
+    return true;
+  }
   function updCheckInd() {
     var api = window.GBApi && window.GBApi.update;
     if (!api) return;
@@ -2573,11 +2789,7 @@
       }
       var info = r.info || {};
       if (!info.hasUpdate) { updSetState('已是最新版本（v' + r.current + '）。', 'ok'); return; }
-      UPD_PENDING = info;
-      updSetState('发现新版本 v' + info.version + '（当前 v' + r.current + '）' +
-        (info.size ? '\n安装包 ' + updFmtSize(info.size) : '') + '\n将下载整包并自动重启完成更新。', 'ok');
-      if ($('updNotes')) $('updNotes').textContent = (info.notes || '').slice(0, 4000) || '（本版本没有填写更新说明）';
-      if ($('updGoBtn')) $('updGoBtn').hidden = false;
+      updFillFoundInd(info, r.current);
     }).catch(function (e) {
       updSetState('检查失败：' + ((e && e.message) || e || '未知错误') + '\n可点“更新源设置”修改更新地址。', 'err');
     });
@@ -2668,16 +2880,21 @@
     });
   }
   function silentUpdateCheckInd() {
+    function setVerBadgeInd(ver) {
+      var vb = $('verBadge');
+      if (vb && ver) {
+        vb.textContent = '官方版 v' + ver;
+        vb.title = '官方发布版本标识；非官方修改版不代表作者';
+        vb.hidden = false;
+      }
+    }
+    /* 离线/未配置更新源也先显示本地官方版本号，不依赖联网或 update:info 成功 */
+    setVerBadgeInd(window.GBWindowContext && window.GBWindowContext.appVersion);
     if (!(window.GBApi && window.GBApi.update)) return;
     var btn = $('btnUpdate'); if (!btn) return;
     setTimeout(function () {
       window.GBApi.update.info().then(function (info) {
-        var vb = $('verBadge');
-        if (vb && info && info.version) {
-          vb.textContent = '官方版 v' + info.version;
-          vb.title = '官方发布版本标识；非官方修改版不代表作者';
-          vb.hidden = false;
-        }
+        setVerBadgeInd(info && info.version);
         var c = (info && info.cfg) || {};
         var configured = (c.mode === 'url' && c.manifestUrl) || (c.mode !== 'url' && c.owner && c.repo);
         if (!configured) return;
@@ -2686,6 +2903,11 @@
             btn.textContent = '⟳ 有新版本';
             btn.classList.add('has-new');
             btn.title = '发现新版本 v' + r.info.version + '，点击查看';
+            if (window.GBUpdatePrompt) {
+              window.GBUpdatePrompt.show(r.info, r.current, function (info, current) {
+                updShowFoundInd(info, current, true);
+              });
+            }
           }
         });
       }).catch(function () { });
@@ -2694,10 +2916,17 @@
   if (TEST_HOOKS) window.__openUpdateInd = openUpdateInd;
   function bindGlobalKeys() {
     function hasModalOpen() {
-      var ids = ['cls', 'pre', 'impPreview', 'upd', 'help', 'expDone', 'snMask', 'tplMg'];
+      try {
+        if (window.GBModal && typeof window.GBModal.anyOpen === 'function') return window.GBModal.anyOpen();
+      } catch (e) { }
+      var ids = ['cls', 'pre', 'staleDlg', 'imp', 'impPreview', 'impConflict', 'upd', 'updPrompt', 'help', 'expDone', 'expPick', 'snMask', 'tplMg', 'bakDiff', 'srch'];
       for (var i = 0; i < ids.length; i++) {
         var el = $(ids[i]);
         if (el && !el.hidden) return true;
+      }
+      var extra = document.querySelectorAll('.ai-mask,.sn-mask,.sn-prompt-mask,.tx-view');
+      for (var j = 0; j < extra.length; j++) {
+        if (extra[j] && !extra[j].hidden) return true;
       }
       return false;
     }
@@ -2713,7 +2942,13 @@
         if ((sm && !sm.hidden) || (nm && !nm.hidden) || (em && !em.hidden)) { closeTopMenusInd(); return; }
         return;
       }
-      if (hasModalOpen()) return;
+      if (hasModalOpen()) {
+        if (mod && !ev.altKey) {
+          var mk = String(ev.key || '').toLowerCase();
+          if (mk === 'f' || mk === 'u' || mk === 's' || mk === 'o' || mk === 'n' || mk === 'w') ev.preventDefault();
+        }
+        return;
+      }
       if (mod && (ev.key === 'f' || ev.key === 'F')) { ev.preventDefault(); openSearch(); return; }
       if (mod && !ev.altKey && !ev.shiftKey && (ev.key === 'u' || ev.key === 'U')) { ev.preventDefault(); openUpdateInd('check'); return; }
       if (mod && (ev.key === 's' || ev.key === 'S')) { ev.preventDefault(); whenReady(function () { fileSave(ev.shiftKey); }); return; }
@@ -3010,6 +3245,7 @@
       if (window.GBApi.onMenu) {
         window.GBApi.onMenu(function (k) {
           whenReady(function () {
+            if (window.GBModal && window.GBModal.anyOpen()) return;
             if (k === 'new') newBlankTab(true);
             else if (k === 'open') fileOpen();
             else if (k === 'save') fileSave(false);
@@ -3049,7 +3285,8 @@
               if (x.id) d.id = String(x.id).slice(0, 40).replace(/[^A-Za-z0-9_-]/g, '');
               d.hash = /^#\//.test(x.hash || '') ? x.hash : '#/';
               d.scroll = Math.max(0, Math.round(Number(x.scroll) || 0));
-              d.dirty = !!x.dirty;
+              /* 布尔 dirty 原样采用；主进程/旧数据未给出布尔值时，非空恢复稿按未保存处理，避免损坏清单被静默当成已保存 */
+              d.dirty = (typeof x.dirty === 'boolean') ? x.dirty : !isBlankState(st);
               var rawBody = String(x.body || '');
               var normBody = ensureDocBody(d);
               d._syncedBody = (rawBody === normBody) ? rawBody : null;
@@ -3111,6 +3348,7 @@
       tplState: tplState, openIndTemplateModal: openIndTemplateModal, closeIndTemplateModal: closeIndTemplateModal,
       loadIndTplList: loadIndTplList, buildSemantic: function (kind) { return IO.buildSemantic(S(), DATA, kind); },
       checkIssues: function () { return collectIssues(); }, discardUnsaved: discardUnsaved,
+      expExportAllLegacyInd: expExportAllLegacyInd,
       buildIndBackupSnapshot: buildIndBackupSnapshot, compareIndBackup: compareIndBackup
     };
   }

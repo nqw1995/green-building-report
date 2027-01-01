@@ -73,7 +73,8 @@ module.exports = async function (ctx) {
     const main96 = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
     const readV296 = main96.slice(main96.indexOf('function readAutosaveV2('), main96.indexOf("ipcMain.handle('autosave:get'"));
     const patchMain96 = main96.slice(main96.indexOf("ipcMain.handle('autosave:patch'"), main96.indexOf("ipcMain.handle('autosave:set'"));
-    const mainMetaOk96 = srcRe(readV296, /file:\s*typeof mi\.file === 'string'/) && srcRe(readV296, /dirty:\s*!!mi\.dirty/) &&
+    const mainMetaOk96 = srcRe(readV296, /file:\s*typeof mi\.file === 'string'/) && srcRe(readV296, /dirty:\s*typeof mi\.dirty === 'boolean'\s*\?\s*mi\.dirty\s*:\s*true/) &&
+      srcRe(readV296, /rawMi && typeof rawMi === 'object' && !Array\.isArray\(rawMi\)/) &&
       srcRe(patchMain96, /fileOut\s*=\s*typeof mi\.file === 'string'/) && srcRe(patchMain96, /file:\s*fileOut/) &&
       srcHas(patchMain96, "PATH_CAP.hasFile(fileOut)") && srcRe(patchMain96, /dirty:\s*typeof mi\.dirty === 'boolean'/);
     const boot96 = fs.readFileSync(path.join(ROOT, 'app', 'boot.js'), 'utf8');
@@ -549,7 +550,8 @@ module.exports = async function (ctx) {
     try { if (w103c && !w103c.isDestroyed()) w103c.destroy(); } catch (e0) { }
   }
 
-  /* 104. 工业导出前检查：阻断项（项目名称为空/必达分低于要求）不显示导出按钮；仅提醒（必达分待确认）可确认后导出并写“星级待确认” */
+  /* 104. 工业导出前检查：阻断项（项目名称为空/必达分低于要求）不显示导出按钮；仅提醒（必达分待确认/未选项目自评等级）可确认后导出，
+     未选项目自评等级时封面/表 1 星级留空，不再用核算结果“星级待确认”兜底 */
   let w104 = null;
   const prev104 = { get: mocks.autoGetMock, patch: mocks.autoPatchMock, set: mocks.autoSetMock, exp: mocks.exportIndMock };
   const expCalls104 = [];
@@ -601,7 +603,8 @@ module.exports = async function (ctx) {
     await new Promise(r => setTimeout(r, 260));
     const afterWarn104 = await exec104(`({ hidden: document.getElementById('pre').hidden })`);
     const warnFills104 = expCalls104[0] && expCalls104[0].fills || [];
-    const starFill104 = warnFills104.some(function (f) { return f && /星级待确认/.test(String(f.v || '')); });
+    const starBlank104 = warnFills104.some(function (f) { return f && f.t === 'paraByText' && f.v === '自评星级：'; }) &&
+      !warnFills104.some(function (f) { return f && /星级待确认/.test(String(f.v || '')); });
 
     await exec104(`(function(){
       var st=window.GBIndApp.getDocs()[window.GBIndApp.getActive()].state;
@@ -623,16 +626,16 @@ module.exports = async function (ctx) {
       /项目名称未填写/.test(blockName104.body || '') && blockName104.goDisplay === 'none' &&
       blockName104.backText === '返回修改' && /不能导出/.test(blockName104.tip || '') && afterNameBlockN104 === 0 &&
       warn104 && warn104.hidden === false && /有 \d+ 项提醒/.test(warn104.title || '') &&
-      /提醒/.test(warn104.body || '') && /待确认/.test(warn104.body || '') && warn104.goDisplay !== 'none' &&
+      /提醒/.test(warn104.body || '') && /待确认/.test(warn104.body || '') && /尚未选择项目自评等级/.test(warn104.body || '') && warn104.goDisplay !== 'none' &&
       warn104.goText === '忽略提醒，仍然导出' && warn104.backText === '返回修改' && beforeGoN104 === 0 &&
       afterWarn104 && afterWarn104.hidden === true && expCalls104.length === 1 &&
-      starFill104 &&
+      starBlank104 &&
       blockFail104 && blockFail104.hidden === false && /需要先处理/.test(blockFail104.title || '') &&
       /阻断/.test(blockFail104.body || '') && /必达分条文 4\.1\.1/.test(blockFail104.body || '') &&
       blockFail104.goDisplay === 'none' && blockFail104.backText === '返回修改' &&
       /不能导出/.test(blockFail104.tip || '') && expCalls104.length === 1);
-    report('工业导出自评估前检查：阻断项不显示导出按钮，提醒项可确认导出且必达分待确认写“星级待确认”',
-      ok104, JSON.stringify({ blockName104, afterNameBlockN104, warn104, beforeGoN104, afterWarn104, expN104: expCalls104.length, starFill104, blockFail104 }));
+    report('工业导出自评估前检查：阻断项不显示导出按钮，提醒项可确认导出且未选项目自评等级时封面/表1星级留空',
+      ok104, JSON.stringify({ blockName104, afterNameBlockN104, warn104, beforeGoN104, afterWarn104, expN104: expCalls104.length, starBlank104, blockFail104 }));
   } catch (e104) {
     report('工业导出前检查阻断回归', false, String(e104 && e104.stack || e104));
   } finally {
@@ -1023,10 +1026,11 @@ module.exports = async function (ctx) {
       afterDel108.row0 === '设计说明' && afterDel108.row1 === '新增材料';
 
     const loc411att108 = D108.meta.loc.clauses['4.1.1'].att;
-    const fill411_108 = I108.buildFills(afterDel108.state, D108).find(function (f) { return f.t === 'cellAll' && f.l === loc411att108; }) || {};
+    const fill411_108 = I108.buildFills(afterDel108.state, D108).find(function (f) { return f.t === 'cellAttRows' && f.l === loc411att108; }) || {};
+    const rows411_108 = Array.isArray(fill411_108.rows) ? fill411_108.rows : [];
     const norm108 = I108.normalizeState(afterDel108.state);
     const pg108 = I108.parseGbr(I108.serializeState(afterDel108.state));
-    const persist108 = fill411_108.v === '1.1 设计说明\n2 新增材料' &&
+    const persist108 = rows411_108.length === 7 && rows411_108[0] === '1.1 设计说明' && rows411_108[1] === '2 新增材料' &&
       norm108.c['4.1.1'].attCount === 7 && norm108.c['4.1.1'].attNos.join(',') === '1.1,2,3,4,5,6,7' &&
       pg108.ok && pg108.state.c['4.1.1'].attCount === 7 && pg108.state.c['4.1.1'].attNos[1] === '2';
 
@@ -1310,7 +1314,7 @@ module.exports = async function (ctx) {
       /无法解析/.test(recInd.notice) && /原文件已保留/.test(recInd.notice) && /无法解析/.test(recInd.toast || '') && recInd.toastShow &&
       protectCallsInd.some(function (a) { return a.indexOf('badInd') >= 0; }));
     const preRec = fs.readFileSync(path.join(ROOT, 'desktop', 'preload.js'), 'utf8');
-    const preRecOk = srcHas(preRec, "autosaveProtect:") && srcHas(preRec, "ipcRenderer.invoke('autosave:protect'");
+    const preRecOk = srcHas(preRec, "autosaveProtect:") && (srcHas(preRec, "invoke('autosave:protect'") || srcHas(preRec, "ipcRenderer.invoke('autosave:protect'"));
     report('自动存档恢复失败不静默：坏标签跳过不崩、保留好标签并 toast 警告，坏标签 id 上报主进程保护（50378+工业）',
       !!(rec50378Ok && recIndOk && preRecOk), JSON.stringify({ rec50378Ok, rec50378, recIndOk, recInd, protectCalls50378, protectCallsInd, preRecOk }));
   } catch (eRec) {
@@ -1377,6 +1381,294 @@ module.exports = async function (ctx) {
     mocks.autoGetMock = prevAuth.get; mocks.autoPatchMock = prevAuth.patch; mocks.autoSetMock = prevAuth.set; mocks.saveProjectMock = prevAuth.save;
     mocks.winContextMock = null;
     try { if (wAuth && !wAuth.isDestroyed()) wAuth.destroy(); } catch (e0) { }
+  }
+
+  /* 恢复强制未保存（forcedDirty）：50378 清单缺失/损坏后主进程返回 sig:''、dirty:true，
+     渲染层必须按标签保留未保存状态：启动不被记成已保存；关闭标签、退出/切换规范提示；切换并继续编辑仍为未保存；
+     自动存档 meta 持久化 dirty；明确保存后才清除该标签的 forcedDirty。 */
+  let wForce = null;
+  let hRealForce = null;
+  const prevForce = { get: mocks.autoGetMock, patch: mocks.autoPatchMock, set: mocks.autoSetMock, save: mocks.saveProjectMock };
+  const patchesForce = [], savesForce = [], closeCallsForce = [];
+  let closeCallsBeforeDiscard = -1;
+  try {
+    const { makeAutosaveHarness } = require('../helpers/autosave-vm.js');
+    const bodyForceA = JSON.stringify({ project: { name: '恢复强制未保存A' }, file: 'C:/tmp/恢复强制A.gbr', c: {}, tech: {} });
+    const bodyForceB = JSON.stringify({ project: { name: '恢复强制未保存B' }, file: 'C:/tmp/恢复强制B.gbr', c: {}, tech: {} });
+    /* 故障注入：先用真实自动存档 handler 落盘两个标签，再把 manifest 写坏，
+       经真实 autosave:get 恢复结果喂给渲染层，验证 dirty 不被吞掉且关闭/保存/放弃完整闭环。 */
+    hRealForce = makeAutosaveHarness();
+    await hRealForce.call('autosave:patch', {
+      active: 0, order: ['dForceA', 'dForceB'],
+      meta: {
+        dForceA: { sig: 'sa', hash: '#/', scroll: 0, file: 'C:/tmp/恢复强制A.gbr', dirty: true },
+        dForceB: { sig: 'sb', hash: '#/', scroll: 0, file: 'C:/tmp/恢复强制B.gbr', dirty: true }
+      },
+      changed: [{ id: 'dForceA', body: bodyForceA }, { id: 'dForceB', body: bodyForceB }]
+    });
+    fs.writeFileSync(path.join(hRealForce.root, 'autosave-v2', 'manifest.json'), '{broken', 'utf8');
+    const gcForce = await hRealForce.call('autosave:get');
+    const corruptRealOk = !!(gcForce && gcForce.ok === true && gcForce.docs && gcForce.docs.length === 2 &&
+      /清单损坏/.test(gcForce.recoveryError || '') &&
+      gcForce.docs.every(function (d) { return d.dirty === true; }));
+    mocks.autoGetMock = async () => gcForce;
+    mocks.autoPatchMock = async (e, patch) => { patchesForce.push(JSON.parse(JSON.stringify(patch))); return { ok: true }; };
+    mocks.autoSetMock = async () => ({ ok: true });
+    mocks.saveProjectMock = async function (payload) {
+      savesForce.push(JSON.parse(JSON.stringify(payload || {})));
+      return { ok: true, path: payload.path };
+    };
+    ipcMain.handle('app:close', async (e, payload) => { closeCallsForce.push(JSON.parse(JSON.stringify(payload || {}))); return { ok: true }; });
+    ipcMain.handle('file:read', async () => ({ ok: false, error: '测试中按读取失败丢弃恢复草稿' }));
+    mocks.winContextMock = null;
+    wForce = new BrowserWindow({
+      show: false, width: 1200, height: 800,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-forced-dirty' }
+    });
+    await wForce.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1300));
+    const preForce = await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      var list = T.docList();
+      var tag = document.getElementById('saveTag');
+      window.__forceConfirmCalls = 0;
+      window.confirm = function () { window.__forceConfirmCalls++; return false; };
+      return { list: list, hasUnsaved: T.hasUnsaved(), tagCls: tag ? tag.className : '', tagText: tag ? tag.textContent : '', tagTitle: tag ? tag.title : '' };
+    })()`, true);
+    await wForce.webContents.executeJavaScript('window.__gbTest.flush()', true);
+    const firstMetaForce = (patchesForce[patchesForce.length - 1] || {}).meta || {};
+    const closeForce = await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      window.__forceConfirmCalls = 0;
+      T.docClose(1);
+      var afterNon = { calls: window.__forceConfirmCalls, n: T.docList().length };
+      T.docClose(0);
+      var afterAct = { calls: window.__forceConfirmCalls, n: T.docList().length };
+      return { afterNon: afterNon, afterAct: afterAct };
+    })()`, true);
+    wForce.webContents.send('app:ask-close', { persist: true });
+    await new Promise(r => setTimeout(r, 180));
+    const askForce = await wForce.webContents.executeJavaScript(`(function () {
+      var cls = document.getElementById('cls');
+      var out = { hidden: cls ? cls.hidden : true, title: (document.getElementById('clsTitle') || {}).textContent || '', desc: (document.getElementById('clsDesc') || {}).textContent || '' };
+      var cancel = document.getElementById('clsCancel');
+      if (cancel) cancel.click();
+      return out;
+    })()`, true);
+    await new Promise(r => setTimeout(r, 120));
+    const editForce = await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      T.docSwitch(1);
+      var inp = document.querySelector('#view [data-p="name"]');
+      if (inp) { inp.value = '恢复强制未保存B改'; inp.dispatchEvent(new Event('input', { bubbles: true })); }
+      return { switched: T.docList()[1] && T.docList()[1].active, edited: !!inp };
+    })()`, true);
+    await new Promise(r => setTimeout(r, 450));
+    const afterEditForce = await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      var list = T.docList();
+      return { list: list, dirtyB: T.docDirty(1), active: list[1] && list[1].active };
+    })()`, true);
+    await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      T.docSave(false);
+      return true;
+    })()`, true);
+    await new Promise(r => setTimeout(r, 420));
+    const afterSaveForce = await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      var list = T.docList();
+      var tag = document.getElementById('saveTag');
+      return { list: list, dirtyA: T.docDirty(0), dirtyB: T.docDirty(1), tagCls: tag ? tag.className : '', tagText: tag ? tag.textContent : '' };
+    })()`, true);
+    const lastMetaForce = (patchesForce[patchesForce.length - 1] || {}).meta || {};
+    /* 放弃：只剩 A 脏，关闭窗口确认层取消后再选「不保存」，A 被丢弃且 closeApp 收到 save:false/forget:true */
+    wForce.webContents.send('app:ask-close', { persist: true });
+    await new Promise(r => setTimeout(r, 180));
+    const discardAskForce = await wForce.webContents.executeJavaScript(`(function () {
+      var cls = document.getElementById('cls');
+      var out = { hidden: cls ? cls.hidden : true, desc: (document.getElementById('clsDesc') || {}).textContent || '' };
+      var cancel = document.getElementById('clsCancel');
+      if (cancel) cancel.click();
+      return out;
+    })()`, true);
+    await new Promise(r => setTimeout(r, 140));
+    const discardCancelForce = await wForce.webContents.executeJavaScript(`(function () {
+      var cls = document.getElementById('cls');
+      return { hidden: cls ? cls.hidden : true, dirtyA: window.__gbTest.docDirty(0), dirtyB: window.__gbTest.docDirty(1), n: window.__gbTest.docList().length };
+    })()`, true);
+    closeCallsBeforeDiscard = closeCallsForce.length;
+    wForce.webContents.send('app:ask-close', { persist: true });
+    await new Promise(r => setTimeout(r, 180));
+    await wForce.webContents.executeJavaScript("document.getElementById('clsNo').click(); true", true);
+    await new Promise(r => setTimeout(r, 520));
+    const afterDiscardForce = await wForce.webContents.executeJavaScript(`(function () {
+      var T = window.__gbTest;
+      return { list: T.docList(), hasUnsaved: T.hasUnsaved() };
+    })()`, true);
+    const lastPatchAfterDiscard = patchesForce[patchesForce.length - 1] || {};
+    const tagDirtyOk = /dirty/.test(preForce && preForce.tagCls || '') &&
+      !/已保存到项目文件/.test(preForce && preForce.tagText || '') &&
+      /dirty/.test(afterSaveForce && afterSaveForce.tagCls || '') === false;
+    const listPreForce = (preForce && preForce.list) || [];
+    const forcedStartOk = !!(listPreForce.length === 2 && listPreForce[0].dirty === true && listPreForce[0].forcedDirty === true &&
+      listPreForce[1].dirty === true && listPreForce[1].forcedDirty === true && preForce.hasUnsaved === true);
+    const metaBootOk = !!(firstMetaForce.dForceA && firstMetaForce.dForceA.dirty === true && firstMetaForce.dForceA.sig === '' &&
+      firstMetaForce.dForceB && firstMetaForce.dForceB.dirty === true && firstMetaForce.dForceB.sig === '');
+    const closeOk = !!(closeForce.afterNon.calls === 1 && closeForce.afterNon.n === 2 &&
+      closeForce.afterAct.calls === 2 && closeForce.afterAct.n === 2);
+    const exitOk = !!(askForce.hidden === false && /2 个标签/.test(askForce.desc || ''));
+    const editOk = !!(editForce.switched && editForce.edited && afterEditForce.dirtyB === true &&
+      afterEditForce.list[1] && afterEditForce.list[1].dirty === true && afterEditForce.list[1].forcedDirty === true);
+    const saveOk = !!(savesForce.length >= 1 && savesForce[0].path === 'C:/tmp/恢复强制B.gbr' &&
+      afterSaveForce.list[1] && afterSaveForce.list[1].dirty === false && afterSaveForce.list[1].forcedDirty === false &&
+      afterSaveForce.dirtyB === false && afterSaveForce.dirtyA === true && afterSaveForce.list[0].forcedDirty === true &&
+      lastMetaForce.dForceB && lastMetaForce.dForceB.dirty === false &&
+      lastMetaForce.dForceA && lastMetaForce.dForceA.dirty === true);
+    const discardAskOk = !!(discardAskForce.hidden === false && /「不保存」会丢弃这次的改动/.test(discardAskForce.desc || '') &&
+      discardCancelForce.hidden === true && discardCancelForce.dirtyA === true && discardCancelForce.dirtyB === false &&
+      discardCancelForce.n === 2 && closeCallsBeforeDiscard === 0);
+    const discardOk = !!(afterDiscardForce && afterDiscardForce.list &&
+      afterDiscardForce.list.length === 1 && afterDiscardForce.list[0].dirty === false && afterDiscardForce.hasUnsaved === false &&
+      lastPatchAfterDiscard && Array.isArray(lastPatchAfterDiscard.order) &&
+      lastPatchAfterDiscard.order.indexOf('dForceA') < 0 &&
+      closeCallsForce.length === 1 && closeCallsForce[0] && closeCallsForce[0].save === false && closeCallsForce[0].forget === true);
+    const forcedOk = !!(corruptRealOk && tagDirtyOk && forcedStartOk && metaBootOk && closeOk && exitOk && editOk && saveOk && discardAskOk && discardOk);
+    report('50378 损坏 manifest 故障注入：真实 handler 恢复 dirty 不丢；关闭/退出/切换提示，保存仅清白标签，不保存丢弃并关闭',
+      forcedOk, JSON.stringify({ corruptRealOk, gcForce: gcForce && { ok: gcForce.ok, recoveryError: gcForce.recoveryError, docs: gcForce.docs && gcForce.docs.map(function (d) { return { id: d.id, dirty: d.dirty }; }) }, preForce, firstMetaForce, closeForce, askForce, editForce, afterEditForce, afterSaveForce, lastMetaForce, savesForce, discardAskForce, discardCancelForce, afterDiscardForce, closeCallsForce, lastPatchAfterDiscard, forcedOk }));
+  } catch (eForce) {
+    report('50378 恢复 forcedDirty 回归', false, String(eForce && eForce.stack || eForce));
+  } finally {
+    mocks.autoGetMock = prevForce.get; mocks.autoPatchMock = prevForce.patch; mocks.autoSetMock = prevForce.set; mocks.saveProjectMock = prevForce.save;
+    mocks.winContextMock = null;
+    try { ipcMain.removeHandler('app:close'); } catch (e0) { }
+    try { ipcMain.removeHandler('file:read'); } catch (e0) { }
+    try { if (hRealForce && hRealForce.root) fs.rmSync(hRealForce.root, { recursive: true, force: true }); } catch (e0) { }
+    try { if (wForce && !wForce.isDestroyed()) wForce.destroy(); } catch (e0) { }
+  }
+
+  /* 50878 损坏 manifest 故障注入：真实自动存档 handler 恢复两个 dirty 标签，关闭标签/窗口确认、保存单标签清 dirty、不保存放弃 */
+  let wIndCorrupt = null;
+  let hIndCorrupt = null;
+  const prevIndCorrupt = { get: mocks.autoGetMock, patch: mocks.autoPatchMock, set: mocks.autoSetMock, save: mocks.saveProjectMock };
+  const patchesIndCorrupt = [], savesIndCorrupt = [], closeCallsIndCorrupt = [];
+  let closeCallsBeforeDiscardInd = -1;
+  try {
+    const { makeAutosaveHarness } = require('../helpers/autosave-vm.js');
+    const indStdCI = {
+      id: 'gb50878-2013', name: 'GB/T 50878-2013（绿色工业建筑评价标准）· 设计阶段', shortName: 'GB/T 50878', title: '绿色工业建筑评价标准',
+      scripts: ['standards/gb50878-2013/data.js', 'standards/gb50878-2013/report-io-ind.js', 'standards/gb50878-2013/rules.js'],
+      main: 'standards/gb50878-2013/ind-app.js'
+    };
+    const IOIndCI = require(path.join(ROOT, 'app', 'standards', 'gb50878-2013', 'report-io-ind.js'));
+    const stCIa = IOIndCI.emptyState();
+    stCIa.project.name = '工业损坏恢复A';
+    const stCIb = IOIndCI.emptyState();
+    stCIb.project.name = '工业损坏恢复B';
+    const bodyCIa = JSON.stringify(IOIndCI.normalizeState(stCIa));
+    const bodyCIb = JSON.stringify(IOIndCI.normalizeState(stCIb));
+    hIndCorrupt = makeAutosaveHarness({ stdId: 'gb50878-2013' });
+    await hIndCorrupt.call('autosave:patch', {
+      active: 0, order: ['dIndA', 'dIndB'],
+      meta: {
+        dIndA: { sig: '', hash: '#/', scroll: 0, file: 'C:/tmp/工业损坏恢复A.gbr', dirty: true },
+        dIndB: { sig: '', hash: '#/', scroll: 0, file: 'C:/tmp/工业损坏恢复B.gbr', dirty: true }
+      },
+      changed: [{ id: 'dIndA', body: bodyCIa }, { id: 'dIndB', body: bodyCIb }]
+    });
+    fs.writeFileSync(path.join(hIndCorrupt.root, 'standards', 'gb50878-2013', 'autosave-v2', 'manifest.json'), '{broken', 'utf8');
+    const gcIndCorrupt = await hIndCorrupt.call('autosave:get');
+    const corruptIndReadOk = !!(gcIndCorrupt && gcIndCorrupt.ok === true && gcIndCorrupt.docs && gcIndCorrupt.docs.length === 2 &&
+      /清单损坏/.test(gcIndCorrupt.recoveryError || '') && gcIndCorrupt.docs.every(function (d) { return d.dirty === true; }));
+    mocks.autoGetMock = async () => gcIndCorrupt;
+    mocks.autoPatchMock = async (e, patch) => { patchesIndCorrupt.push(JSON.parse(JSON.stringify(patch))); return { ok: true }; };
+    mocks.autoSetMock = async () => ({ ok: true });
+    mocks.saveProjectMock = async function (payload) {
+      savesIndCorrupt.push(JSON.parse(JSON.stringify(payload || {})));
+      return { ok: true, path: payload.path };
+    };
+    mocks.winContextMock = () => ({ stdId: 'gb50878-2013', wid: 9801, persist: true, defaultSession: true, standard: indStdCI });
+    ipcMain.handle('app:close', async (e, payload) => { closeCallsIndCorrupt.push(JSON.parse(JSON.stringify(payload || {}))); return { ok: true }; });
+    ipcMain.handle('file:read', async () => ({ ok: false, error: '测试中按读取失败丢弃恢复草稿' }));
+    wIndCorrupt = new BrowserWindow({
+      show: false, width: 1200, height: 800,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-corrupt-ind' }
+    });
+    await wIndCorrupt.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1500));
+    const startIndCI = await wIndCorrupt.webContents.executeJavaScript(`(function () {
+      var docs = window.GBIndApp.getDocs();
+      window.__indCIConfirmCalls = 0;
+      window.confirm = function () { window.__indCIConfirmCalls++; return false; };
+      var out = { docs: docs.map(function (d) { return { name: (d.state && d.state.project && d.state.project.name) || '', dirty: !!d.dirty, file: d.file || '' }; }) };
+      var x1 = document.querySelector('.ft-x[data-tabx="1"]');
+      var x0 = document.querySelector('.ft-x[data-tabx="0"]');
+      if (x1) x1.click();
+      if (x0) x0.click();
+      out.calls = window.__indCIConfirmCalls;
+      out.n = window.GBIndApp.getDocs().length;
+      return out;
+    })()`, true);
+    await wIndCorrupt.webContents.executeJavaScript("document.getElementById('btnSave').click(); true", true);
+    await new Promise(r => setTimeout(r, 450));
+    const afterSaveIndCI = await wIndCorrupt.webContents.executeJavaScript(`(function () {
+      var docs = window.GBIndApp.getDocs();
+      var tag = document.getElementById('saveTag');
+      return { docs: docs.map(function (d) { return { name: (d.state && d.state.project && d.state.project.name) || '', dirty: !!d.dirty, file: d.file || '' }; }), tagText: tag ? tag.textContent : '' };
+    })()`, true);
+    const lastMetaIndCI = (patchesIndCorrupt[patchesIndCorrupt.length - 1] || {}).meta || {};
+    wIndCorrupt.webContents.send('app:ask-close', { persist: true, stdId: 'gb50878-2013' });
+    await new Promise(r => setTimeout(r, 200));
+    const askIndCI = await wIndCorrupt.webContents.executeJavaScript(`(function () {
+      var cls = document.getElementById('cls');
+      var out = { hidden: cls ? cls.hidden : true, desc: (document.getElementById('clsDesc') || {}).textContent || '' };
+      var cancel = document.getElementById('clsCancel');
+      if (cancel) cancel.click();
+      return out;
+    })()`, true);
+    await new Promise(r => setTimeout(r, 150));
+    const cancelIndCI = await wIndCorrupt.webContents.executeJavaScript(`(function () {
+      var cls = document.getElementById('cls');
+      var docs = window.GBIndApp.getDocs();
+      return { hidden: cls ? cls.hidden : true, dirtyA: !!(docs[0] && docs[0].dirty), dirtyB: !!(docs[1] && docs[1].dirty), n: docs.length };
+    })()`, true);
+    closeCallsBeforeDiscardInd = closeCallsIndCorrupt.length;
+    wIndCorrupt.webContents.send('app:ask-close', { persist: true, stdId: 'gb50878-2013' });
+    await new Promise(r => setTimeout(r, 200));
+    await wIndCorrupt.webContents.executeJavaScript("document.getElementById('clsNo').click(); true", true);
+    await new Promise(r => setTimeout(r, 600));
+    const afterDiscardIndCI = await wIndCorrupt.webContents.executeJavaScript(`(function () {
+      var docs = window.GBIndApp.getDocs();
+      return { docs: docs.map(function (d) { return { name: (d.state && d.state.project && d.state.project.name) || '', dirty: !!d.dirty, file: d.file || '' }; }) };
+    })()`, true);
+    const lastPatchIndCI = patchesIndCorrupt[patchesIndCorrupt.length - 1] || {};
+    const indStartOk = !!(corruptIndReadOk && startIndCI.docs.length === 2 &&
+      startIndCI.docs[0].name === '工业损坏恢复A' && startIndCI.docs[0].dirty === true && startIndCI.docs[0].file === '' &&
+      startIndCI.docs[1].name === '工业损坏恢复B' && startIndCI.docs[1].dirty === true && startIndCI.docs[1].file === '' &&
+      startIndCI.calls === 2 && startIndCI.n === 2);
+    /* 清单损坏后原 .gbr 路径元数据随清单丢失，保存走另存为（真实环境弹保存对话框选新路径）；这里用桩返回无路径即可验证只清白标签 */
+    const indSaveOk = !!(savesIndCorrupt.length === 1 && savesIndCorrupt[0].path == null &&
+      savesIndCorrupt[0].projectName === '工业损坏恢复A' &&
+      afterSaveIndCI.docs[0] && afterSaveIndCI.docs[0].dirty === false &&
+      afterSaveIndCI.docs[1] && afterSaveIndCI.docs[1].dirty === true &&
+      lastMetaIndCI.dIndA && lastMetaIndCI.dIndA.dirty === false &&
+      lastMetaIndCI.dIndB && lastMetaIndCI.dIndB.dirty === true);
+    const indDiscardOk = !!(askIndCI.hidden === false && /1 个标签/.test(askIndCI.desc || '') &&
+      cancelIndCI.hidden === true && cancelIndCI.dirtyB === true && cancelIndCI.n === 2 && closeCallsBeforeDiscardInd === 0 &&
+      afterDiscardIndCI.docs.length === 1 && afterDiscardIndCI.docs[0].name === '工业损坏恢复A' && afterDiscardIndCI.docs[0].dirty === false &&
+      Array.isArray(lastPatchIndCI.order) && lastPatchIndCI.order.indexOf('dIndB') < 0 &&
+      closeCallsIndCorrupt.length === 1 && closeCallsIndCorrupt[0] && closeCallsIndCorrupt[0].save === false && closeCallsIndCorrupt[0].forget === true);
+    report('50878 损坏 manifest 故障注入：真实 handler 恢复 dirty 不丢；非活动/活动标签关闭确认、保存仅清白标签、不保存放弃',
+      !!(indStartOk && indSaveOk && indDiscardOk), JSON.stringify({ corruptIndReadOk, gcIndCorrupt: gcIndCorrupt && { ok: gcIndCorrupt.ok, recoveryError: gcIndCorrupt.recoveryError, docs: gcIndCorrupt.docs && gcIndCorrupt.docs.map(function (d) { return { id: d.id, dirty: d.dirty }; }) }, startIndCI, afterSaveIndCI, lastMetaIndCI, savesIndCorrupt, askIndCI, cancelIndCI, afterDiscardIndCI, lastPatchIndCI, closeCallsIndCorrupt }));
+  } catch (eIndCI) {
+    report('50878 损坏 manifest 恢复回归', false, String(eIndCI && eIndCI.stack || eIndCI));
+  } finally {
+    mocks.autoGetMock = prevIndCorrupt.get; mocks.autoPatchMock = prevIndCorrupt.patch; mocks.autoSetMock = prevIndCorrupt.set; mocks.saveProjectMock = prevIndCorrupt.save;
+    mocks.winContextMock = null;
+    try { ipcMain.removeHandler('app:close'); } catch (e0) { }
+    try { ipcMain.removeHandler('file:read'); } catch (e0) { }
+    try { if (hIndCorrupt && hIndCorrupt.root) fs.rmSync(hIndCorrupt.root, { recursive: true, force: true }); } catch (e0) { }
+    try { if (wIndCorrupt && !wIndCorrupt.isDestroyed()) wIndCorrupt.destroy(); } catch (e0) { }
   }
 
 };

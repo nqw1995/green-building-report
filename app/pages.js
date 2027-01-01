@@ -359,7 +359,9 @@
     var homeOn = cur.page === 'home' || (cur.page === 'exp' && cur.id === '3.2.8');
     nav.innerHTML = items.map(function (it) {
       var on = it.c === '' ? homeOn : curCh === it.c;
-      return '<a class="' + (on ? 'on' : '') + '" data-go="' + (it.c ? '#/c/' + it.c : '#/') + '">' +
+      var href = it.c ? '#/c/' + it.c : '#/';
+      return '<a class="' + (on ? 'on' : '') + '" href="' + href + '" data-go="' + href + '"' +
+        (on ? ' aria-current="page"' : '') + '>' +
         (it.c ? '<i>' + it.c + '</i>' : '') + it.n + '</a>';
     }).join('');
   }
@@ -424,7 +426,7 @@
       '<div class="right no-print">' +
       (code !== '9' ? '<a class="btn sm accent ctl-bulk" data-ctl-all="' + code + '"' + (st.ctlPending ? '' : ' hidden') +
         '>本章待确认 ' + st.ctlPending + ' 条设为达标</a>' : '') +
-      '<a class="btn sm" data-go="#/">← 返回总览</a></div></div>';
+      '<a class="btn sm" href="#/" data-go="#/">← 返回总览</a></div></div>';
 
     h += '<div class="card"><div class="card-hd"><h2>' + (code === '9' ? '加分项得分表' : '得分表') + '</h2>' +
       '<span class="sub">点击条文查看详情；分值可直接填写</span>' +

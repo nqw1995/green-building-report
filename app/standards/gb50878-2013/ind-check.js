@@ -83,24 +83,21 @@
       } else if (!(T.failRequired && T.failRequired.length) && T.requiredEarned + 1e-9 < T.requiredNeed) {
         errors.push('参评必达分条文合计 ' + fmt(T.requiredEarned) + ' 分，低于设计阶段必达分门限 ' + fmt(T.requiredNeed) + ' 分。');
       }
-      /* 手填项是绿色专篇的“建设目标”，不是自评结论；导出封面/表 1/专篇汇总始终按核算结果填写 */
+      /* 导出等级一律以软件里的「项目自评等级」project.level 为准；
+         按当前数据核算出的等级只在这里做提示，不自动覆盖用户选择 */
       var targetLv = String(p.level || '').trim();
       var targetDisp = IO.levelStars(targetLv);
-      if (targetLv) {
-        if (!IO.levelRank(targetLv)) {
-          errors.push('建设目标星级「' + targetDisp + '」无效：GB/T 50878 仅设 ★、★★、★★★。');
-        } else if (T.requiredState === 'pending') {
-          warns.push('建设目标星级「' + targetDisp + '」不影响自评结论；当前仍有 ' + ((T.requiredPending && T.requiredPending.length) || 0) + ' 条必达分待确认，导出的自评星级将写「' + IO.levelStars(T.starLabel) + '」。');
-        } else if (T.requiredState === 'fail') {
-          warns.push('建设目标星级「' + targetDisp + '」仅用于绿色专篇“绿色工业建筑建设目标”；按当前数据自评星级为「' + IO.levelStars(T.starLabel) + '」。');
-        } else {
-          var calcLv = T.star ? IND_STAR_NAMES[T.star] : '未达星级';
-          var calcDisp = IO.levelStars(calcLv);
-          var targetRank = IO.levelRank(targetLv) || 0, calcRank = T.star || 0;
-          if (targetLv !== calcLv) {
-            if (targetRank > calcRank) warns.push('建设目标星级「' + targetDisp + '」高于按当前数据可达到的「' + calcDisp + '」（总得分 ' + fmt(T.total) + '）；导出的自评星级将按核算结果「' + calcDisp + '」填写，建设目标仅用于绿色专篇。');
-            else warns.push('建设目标星级「' + targetDisp + '」低于按当前数据可达到的「' + calcDisp + '」；导出的自评星级将按核算结果「' + calcDisp + '」填写。');
-          }
+      if (!targetLv) {
+        warns.push('尚未选择项目自评等级：报告封面、表 1 和绿色专篇的星级将留空，请在项目基本信息中选择。');
+      } else if (!IO.levelRank(targetLv)) {
+        errors.push('项目自评等级「' + targetDisp + '」无效：GB/T 50878 仅设 ★、★★、★★★。');
+      } else {
+        var calcLabel = T.requiredState === 'fail' ? '不满足评价要求'
+          : T.requiredState === 'pending' ? '星级待确认'
+            : (T.star ? IND_STAR_NAMES[T.star] : '未达星级');
+        var calcDisp = IO.levelStars(calcLabel);
+        if (targetLv !== calcLabel) {
+          warns.push('项目自评等级「' + targetDisp + '」与按当前数据核算结果「' + calcDisp + '」不一致；导出仍按所选项目自评等级「' + targetDisp + '」填写，请自行确认。');
         }
       }
       var naList = [];
@@ -120,13 +117,16 @@
       });
       if (emptyEv) warns.push('有 ' + emptyEv + ' 条评分项未填写“评价要点”。');
       if (emptyAtt) warns.push('有 ' + emptyAtt + ' 条评分项未填写“实际提交材料”。');
-      var sum = T.total + ' 分 · ' + IO.levelStars(T.starLabel) + '（参评满分 ' + fmt(T.denom) + '，折算后 ' + fmt(T.converted) + ' + 创新分 ' + fmt(T.tech) + '）';
+      var sumLv = targetLv ? IO.levelStars(targetLv) : IO.levelStars(T.starLabel);
+      var sum = T.total + ' 分 · ' + sumLv + '（参评满分 ' + fmt(T.denom) + '，折算后 ' + fmt(T.converted) + ' + 创新分 ' + fmt(T.tech) + '）';
       return { errors: errors, warns: warns, T: T, summary: sum, html: issueListHtml(errors, warns, mode) };
     }
 
     function showCheck() {
       var r = collectIssues();
-      openPre('全报告体检', r.html, r.T.total + ' 分 · ' + IO.levelStars(r.T.starLabel), {});
+      var pj2 = (S() && S().project) || {};
+      var sumLv2 = String(pj2.level || '').trim() ? IO.levelStars(pj2.level) : IO.levelStars(r.T.starLabel);
+      openPre('全报告体检', r.html, r.T.total + ' 分 · ' + sumLv2, {});
     }
 
     return {

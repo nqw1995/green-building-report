@@ -334,7 +334,7 @@
   /* ===== 8.1.4 / 8.2.5：按第二列“类型名”写统计表，第一列是序号不能按首列对行 ===== */
   function aiHmNum(v) {
     if (v == null) return null;
-    var s = String(v).replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 65248); }).replace(/[,，\s]/g, '').replace(/[^\d.\-]/g, '');
+    var s = String(v).replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 65248); }).replace(/\uFF0E/g, '.').replace(/\uFF0D/g, '-').replace(/[,，\s]/g, '').replace(/[^\d.\-]/g, '');
     if (!s || s === '.' || s === '-') return null;
     var n = parseFloat(s);
     return isFinite(n) ? n : null;
@@ -417,10 +417,8 @@
   function aiHmPost(id) {
     var st = __app.cs(id), ev = st.ev || (st.ev = {});
     function nval(k) {
-      var s = String(ev[k] == null ? '' : ev[k]).replace(/[,，\s]/g, '').trim();
-      if (!s) return null;
-      var v = parseFloat(s.replace(/[^\d.\-]/g, ''));
-      return isFinite(v) ? v : null;
+      var s = String(ev[k] == null ? '' : ev[k]).trim();
+      return s ? aiHmNum(s) : null;
     }
     function fill(k, v) {
       if (v == null || !isFinite(v)) return;

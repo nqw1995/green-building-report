@@ -27,7 +27,9 @@ const SECRET_POLICY = require('./secret-policy.js');
 const AUTOSAVE_GUARD = require('./autosave-guard.js');
 const SHARED_PREFS = require('./shared-prefs.js');
 const { createPathCaps } = require('./path-caps.js');
+const { createExportBrowse } = require('./export-browse.js');
 const PATH_CAP = createPathCaps();
+const EXPORT_BROWSE = createExportBrowse();
 const DEFAULT_STD_ID = STANDARDS.DEFAULT_STD_ID;
 
 /* 每个规范的模板/存档根目录：50378 保留原 userData 根路径兼容老数据，其他规范放 standards/<stdId>/ 下 */
@@ -71,6 +73,8 @@ const SNIPPET_PICK_MAX_BYTES = 200 * 1024 * 1024;
 const SNIPPET_PICK_JOBS = new Map();
 const ICON = path.join(ROOT, 'build', 'icon.ico');
 const SMOKE = process.env.GB_SMOKE || '';
+/* 真实主进程集成回归入口：仅在测试驱动显式设置环境变量时生效，生产启动不受影响 */
+const E2E_TEST = process.env.GB_E2E_TEST === '1';
 
 /* Windows 下从终端启动、终端关掉后 stdout 管道会断。Electron 内部用 console.error 报 IPC 错误时，
    写断管道会抛 EPIPE，变成一串“A JavaScript error occurred in the main process”弹窗。
@@ -198,6 +202,7 @@ function windowContext(w) {
     loadGen: Number((w && w.__loadGen) || 0),
     persist: !!(w && w.__persist),
     defaultSession: !!(w && w.__defaultSession),
+    appVersion: appVer(),
     prefs: sharedPrefsSnapshot(),
     standard: publicStandard(m)
   };
@@ -207,7 +212,7 @@ function stdWindowTitle(sd, fallback) {
 }
 function fallbackContext() {
   const m = manifestOf(DEFAULT_STD_ID);
-  return { stdId: DEFAULT_STD_ID, wid: 0, loadGen: 0, persist: false, standard: publicStandard(m) };
+  return { stdId: DEFAULT_STD_ID, wid: 0, loadGen: 0, persist: false, appVersion: appVer(), standard: publicStandard(m) };
 }
 /* 校验 IPC 发送方：必须是已登记的 BrowserWindow 主框架，且 URL 精确为本应用 index.html。
    即使页面被额外注入 iframe 或导航到别的本地文件，也拿不到文件/更新/模型调用权限。 */
@@ -289,7 +294,8 @@ ipcMain.on('path:grant', (e, filePath) => {
 
 /* ===== 跨窗口文件占用锁 + 保存前 mtime 校验 =====
    openFileLocks: 规范化路径 -> { wid, path, mtimeMs, size }；windowFileLocks: 窗口 webContents.id -> Set(路径键)。
-   同一文件同时只允许一个窗口持有；保存时若文件被外部程序改过，拒绝覆盖并提示另存为或重新打开。 */
+   同一文件同时只允许一个窗口持有；保存时若文件被外部程序改过，拒绝覆盖并提示重新载入或另存为。
+   同一窗口重复打开同一文件时只激活旧标签、不采用刚读到的正文，因此原基线必须保留，只有真正采用磁盘正文时才通过 file:adopt 刷新。 */
 const openFileLocks = new Map();
 const windowFileLocks = new Map();
 /* 同一路径的异步保存/恢复排队执行，避免两次保存同时 await 备份/写盘时互相覆盖或交叉读旧文件 */
@@ -314,49 +320,134 @@ function releaseWindowLocks(wid) {
   }
   windowFileLocks.delete(wid);
 }
-function claimOpenFile(wid, abs) {
+function claimOpenFile(wid, abs, opts) {
+  opts = opts || {};
   const key = normPathKey(abs);
   const cur = openFileLocks.get(key);
   if (cur && cur.wid !== wid) {
     return { ok: false, conflict: true, error: '该文件已在另一个窗口打开：' + path.basename(abs) + '，请先关闭那个窗口中的标签后再打开' };
   }
-  let st = null;
-  try { st = fs.statSync(abs); } catch (e) { }
-  openFileLocks.set(key, { wid: wid, path: path.resolve(abs), mtimeMs: st ? st.mtimeMs : null, size: st ? st.size : null });
   let set = windowFileLocks.get(wid);
   if (!set) { set = new Set(); windowFileLocks.set(wid, set); }
+  /* 同一窗口重复打开同一文件：界面只会切到旧标签并丢弃这次读到的正文，
+     不能把校验基线刷新成外部版本，否则随后保存会用旧内存内容覆盖外部改动。 */
+  if (cur && cur.wid === wid && !opts.refresh) {
+    set.add(key);
+    return { ok: true, key: key };
+  }
+  let st = null;
+  try { st = fs.statSync(abs); } catch (e) { }
+  if (opts.expected) {
+    if (!st || !st.isFile() || st.mtimeMs !== opts.expected.mtimeMs || st.size !== opts.expected.size) {
+      return { ok: false, stale: true, error: '文件在重新载入前又被其他程序修改，请重试' };
+    }
+  }
+  let mtimeMs = st ? st.mtimeMs : null;
+  let size = st ? st.size : null;
+  /* 新建立基线时优先采用读取正文时捕获的同一份快照，避免“读旧正文、记新 mtime”造成随后漏检 */
+  if (!cur && opts.stamp && opts.stamp.mtimeMs != null) {
+    mtimeMs = opts.stamp.mtimeMs;
+    size = opts.stamp.size;
+  }
   set.add(key);
+  openFileLocks.set(key, { wid: wid, path: path.resolve(abs), mtimeMs: mtimeMs, size: size });
   return { ok: true, key: key };
 }
-function syncWindowFiles(wid, openPaths, currentTarget) {
-  const desired = new Set();
+function collectWindowFilePaths(wid, openPaths, currentTarget) {
+  const desired = new Map();
   (Array.isArray(openPaths) ? openPaths : []).forEach(function (p) {
     if (!p || typeof p !== 'string') return;
-    try { desired.add(normPathKey(assertLocalPath(p, '文件'))); } catch (e) { }
+    try {
+      const abs = assertLocalPath(p, '文件');
+      desired.set(normPathKey(abs), abs);
+    } catch (e) { }
   });
-  if (currentTarget) desired.add(normPathKey(currentTarget));
-  for (const k of desired) {
+  const targetAbs = assertLocalPath(currentTarget, '文件');
+  desired.set(normPathKey(targetAbs), targetAbs);
+  for (const [k, abs] of desired) {
     const cur = openFileLocks.get(k);
     if (cur && cur.wid !== wid) {
       return { ok: false, conflict: true, error: '该文件已在另一个窗口打开：' + (cur.path ? path.basename(cur.path) : k) + '，请先关闭那个窗口中的标签' };
     }
   }
+  return { ok: true, desired: desired };
+}
+function syncWindowFiles(wid, openPaths, currentTarget) {
+  const plan = collectWindowFilePaths(wid, openPaths, currentTarget);
+  if (!plan.ok) return plan;
+  const desired = new Set(plan.desired.keys());
   const old = windowFileLocks.get(wid) || new Set();
   old.forEach(function (k) {
     if (desired.has(k)) return;
     const cur = openFileLocks.get(k);
     if (cur && cur.wid === wid) openFileLocks.delete(k);
   });
-  desired.forEach(function (k) {
+  plan.desired.forEach(function (abs, k) {
     const cur = openFileLocks.get(k);
     if (!cur) {
       let st = null;
-      try { st = fs.statSync(k); } catch (e) { }
-      openFileLocks.set(k, { wid: wid, path: k, mtimeMs: st ? st.mtimeMs : null, size: st ? st.size : null });
+      try { st = fs.statSync(abs); } catch (e) { }
+      openFileLocks.set(k, { wid: wid, path: path.resolve(abs), mtimeMs: st ? st.mtimeMs : null, size: st ? st.size : null });
     }
   });
   windowFileLocks.set(wid, desired);
   return { ok: true };
+}
+/* 保存（尤其另存为）的锁事务：写盘前只为缺失的目标/标签临时占位，不提前释放当前文档锁；
+   写盘成功后 commit 一次性切到“当前窗口绑定目标文件并释放旧路径”，失败/取消时 rollback 只撤销本次临时占位，
+   当前文档原有锁与 mtime/size 基线保持不变，避免失败后其他窗口可打开原文件或漏检外部修改。 */
+function stageWindowSaveLocks(wid, openPaths, target) {
+  const plan = collectWindowFilePaths(wid, openPaths, target);
+  if (!plan.ok) return plan;
+  const targetKey = normPathKey(assertLocalPath(target, '文件'));
+  const desiredKeys = new Set(plan.desired.keys());
+  const hadWindowSet = windowFileLocks.has(wid);
+  let set = windowFileLocks.get(wid);
+  if (!set) { set = new Set(); windowFileLocks.set(wid, set); }
+  const prevSet = new Set(set);
+  const createdKeys = [];
+  plan.desired.forEach(function (abs, k) {
+    if (!openFileLocks.has(k)) {
+      let st = null;
+      try { st = fs.statSync(abs); } catch (e) { }
+      openFileLocks.set(k, { wid: wid, path: path.resolve(abs), mtimeMs: st ? st.mtimeMs : null, size: st ? st.size : null });
+      createdKeys.push(k);
+    }
+    set.add(k);
+  });
+  let done = false;
+  return {
+    ok: true,
+    rollback: function () {
+      if (done) return;
+      done = true;
+      createdKeys.forEach(function (k) {
+        const cur = openFileLocks.get(k);
+        if (cur && cur.wid === wid) openFileLocks.delete(k);
+      });
+      let curSet = windowFileLocks.get(wid);
+      if (!curSet) { curSet = new Set(); windowFileLocks.set(wid, curSet); }
+      desiredKeys.forEach(function (k) {
+        if (prevSet.has(k)) curSet.add(k);
+        else curSet.delete(k);
+      });
+      if (!hadWindowSet && curSet.size === 0) windowFileLocks.delete(wid);
+    },
+    commit: function (stAfter) {
+      if (done) return;
+      done = true;
+      let curSet = windowFileLocks.get(wid);
+      if (!curSet) { curSet = new Set(); windowFileLocks.set(wid, curSet); }
+      desiredKeys.forEach(function (k) { curSet.add(k); });
+      Array.from(curSet).forEach(function (k) {
+        if (desiredKeys.has(k)) return;
+        const cur = openFileLocks.get(k);
+        if (cur && cur.wid === wid) openFileLocks.delete(k);
+        curSet.delete(k);
+      });
+      openFileLocks.set(targetKey, { wid: wid, path: path.resolve(target), mtimeMs: stAfter ? stAfter.mtimeMs : null, size: stAfter ? stAfter.size : null });
+    }
+  };
 }
 
 /* ===== 窗口清单：界面上的切换条靠它 ===== */
@@ -538,6 +629,7 @@ function createWindow(opts) {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
+      ...(E2E_TEST ? { backgroundThrottling: false } : {}),
       ...(partition ? { partition: partition } : {})
     }
   });
@@ -567,7 +659,10 @@ function createWindow(opts) {
   win = w;
   broadcastWins();
 
-  if (opts.file) { grantFileCap(opts.file); w.loadFile(path.join(APP_DIR, 'index.html'), { query: { open: opts.file } }); }
+  if (opts.file) {
+    grantFileCap(opts.file);
+    w.loadFile(path.join(APP_DIR, 'index.html'), { query: Object.assign({}, E2E_TEST ? { __test: '1' } : {}, { open: opts.file }) });
+  } else if (E2E_TEST) w.loadFile(path.join(APP_DIR, 'index.html'), { query: { __test: '1' } });
   else w.loadFile(path.join(APP_DIR, 'index.html'));
 
   w.on('focus', () => {
@@ -575,7 +670,7 @@ function createWindow(opts) {
     rememberLastStd(w.__stdId);
   });
   w.once('ready-to-show', () => {
-    w.show();
+    if (!E2E_TEST) w.show();
     if (persist && wantMax) { try { w.maximize(); } catch (e) { } }
     if (SMOKE) runSmoke();
   });
@@ -773,9 +868,12 @@ async function readReportFileChecked(abs) {
   if (st.size > MAX_TEXT_FILE) throw new Error('文件过大（>' + (MAX_REPORT_FILE / 1048576) + 'MB）');
   let text;
   try { text = await fs.promises.readFile(abs, 'utf8'); } catch (eR) { throw new Error('读取文件失败：' + String((eR && eR.message) || eR)); }
+  let stAfter;
+  try { stAfter = await fs.promises.stat(abs); } catch (eS2) { throw new Error('读取文件期间文件已被移动或删除'); }
+  if (!stAfter.isFile() || stAfter.size !== st.size || stAfter.mtimeMs !== st.mtimeMs) throw new Error('文件正在被其他程序修改，请稍后重试');
   const info = STANDARDS.reportInfo(text, APP_DIR);
   if (!info.ok) throw new Error(info.error || '报告文件格式无效');
-  return { abs, text, info };
+  return { abs, text, info, mtimeMs: st.mtimeMs, size: st.size };
 }
 
 function cloneBounds(w, offset, opts) {
@@ -828,7 +926,7 @@ async function routeOpenReport(abs, sourceWin, opts) {
   const sw = (sourceWin && !sourceWin.isDestroyed()) ? sourceWin : null;
   const curStd = sw ? STANDARDS.normalizeId(APP_DIR, sw.__stdId) : '';
   if (sw && curStd === sid && !opts.forceRoute) {
-    return { ok: true, routed: false, same: true, stdId: sid, text: rd.text, abs: rd.abs };
+    return { ok: true, routed: false, same: true, stdId: sid, text: rd.text, abs: rd.abs, mtimeMs: rd.mtimeMs, size: rd.size };
   }
   const target = findStdWindow(sid, false);
   if (target) {
@@ -1120,30 +1218,32 @@ ipcMain.handle('save-project', async (e, payload) => {
         let st0 = null;
         try { st0 = await fs.promises.stat(target); } catch (errS) { st0 = null; }
         if (!st0 || !st0.isFile() || st0.mtimeMs !== held.mtimeMs || st0.size !== held.size) {
-          return { ok: false, stale: true, path: target, error: '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新打开该文件，或使用“另存为”保存到新文件名' };
+          return { ok: false, stale: true, path: target, error: '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新载入磁盘版本，或使用“另存为”保存到新文件名' };
         }
       }
-      if (Array.isArray(openPaths)) {
-        const sync = syncWindowFiles(wid, openPaths, target);
-        if (!sync.ok) return { ok: false, conflict: true, path: target, error: sync.error };
+      /* 写盘前只为目标路径（及其他尚未占用的标签文件）临时占位，不提前释放当前文档锁；
+         只有写盘成功后才切换到新路径并释放旧路径，写盘失败则撤销临时占位、保留原锁与基线。 */
+      const stage = stageWindowSaveLocks(wid, openPaths, target);
+      if (!stage.ok) return { ok: false, conflict: true, path: target, error: stage.error };
+      try {
+        /* 覆盖已有 .gbr 前先把旧版本存进本机自动备份；备份失败不阻断正常保存，
+           但必须把失败原因返回给界面明确提示，不能只写日志让用户以为备份成功。
+           大报告改为异步流式哈希/复制与异步原子写，避免同步读写整份 120MB 文件卡住主进程。 */
+        let backupWarning = '';
+        try { await STABILITY.createBackupAsync(backupDirPath(), target, { maxBytes: MAX_REPORT_FILE }); }
+        catch (errBak) {
+          backupWarning = PROJECT_SAVE.backupFailureText(errBak);
+          try { logFatal('auto-backup', errBak); } catch (eBak) { }
+        }
+        await writeFileAtomicAsync(target, content, 'utf8');
+        let stAfter = null;
+        try { stAfter = await fs.promises.stat(target); } catch (eS) { }
+        stage.commit(stAfter);
+        return { ok: true, path: target, backupWarning: backupWarning };
+      } catch (errSave) {
+        stage.rollback();
+        throw errSave;
       }
-      /* 覆盖已有 .gbr 前先把旧版本存进本机自动备份；备份失败不阻断正常保存，
-         但必须把失败原因返回给界面明确提示，不能只写日志让用户以为备份成功。
-         大报告改为异步流式哈希/复制与异步原子写，避免同步读写整份 120MB 文件卡住主进程。 */
-      let backupWarning = '';
-      try { await STABILITY.createBackupAsync(backupDirPath(), target, { maxBytes: MAX_REPORT_FILE }); }
-      catch (errBak) {
-        backupWarning = PROJECT_SAVE.backupFailureText(errBak);
-        try { logFatal('auto-backup', errBak); } catch (eBak) { }
-      }
-      await writeFileAtomicAsync(target, content, 'utf8');
-      let stAfter = null;
-      try { stAfter = await fs.promises.stat(target); } catch (eS) { }
-      const set = windowFileLocks.get(wid) || new Set();
-      set.add(targetKey);
-      windowFileLocks.set(wid, set);
-      openFileLocks.set(targetKey, { wid: wid, path: target, mtimeMs: stAfter ? stAfter.mtimeMs : null, size: stAfter ? stAfter.size : null });
-      return { ok: true, path: target, backupWarning: backupWarning };
     });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
@@ -1162,6 +1262,26 @@ ipcMain.handle('file:release', async (e, filePath) => {
       if (set) set.delete(key);
     }
     return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+/* 真正采用磁盘正文（重新载入 / 关闭时选“不保存”）后，才把锁基线更新为这次读到的版本。
+   带 mtimeMs/size 时校验磁盘仍是同一版本，防止读取后又发生外部修改却把基线刷新到新版本。 */
+ipcMain.handle('file:adopt', async (e, payload) => {
+  try {
+    const p = payload && payload.path;
+    if (!p || typeof p !== 'string') return { ok: false, error: '缺少文件路径' };
+    const abs = requireFileCap(p, '报告');
+    const hasExpected = !!(payload && payload.mtimeMs != null && payload.size != null);
+    const expected = hasExpected ? { mtimeMs: payload.mtimeMs, size: payload.size } : null;
+    const key = normPathKey(abs);
+    return await withSaveQueue(key, async function () {
+      const cl = claimOpenFile(e.sender.id, abs, { refresh: true, expected: expected });
+      if (!cl.ok) return cl;
+      return { ok: true, path: abs };
+    });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err) };
   }
@@ -1300,9 +1420,9 @@ ipcMain.handle('open-project', async (e) => {
     const rt = await routeOpenReport(abs, w, {});
     if (!rt.ok) return { ok: false, error: rt.error || '打开失败' };
     if (rt.routed) return { ok: true, routed: true, stdId: rt.stdId };
-    const cl = claimOpenFile(e.sender.id, abs);
+    const cl = claimOpenFile(e.sender.id, abs, { stamp: { mtimeMs: rt.mtimeMs, size: rt.size } });
     if (!cl.ok) return cl;
-    return { ok: true, path: abs, content: rt.text };
+    return { ok: true, path: abs, content: rt.text, mtimeMs: rt.mtimeMs, size: rt.size };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -1323,9 +1443,9 @@ ipcMain.handle('file:read', async (e, filePath) => {
     const rt = await routeOpenReport(abs, w, {});
     if (!rt.ok) return { ok: false, error: rt.error || '读取失败' };
     if (rt.routed) return { ok: true, routed: true, stdId: rt.stdId };
-    const cl = claimOpenFile(e.sender.id, abs);
+    const cl = claimOpenFile(e.sender.id, abs, { stamp: { mtimeMs: rt.mtimeMs, size: rt.size } });
     if (!cl.ok) return cl;
-    return { ok: true, path: abs, name: path.basename(abs), content: rt.text };
+    return { ok: true, path: abs, name: path.basename(abs), content: rt.text, mtimeMs: rt.mtimeMs, size: rt.size };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -1535,14 +1655,17 @@ function readAutosaveV2(stdId) {
         autosaveKeepAdd(stdId, [id], rsn);
         continue;
       }
-      const mi = (m && m.meta && m.meta[id]) ? m.meta[id] : { dirty: true };
+      /* 清单能解析但单个标签元信息残缺（条目丢失/非对象/缺布尔 dirty）时不能当成“已保存”，
+         否则恢复稿会静默变成 clean，关闭标签或窗口时不再提示保存。 */
+      const rawMi = (m && m.meta && m.meta[id]) ? m.meta[id] : null;
+      const mi = (rawMi && typeof rawMi === 'object' && !Array.isArray(rawMi)) ? rawMi : { dirty: true };
       docs.push({
         id: id, body: body,
         sig: typeof mi.sig === 'string' ? mi.sig : '',
         hash: (typeof mi.hash === 'string' && /^#\//.test(mi.hash)) ? mi.hash : '#/',
         scroll: (typeof mi.scroll === 'number' && isFinite(mi.scroll)) ? Math.max(0, Math.round(mi.scroll)) : 0,
         file: typeof mi.file === 'string' ? mi.file : '',
-        dirty: !!mi.dirty
+        dirty: typeof mi.dirty === 'boolean' ? mi.dirty : true
       });
     }
     const recovery = [];
@@ -2185,6 +2308,8 @@ async function exportStagedSingle(e, target, writeStage) {
       write: function (outPath, buf) { writeFileAtomic(outPath, buf); }
     });
     if (!picked.ok) return picked;
+    grantFileCap(picked.path);
+    grantDirCap(path.dirname(picked.path));
     return Object.assign({}, meta, { ok: true, path: picked.path, dir: path.dirname(picked.path) });
   } finally {
     cleanupExportStageDir(stageDir);
@@ -2200,13 +2325,26 @@ async function exportBufferWithOccupancy(e, target, buf) {
     prompt: function (outPath, info) { return askOccupiedChoice(e, outPath, info, false); }
   });
   if (!picked.ok) return picked;
+  grantFileCap(picked.path);
+  grantDirCap(path.dirname(picked.path));
   return { ok: true, path: picked.path, dir: path.dirname(picked.path) };
+  });
+}
+
+/* 批量导出/部分成功导出成功后登记每个已写入文件及其目录，供结果页“打开文档/文件夹”使用；
+   只登记本进程确实写出的路径，不接受渲染层回传路径。 */
+function grantExportOutputs(dir, files) {
+  if (dir) grantDirCap(dir);
+  (files || []).forEach(function (f) {
+    if (!f || !f.ok || !f.path) return;
+    grantFileCap(f.path);
+    grantDirCap(path.dirname(f.path));
   });
 }
 
 ipcMain.handle('export:open-file', async (_e, { path: fp } = {}) => {
   try {
-    const abs = assertLocalPath(String(fp || ''), '文档');
+    const abs = requireFileCap(String(fp || ''), '文档');
     if (!/\.docx$/i.test(abs)) return { ok: false, error: '只能打开导出的 Word 文档' };
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { ok: false, error: '文档已不存在或已被移动：' + abs };
     const err = await shell.openPath(abs);
@@ -2218,7 +2356,7 @@ ipcMain.handle('export:open-file', async (_e, { path: fp } = {}) => {
 
 ipcMain.handle('export:open-dir', async (_e, { dir } = {}) => {
   try {
-    const abs = assertLocalPath(String(dir || ''), '文件夹');
+    const abs = requireDirCap(String(dir || ''), '文件夹');
     if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) return { ok: false, error: '文件夹已不存在或已被移动：' + abs };
     const err = await shell.openPath(abs);
     return err ? { ok: false, error: String(err) } : { ok: true, dir: abs };
@@ -2507,6 +2645,7 @@ async function handleExportIndAll(e, { items, dir: chosenDir, conflictMode: requ
       sendExportProgress(e, { phase: 'done', active: false });
     }
     const good = out.filter(f => f.ok);
+    grantExportOutputs(dir, out);
     const bad = out.find(f => !f.ok);
     if (!good.length) {
       if (out.length && out.every(f => f.canceled)) return { ok: false, canceled: true, dir, files: out, overwritten, renamed };
@@ -2656,19 +2795,20 @@ function exportPlaces(rootDir) {
 }
 
 /* 应用内导出位置窗口的数据源：列子文件夹 + 该目录已有 .docx（带修改时间/大小）。
-   目录必须来自系统选择框、主进程初始目录、已知用户位置，或已列出过的子目录（capability 链式授予）。 */
-ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
+   目录必须来自系统选择框、主进程初始目录、已授权目录，或此前在同一窗口列出的候选位置
+   （当前目录 / 直接子目录 / 上一级 / 位置快捷入口）。列目录只登记当前窗口的导航候选，
+   不把未实际进入的子目录和父目录批量写入全局 PATH_CAP。 */
+ipcMain.handle('export:list-dir', async (e, { dir } = {}) => {
   try {
+    const sid = e && e.sender ? e.sender.id : null;
     const asked = typeof dir === 'string' ? dir.trim() : '';
     let d;
     if (asked) {
       let abs;
       try { abs = assertLocalPath(asked, '文件夹'); } catch (errP) { return { ok: false, error: String(errP.message || errP) }; }
-      const knownPlaces = exportPlaces(path.parse(abs).root).map(function (x) { return normPathKey(x.path); });
-      if (!PATH_CAP.hasDir(abs) && knownPlaces.indexOf(normPathKey(abs)) < 0) {
+      if (!PATH_CAP.hasDir(abs) && !EXPORT_BROWSE.canEnter(sid, abs)) {
         return { ok: false, error: '未授权的文件夹访问：请从导出窗口列出的位置进入文件夹' };
       }
-      PATH_CAP.grantDir(abs);
       d = abs;
     } else d = lastExportDir();
     if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) {
@@ -2676,6 +2816,7 @@ ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
       d = app.getPath('documents');
     }
     PATH_CAP.grantDir(d);
+    EXPORT_BROWSE.allow(sid, d);
     const dirs = [], docx = [];
     try {
       fs.readdirSync(d, { withFileTypes: true }).forEach(function (de) {
@@ -2688,18 +2829,20 @@ ipcMain.handle('export:list-dir', async (_e, { dir } = {}) => {
             if (!st.isFile()) return;
             docx.push({ name: de.name, path: fp, mtime: st.mtimeMs || 0, size: st.size || 0 });
           }
-        } catch (e) { }
+        } catch (e0) { }
       });
-    } catch (e) {
-      return { ok: false, error: '无法读取文件夹：' + String(e.message || e) };
+    } catch (e1) {
+      return { ok: false, error: '无法读取文件夹：' + String(e1.message || e1) };
     }
     dirs.sort(function (a, b) { return a.name.localeCompare(b.name, 'zh-CN'); });
-    dirs.forEach(function (x) { PATH_CAP.grantDir(x.path); });
+    dirs.forEach(function (x) { EXPORT_BROWSE.allow(sid, x.path); });
     docx.sort(function (a, b) { return (b.mtime - a.mtime) || a.name.localeCompare(b.name, 'zh-CN'); });
     const parent = path.dirname(d);
-    if (parent && parent !== d) PATH_CAP.grantDir(parent);
+    if (parent && parent !== d) EXPORT_BROWSE.allow(sid, parent);
     const root = path.parse(d).root;
-    return { ok: true, dir: d, parent: parent && parent !== d ? parent : '', root: root, dirs: dirs, docx: docx, places: exportPlaces(root) };
+    const places = exportPlaces(root);
+    places.forEach(function (p) { EXPORT_BROWSE.allow(sid, p.path); });
+    return { ok: true, dir: d, parent: parent && parent !== d ? parent : '', root: root, dirs: dirs, docx: docx, places: places };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -2904,6 +3047,7 @@ async function handleExportAll(e, { items, dir: chosenDir, conflictMode: request
       sendExportProgress(e, { phase: 'done', active: false });
     }
     const good = out.filter(f => f.ok);
+    grantExportOutputs(dir, out);
     const bad = out.find(f => !f.ok);
     if (!good.length) {
       if (out.length && out.every(f => f.canceled)) return { ok: false, canceled: true, dir, files: out, overwritten, renamed };
@@ -2978,18 +3122,24 @@ ipcMain.handle('open-pdf', async (e, { filePath, page }) => {
   }
 });
 
-/* 冒烟测试：截图后退出（仅测试用，正常启动不触发） */
+/* 冒烟测试：断言核心页面状态，截图后按成功/失败非零退出（仅测试用，正常启动不触发） */
 async function runSmoke() {
+  let smokeExitCode = 0;
   try {
+    if (E2E_TEST && process.env.GB_E2E_SMOKE_FAIL === '1') throw new Error('注入冒烟失败：GB_E2E_SMOKE_FAIL=1');
     await new Promise(r => setTimeout(r, 1500));
     const info = { clauses: 0, cards: 0, title: '', api: false };
     Object.assign(info, JSON.parse(await win.webContents.executeJavaScript(`JSON.stringify({
       clauses: window.GB_DATA.clauses.length,
       techInputs: document.querySelectorAll('input[data-tk]').length,
-      cards: document.querySelectorAll('.ch-card').length,
+      cards: document.querySelectorAll('#view .card').length,
       title: document.title,
       api: !!(window.GBApi && window.GBApi.saveFile)
     })`)));
+
+    if (!(info.clauses === 117 && info.cards > 0 && info.title && info.api)) {
+      throw new Error('冒烟断言失败：' + JSON.stringify({ clauses: info.clauses, cards: info.cards, title: info.title, api: info.api }));
+    }
 
     if (SMOKE === '2') {
       await win.webContents.executeJavaScript("location.hash='#/c/4/4.2.2'");
@@ -3072,15 +3222,17 @@ async function runSmoke() {
     }
 
     const img = await win.webContents.capturePage();
-    const outDir = ROOT.indexOf('app.asar') > -1 ? path.join(app.getPath('temp'), 'gb-smoke') : path.join(ROOT, 'build');
+    const outDir = process.env.GB_SMOKE_OUT ? String(process.env.GB_SMOKE_OUT)
+      : (ROOT.indexOf('app.asar') > -1 ? path.join(app.getPath('temp'), 'gb-smoke') : path.join(ROOT, 'build'));
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'smoke.png'), img.toPNG());
     fs.writeFileSync(path.join(outDir, 'smoke.json'), JSON.stringify(info, null, 1), 'utf8');
     console.log('SMOKE_OK ' + JSON.stringify(info) + ' -> ' + outDir);
   } catch (err) {
+    smokeExitCode = 1;
     console.error('SMOKE_FAIL', err);
   } finally {
-    app.quit();
+    app.exit(smokeExitCode);
   }
 }
 

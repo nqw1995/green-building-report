@@ -4,6 +4,12 @@
   root.GBAppExit = function (rawEnv) {
     var env = rawEnv || {};
     var __app = env.app || {};
+  function flushOk(r) { return r === true || !!(r && r.ok === true); }
+  function flushFailText(r) {
+    if (r && r.timeout) return '本机自动存档写入超时';
+    return '本机自动存档失败：' + ((r && r.error) || '写盘未确认');
+  }
+  function flushCatchText(e) { return '本机自动存档失败：' + String((e && e.message) || e || '写盘未确认'); }
   function uiWhereText() {
     var p = __app.parseHash(), c = __app.BY[p.id];
     if (p.page === 'home') return '总览';
@@ -55,10 +61,19 @@
        原来 flush() 只发起 IPC 就 destroy 窗口，存档可能被截断。 */
     function closeQuiet() {
       var snap = snapshot();
-      /* 无改动关窗也先回执，让主进程的 4 秒强制关窗定时器及时撤掉；再等本机存档落稳后正常关窗 */
+      /* 无改动关窗也先回执，让主进程的 4 秒强制关窗定时器及时撤掉；再等本机存档落稳后正常关窗。
+         写入超时/失败不能当成功继续关窗，必须撤掉关闭标记并向用户提示重试。 */
       try { if (window.GBApi.ackClose) window.GBApi.ackClose(); } catch (e) { }
-      Promise.resolve(__app.flush()).catch(function () { }).then(function () {
+      Promise.resolve(__app.flush()).then(function (r) {
+        if (!flushOk(r)) {
+          try { if (window.GBApi.cancelClose) window.GBApi.cancelClose(); } catch (eCancel) { }
+          __app.toast(flushFailText(r) + '，已取消关窗；请稍后重试');
+          return;
+        }
         try { window.GBApi.closeApp({ remember: true, state: snap }); } catch (e) { }
+      }, function (e) {
+        try { if (window.GBApi.cancelClose) window.GBApi.cancelClose(); } catch (eCancel) { }
+        __app.toast(flushCatchText(e) + '，已取消关窗；请稍后重试');
       });
     }
     function ask(info) {
@@ -132,7 +147,16 @@
       var idx = 0;
       function next() {
         while (idx < __app.DOCS.length && !__app.docDirty(idx)) idx++;
-        if (idx >= __app.DOCS.length) { return Promise.resolve(__app.flush()).catch(function () { }).then(function () { return true; }); }   /* 全部写完再刷一次本机缓存，非活跃标签的进度也落盘 */
+        if (idx >= __app.DOCS.length) {
+          return Promise.resolve(__app.flush()).then(function (r) {
+            if (flushOk(r)) return true;   /* 全部写完再刷一次本机缓存，非活跃标签的进度也落盘 */
+            __app.toast('已保存到项目文件，但' + flushFailText(r) + '，已取消后续操作；请稍后重试');
+            return false;
+          }, function (e) {
+            __app.toast('已保存到项目文件，但' + flushCatchText(e) + '，已取消后续操作；请稍后重试');
+            return false;
+          });
+        }
         var i = idx, d = __app.DOCS[idx], stt = d.S;
         idx++;
         var p = stt.file || null;
@@ -143,6 +167,7 @@
           if (r && r.ok) {
             stt.file = r.path || stt.file || '';
             d.sig = __app.dataSigOf(stt);
+            d.forcedDirty = false;
             d.S = stt;
             d._bodyDirty = true;
             d._curSig = d.sig; d._sigDirty = false;
@@ -163,12 +188,20 @@
         if (!actSwitch) return;
         busy(true);
         function proceedSwitch() {
-          return Promise.resolve(__app.flush()).catch(function () { }).then(function () {
+          return Promise.resolve(__app.flush()).then(function (r) {
+            if (!flushOk(r)) {
+              busy(false);
+              __app.toast(flushFailText(r) + '，已取消切换；请稍后重试');
+              return;
+            }
             var act = pendingSwitch || actSwitch;
             mask.hidden = true;
             busy(false);
             setLeaveMode('close');
             if (act) act();
+          }, function (e) {
+            busy(false);
+            __app.toast(flushCatchText(e) + '，已取消切换；请稍后重试');
           });
         }
         if (!window.GBApi.saveProject) { proceedSwitch(); return; }
@@ -180,8 +213,18 @@
       }
       __app.flush();   /* 先刷新本机缓存；真正的落盘由 saveAllDirty 末尾那次 flush 负责，会等到写完才关窗 */
       if (!window.GBApi.saveProject) {
-        /* 浏览器里没有 .gbr 保存通道：等本机缓存写完再关 */
-        Promise.resolve(__app.flush()).catch(function () { }).then(function () { finish({ save: true, state: snapshot() }); });
+        /* 浏览器里没有 .gbr 保存通道：等本机缓存写完再关；超时/失败不当成成功 */
+        Promise.resolve(__app.flush()).then(function (r) {
+          if (!flushOk(r)) {
+            busy(false);
+            __app.toast(flushFailText(r) + '，已取消关闭；请稍后重试');
+            return;
+          }
+          finish({ save: true, state: snapshot() });
+        }, function (e) {
+          busy(false);
+          __app.toast(flushCatchText(e) + '，已取消关闭；请稍后重试');
+        });
         return;
       }
       busy(true);
@@ -198,13 +241,9 @@
        已绑定文件的标签从磁盘重新读回上次保存的内容；未保存过的新标签直接移除。
        不能只 flush 当前改动——本机自动存档会把它带回下次启动，用户看到的就是“没保存也还在”。 */
     function flushNow() {
-      __app.flush();
-      return new Promise(function (resolve) {
-        var t0 = Date.now();
-        (function tick() {
-          if (!__app.AUTO.saving || Date.now() - t0 > 1500) return resolve();
-          setTimeout(tick, 20);
-        })();
+      return Promise.resolve(__app.flush()).then(function (r) {
+        if (flushOk(r)) return true;
+        throw new Error(flushFailText(r));
       });
     }
     function discardUnsaved() {
@@ -222,16 +261,23 @@
       return Promise.all(reads.map(function (x) {
         return window.GBApi.readTextFile(x.f).then(function (r) {
           if (!r || !r.ok) { drop.push(x.d); return null; }
+          var st;
           try {
-            var st = __app.sanitizeState(__app.parseReport(r.content));
+            st = __app.sanitizeState(__app.parseReport(r.content));
             __app.normScores(st);
-            st.file = x.f;
-            st.__name = (x.d.S && x.d.S.__name) || '';
-            return { d: x.d, S: st };
           } catch (eParse) {
             drop.push(x.d);
             return null;
           }
+          var adopt = (window.GBFileStale && typeof window.GBFileStale.adoptBaseline === 'function')
+            ? window.GBFileStale.adoptBaseline(x.f, r)
+            : Promise.resolve({ ok: true });
+          return Promise.resolve(adopt).then(function (ar) {
+            if (!ar || ar.ok === false) { drop.push(x.d); return null; }
+            st.file = x.f;
+            st.__name = (x.d.S && x.d.S.__name) || '';
+            return { d: x.d, S: st };
+          });
         }, function () {
           drop.push(x.d);
           return null;
@@ -242,6 +288,7 @@
           var sg = __app.dataSigOf(x.S);
           x.d.S = x.S;
           x.d.sig = sg;
+          x.d.forcedDirty = false;
           x.d._bodyDirty = true; x.d._curSig = sg; x.d._sigDirty = false;
         });
         if (drop.length) {
@@ -280,7 +327,8 @@
         }).catch(function (e) {
           busy(false);
           stayOpen();
-          __app.toast('无法丢弃改动：' + String((e && e.message) || e || '读取原文件失败'));
+          var msg = String((e && e.message) || e || '读取原文件失败');
+          __app.toast(/^本机自动存档/.test(msg) ? msg : ('无法丢弃改动：' + msg));
         });
         return;
       }
@@ -293,7 +341,8 @@
       }).catch(function (e) {
         busy(false);
         stayOpen();
-        __app.toast('无法丢弃改动：' + String((e && e.message) || e || '读取原文件失败'));
+        var msg = String((e && e.message) || e || '读取原文件失败');
+        __app.toast(/^本机自动存档/.test(msg) ? msg : ('无法丢弃改动：' + msg));
       });
     });
     if (btnCancel) btnCancel.addEventListener('click', stayOpen);

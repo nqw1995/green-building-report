@@ -142,6 +142,13 @@
     'decoPub', 'decoRes', 'envelopeImprove', 'loadReduce', 'wallAir', 'slabAir', 'slabImpact',
     'pollutantReduce', 'airTight', 'carbon', 'greenMat', 'energyIdx', 'waterGrade', 'dailyWater'];
   var RV_KEYS = ['designUnit', 'consultUnit', 'reviewUnit', 'star'];
+  /* 手填自由文本单字段上限：比导入单元格的 4000 字宽松，正常条文/说明长文不受影响；
+     仅防误贴大段文本把 .gbr 和自动存档撑爆，界面输入与落盘体检共用这个阈值。 */
+  var FREE_TEXT_MAX = 50000;
+  function clipFreeText(v) {
+    var s = String(v == null ? '' : v);
+    return s.length > FREE_TEXT_MAX ? s.slice(0, FREE_TEXT_MAX) : s;
+  }
   var S = sanitizeState(load() || { project: {}, c: {} });
 
   /* ---- 单窗口多文档：每份报告一个标签，同一窗口内切换 ---- */
@@ -169,9 +176,13 @@
     return 'd' + Date.now().toString(36) + '_' + docIdSeq.toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
   /* 标签对象的统一构造：缓存当前正文 JSON 与内容签名，未改动标签不重复序列化 */
-  function newDocEntry(st, sig, hash, scroll, id, body) {
+  function newDocEntry(st, sig, hash, scroll, id, body, forcedDirty) {
     var d = {
       id: id || newDocId(), S: st, sig: sig || '',
+      /* 恢复自清单缺失/损坏的自动存档时，签名可能丢失但正文仍在：必须保留 forcedDirty，
+         直到用户明确保存/重新载入/放弃，不能因为空签名被当成“已保存”而静默丢弃。
+         正常新建/打开/保存过的文档该字段为 false。 */
+      forcedDirty: !!forcedDirty,
       hash: (typeof hash === 'string' && /^#\//.test(hash)) ? hash : '#/',
       scroll: (+scroll || 0),
       _body: (typeof body === 'string') ? body : null,
@@ -200,17 +211,37 @@
     /* 项目字段在导出文件名、页面输入框里都按字符串用；旧文件/手改文件可能存成数字或对象，
        不先收口会在导出时抛 “replace is not a function”。 */
     ['name', 'builder', 'partners', 'reviewUnit', 'type', 'level', 'brief'].forEach(function (k) {
-      if (x.project[k] != null && typeof x.project[k] !== 'string') x.project[k] = String(x.project[k]);
+      if (x.project[k] != null) {
+        if (typeof x.project[k] !== 'string') x.project[k] = String(x.project[k]);
+        x.project[k] = clipFreeText(x.project[k]);
+      }
     });
     if (!x.project.sz || typeof x.project.sz !== 'object' || Array.isArray(x.project.sz)) x.project.sz = {};
     SZ_KEYS.forEach(function (k) {
-      if (x.project.sz[k] != null && typeof x.project.sz[k] !== 'string') x.project.sz[k] = String(x.project.sz[k]);
+      if (x.project.sz[k] != null) {
+        if (typeof x.project.sz[k] !== 'string') x.project.sz[k] = String(x.project.sz[k]);
+        x.project.sz[k] = clipFreeText(x.project.sz[k]);
+      }
     });
     if (!x.project.rv || typeof x.project.rv !== 'object' || Array.isArray(x.project.rv)) x.project.rv = {};
     RV_KEYS.forEach(function (k) {
-      if (x.project.rv[k] != null && typeof x.project.rv[k] !== 'string') x.project.rv[k] = String(x.project.rv[k]);
+      if (x.project.rv[k] != null) {
+        if (typeof x.project.rv[k] !== 'string') x.project.rv[k] = String(x.project.rv[k]);
+        x.project.rv[k] = clipFreeText(x.project.rv[k]);
+      }
     });
     if (!x.tech) x.tech = {};
+    if (typeof x.tech === 'object' && !Array.isArray(x.tech)) {
+      Object.keys(x.tech).forEach(function (rk) {
+        var row = x.tech[rk];
+        if (typeof row === 'string') x.tech[rk] = clipFreeText(row);
+        else if (row && typeof row === 'object' && !Array.isArray(row)) {
+          Object.keys(row).forEach(function (ck) {
+            if (typeof row[ck] === 'string') row[ck] = clipFreeText(row[ck]);
+          });
+        }
+      });
+    }
     if ('tx' in x) delete x.tx;   /* 旧版技术细则 OCR 校对状态，功能已移除 */
     if (!x.c || typeof x.c !== 'object' || Array.isArray(x.c)) x.c = {};
     Object.keys(x.c).forEach(function (id) {
@@ -230,6 +261,11 @@
         }
       }
       if (st.ev != null && (typeof st.ev !== 'object' || Array.isArray(st.ev))) st.ev = {};
+      if (st.ev && typeof st.ev === 'object') {
+        Object.keys(st.ev).forEach(function (ek) {
+          if (typeof st.ev[ek] === 'string') st.ev[ek] = clipFreeText(st.ev[ek]);
+        });
+      }
       if (st.mt != null && (typeof st.mt !== 'object' || Array.isArray(st.mt))) st.mt = {};
       if (st.ins != null) {
         if (typeof st.ins !== 'object' || Array.isArray(st.ins)) st.ins = {};
@@ -270,10 +306,13 @@
       }
       if (st.att != null) {
         if (!Array.isArray(st.att)) st.att = [];
-        else st.att = st.att.map(function (r) { return Array.isArray(r) ? r : []; });
+        else st.att = st.att.map(function (r) {
+          return Array.isArray(r) ? r.map(function (c) { return typeof c === 'string' ? clipFreeText(c) : c; }) : [];
+        });
       }
       ['q', 'ql', 'v'].forEach(function (k) {
         if (st[k] != null && typeof st[k] === 'object') st[k] = '';
+        else if (typeof st[k] === 'string') st[k] = clipFreeText(st[k]);
       });
       /* 识别来源记录：保留最近 6 条，防止坏文件/大文件把 renderClause 撑爆 */
       if (st.recProv != null) {
@@ -379,7 +418,7 @@
     AUTO.settled.forEach(function (w) {
       if (!w) return;
       var hit = err ? (w.seq === seq) : (w.seq <= seq);
-      if (hit) { try { w.done(); } catch (e) { } }
+      if (hit) { try { w.done(err ? { ok: false, error: saveErrText(err) } : { ok: true }); } catch (e) { } }
       else keep.push(w);
     });
     AUTO.settled = keep;
@@ -400,7 +439,7 @@
     if (FRESH) {   /* 临时窗口不落本机存档，只提示 */
       AUTO.saving = false;
       refreshSaveTag();
-      return Promise.resolve(true);
+      return Promise.resolve({ ok: true });
     }
     /* 副窗口（主进程返回 local）：这份报告只存在本窗口内存里，关窗即丢。
        再往 localStorage 写没有意义，而且带效果图时几 MB 就会超 5MB 配额，
@@ -409,20 +448,20 @@
       AUTO.saving = false;
       AUTO.saveErr = '';
       refreshSaveTag();
-      return Promise.resolve(true);
+      return Promise.resolve({ ok: true });
     }
     var seq = ++AUTO.saveSeq;
     AUTO.saving = true; AUTO.saveErr = '';
     refreshSaveTag();      /* 写盘结果回来前显示“正在保存”，不能提前显示“已存本机” */
-    /* 关窗前要等这次写入真的落盘，所以这里给一个“落盘或超时”的承诺；
-       普通编辑时的 flush() 不看返回值，行为不变。 */
+    /* 关窗前要等这次写入真的落盘；超时只表示“还没确认”，必须返回失败，
+       不能让关窗/切换规范/更新安装把未确认当成成功继续。普通编辑不看返回值。 */
     var settled = new Promise(function (resolve) {
       var waiter = null;
       var t = setTimeout(function () {
         if (waiter) { var qi = AUTO.settled.indexOf(waiter); if (qi >= 0) AUTO.settled.splice(qi, 1); }
-        resolve(true);
+        resolve({ ok: false, timeout: true, error: '自动存档写入超时' });
       }, 3000);
-      waiter = { seq: seq, done: function () { clearTimeout(t); resolve(true); } };
+      waiter = { seq: seq, done: function (res) { clearTimeout(t); resolve(res || { ok: true }); } };
       AUTO.settled.push(waiter);
     });
     try {
@@ -434,6 +473,8 @@
     } catch (e) { settleSave(seq, e); }
     return settled;
   }
+  /* flush() 的返回值统一为 {ok, timeout?, error?}；调用方在关窗/切换/安装前必须检查 ok。 */
+  function flushOk(r) { return r === true || !!(r && r.ok === true); }
   /* 本机自动存档失败后的手动重试：沿用 flush 的写盘流程，结果由 settleSave 统一落状态并提示。 */
   function retryAutosave() {
     if (FRESH || AUTO.localOnly || AUTO.retrying) return;
@@ -490,7 +531,10 @@
           scroll: (i === ACTIVE) ? (forgetView ? 0 : Math.round(window.scrollY || window.pageYOffset || 0)) : (d.scroll || 0),
           /* 必须随自动存档带上当前 .gbr 路径：重启恢复后主进程凭它重新登记文件保存授权，
              否则恢复出来的草稿点「保存」会报「未授权的保存路径」 */
-          file: (d.S && d.S.file) ? String(d.S.file) : ''
+          file: (d.S && d.S.file) ? String(d.S.file) : '',
+          /* 同步未保存状态：清单缺失后恢复出的 forcedDirty 标签，在下一次自动存档/重启后
+             仍必须保持 dirty，直到用户明确保存或放弃 */
+          dirty: !!docDirty(i)
         };
         meta[d.id] = m;
         var body = ensureDocBody(d);
@@ -667,10 +711,15 @@
   function markSaved() {
     markActiveDirty();
     sigSaved = dataSig();
+    /* 真实保存/打开/重新载入后由调用方显式走 markSaved 才清除恢复强制未保存标记；
+       启动时若标签仍 forcedDirty，不能自动调用它把内容记成已保存 */
+    var d = DOCS[ACTIVE];
+    if (d) d.forcedDirty = false;
   }
   function hasUnsaved() {
     var d = DOCS[ACTIVE];
     if (!d) return false;
+    if (d.forcedDirty) return true;
     if (d.S !== S) d.S = S;
     var sigNow = dataSig();
     if (S && S.file) return sigSaved !== '' && sigNow !== sigSaved;
@@ -712,7 +761,14 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
     });
   }
-  function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+  /* 全角数字/小数点/负号统一转半角，再进入数值解析；评分输入框与 num() 共用同一口径 */
+  function normNumText(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\uFF10-\uFF19]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+      .replace(/\uFF0E/g, '.')
+      .replace(/\uFF0D/g, '-');
+  }
+  function num(v) { var n = parseFloat(normNumText(v)); return isFinite(n) ? n : 0; }
   function r1(n) { return Math.round(n); }   /* 条文得分按整数计分；总分 Q 在 totals() 里保留一位小数 */
   var expProgHold = false;   /* 单份导出目录刷新时保持显示进度提示，导出结束后再收起 */
   function clearToastTimer() { clearTimeout(toastEl._h); toastEl._h = null; }
@@ -878,7 +934,7 @@
     g('exportAll',()=>exportAll);g('exportDocx',()=>exportDocx);g('exportDoneFromAll',()=>exportDoneFromAll);g('exportMaterialsSummary',()=>exportMaterialsSummary,v=>exportMaterialsSummary=v);
     g('exportPrecheckDocx',()=>exportPrecheckDocx,v=>exportPrecheckDocx=v);g('exportReview',()=>exportReview);g('exportShenzhen',()=>exportShenzhen);g('fileNew',()=>fileNew);
     g('fileOpen',()=>fileOpen);g('fileSave',()=>fileSave);g('fillKeepRadioBlocked',()=>fillKeepRadioBlocked,v=>fillKeepRadioBlocked=v);g('fillableCount',()=>fillableCount);
-    g('filledCount',()=>filledCount);g('flush',()=>flush);g('flushAskCloseReady',()=>flushAskCloseReady,v=>flushAskCloseReady=v);g('focusHit',()=>focusHit,v=>focusHit=v);
+    g('filledCount',()=>filledCount);g('flush',()=>flush);g('flushOk',()=>flushOk);g('flushAskCloseReady',()=>flushAskCloseReady,v=>flushAskCloseReady=v);g('focusHit',()=>focusHit,v=>focusHit=v);
     g('forgetView',()=>forgetView,v=>forgetView=v);g('go',()=>go);g('gotoHash',()=>gotoHash);g('gradeHintHTML',()=>gradeHintHTML);
     g('hasUnsaved',()=>hasUnsaved);g('hv712ClimIdx',()=>hv712ClimIdx,v=>hv712ClimIdx=v);g('hv712ScopLimit',()=>hv712ScopLimit,v=>hv712ScopLimit=v);g('hv712ScopPick',()=>hv712ScopPick,v=>hv712ScopPick=v);
     g('hvFill',()=>hvFill,v=>hvFill=v);g('hvIs',()=>hvIs,v=>hvIs=v);g('iaAppendRows',()=>iaAppendRows,v=>iaAppendRows=v);g('iaCheck521Row',()=>iaCheck521Row,v=>iaCheck521Row=v);
@@ -888,7 +944,7 @@
     g('ioMod',()=>ioMod);g('locatePrecheckAnchor',()=>locatePrecheckAnchor);g('luxFill515',()=>luxFill515,v=>luxFill515=v);g('luxFill727',()=>luxFill727,v=>luxFill727=v);
     g('luxIs',()=>luxIs,v=>luxIs=v);g('luxTarget',()=>luxTarget,v=>luxTarget=v);g('markActiveDirty',()=>markActiveDirty);g('markImpCol',()=>markImpCol,v=>markImpCol=v);
     g('markSaved',()=>markSaved);g('mfListRowsHTML',()=>mfListRowsHTML);g('moveActive',()=>moveActive,v=>moveActive=v);g('newDocEntry',()=>newDocEntry);
-    g('nextImpCol',()=>nextImpCol,v=>nextImpCol=v);g('normDocText',()=>normDocText,v=>normDocText=v);g('normScores',()=>normScores);g('num',()=>num);
+    g('nextImpCol',()=>nextImpCol,v=>nextImpCol=v);g('normDocText',()=>normDocText,v=>normDocText=v);g('normNumText',()=>normNumText);g('FREE_TEXT_MAX',()=>FREE_TEXT_MAX);g('clipFreeText',()=>clipFreeText);g('normScores',()=>normScores);g('num',()=>num);
     g('openExportedDir',()=>openExportedDir);g('openExportedFile',()=>openExportedFile);g('openHit',()=>openHit,v=>openHit=v);g('openImportPreview',()=>openImportPreview);
     g('openInto',()=>openInto);g('openReportCheck',()=>openReportCheck);g('openSearch',()=>openSearch,v=>openSearch=v);g('openTemplateManager',()=>openTemplateManager);
     g('parseHash',()=>parseHash);g('parseReport',()=>parseReport);g('pbApply',()=>pbApply,v=>pbApply=v);g('pendingAskCloseInfo',()=>pendingAskCloseInfo,v=>pendingAskCloseInfo=v);
@@ -1549,6 +1605,10 @@
         return { set: set, res: res };
       },
       clauseRaw: clauseRaw,
+      num: num,
+      normNumText: normNumText,
+      FREE_TEXT_MAX: FREE_TEXT_MAX,
+      clipFreeText: clipFreeText,
       clauseScore: clauseScore,
       clauseExportScore: clauseExportScore,
       clauseScoreSet: function (id) { var cc = BY[id]; return cc ? clauseScoreSet(cc) : null; },
@@ -1628,11 +1688,14 @@
           var st = d.S || {};
           return {
             i: i, active: i === ACTIVE, file: st.file || '', name: docName(d),
-            sig: d.sig || '', dirty: docDirty(i), sigDirty: !!d._sigDirty,
+            sig: d.sig || '', dirty: docDirty(i), forcedDirty: !!d.forcedDirty, sigDirty: !!d._sigDirty,
             curSig: typeof d._curSig === 'string' ? d._curSig : null
           };
         });
       },
+      hasUnsaved: function () { return hasUnsaved(); },
+      docDirty: function (i) { return docDirty(i); },
+      docClose: function (i) { closeDoc(i); },
       stateTouched: stateTouched,
       docNew: fileNew,
       openInto: openInto,
@@ -1830,7 +1893,11 @@
           /* 兼容旧自动存档：正文里缺 file 时用主进程清单里的 file 补回绑定路径 */
           if (!st.file && x.file) st.file = String(x.file);
           var h = (typeof x.hash === 'string' && /^#\//.test(x.hash)) ? x.hash : '#/';
-          list.push(newDocEntry(st, x.sig || '', h, +x.scroll || 0, x.id, x.body));
+          /* 主进程在清单丢失/损坏或缺少该标签 meta 时会返回 sig:''、dirty:true；
+             即使旧存档没带 dirty，只要缺失签名且正文已有内容/绑定路径，也按未保存恢复 */
+          var sig0 = (typeof x.sig === 'string') ? x.sig : '';
+          var force0 = x.dirty === true || (!sig0 && stateTouched(st));
+          list.push(newDocEntry(st, sig0, h, +x.scroll || 0, x.id, x.body, force0));
         } catch (e) { if (x && x.id) v2ParseFailedIds.push(String(x.id)); }
       });
       if (!list.length) return false;
@@ -1894,7 +1961,8 @@
     route();
     var bootScroll = (DOCS[ACTIVE] && DOCS[ACTIVE].scroll) || 0;
     if (bootScroll) applyScrollTo(bootScroll);
-    if (!sigSaved) markSaved();   /* 首次渲染会补默认值，渲染完再定“已保存”基准 */
+    /* 首次渲染会补默认值，渲染完再定“已保存”基准；恢复出的 forcedDirty 标签不能在这里被记成已保存 */
+    if (!sigSaved && !(DOCS[ACTIVE] && DOCS[ACTIVE].forcedDirty)) markSaved();
     updateTitle();
     refreshSaveTag();
     if (recoveryNotice) {
@@ -1924,17 +1992,22 @@
 
 /* 启动时静默检查一次：有新版就在“更新”按钮上标出来 */
 (function () {
+  function setVerBadge(ver) {
+    var vb = document.getElementById('verBadge');
+    if (vb && ver) {
+      vb.textContent = '官方版 v' + ver;
+      vb.title = '官方发布版本标识；非官方修改版不代表作者';
+      vb.hidden = false;
+    }
+  }
+  /* 离线/未配置更新源也要显示官方版本号：主进程随窗口上下文同步带来本地版本，不依赖联网或 update:info 成功 */
+  setVerBadge(window.GBWindowContext && window.GBWindowContext.appVersion);
   if (!(window.GBApi && window.GBApi.update)) return;
   var btn = document.getElementById('btnUpdate');
   if (!btn) return;
   setTimeout(function () {
     window.GBApi.update.info().then(function (info) {
-      var vb = document.getElementById('verBadge');
-      if (vb && info && info.version) {
-        vb.textContent = '官方版 v' + info.version;
-        vb.title = '官方发布版本标识；非官方修改版不代表作者';
-        vb.hidden = false;
-      }
+      setVerBadge(info && info.version);
       var c = (info && info.cfg) || {};
       var configured = (c.mode === 'url' && c.manifestUrl) || (c.mode !== 'url' && c.owner && c.repo);
       if (!configured) return;
@@ -1943,6 +2016,11 @@
           btn.textContent = '\u27f3 \u6709\u65b0\u7248';
           btn.classList.add('has-new');
           btn.title = '\u53d1\u73b0\u65b0\u7248\u672c v' + r.info.version + '\uff0c\u70b9\u51fb\u67e5\u770b';
+          if (window.GBUpdatePrompt) {
+            window.GBUpdatePrompt.show(r.info, r.current, function (info, current) {
+              if (window.__openUpdateFound) window.__openUpdateFound(info, current, true);
+            });
+          }
         }
       });
     }).catch(function () { });

@@ -61,6 +61,8 @@
   if (scripts.indexOf('migration-report.js') < 0) scripts.unshift('migration-report.js');
   if (scripts.indexOf('clause-fold.js') < 0) scripts.unshift('clause-fold.js');
   if (scripts.indexOf('backup-diff.js') < 0) scripts.unshift('backup-diff.js');
+  if (scripts.indexOf('update-prompt.js') < 0) scripts.unshift('update-prompt.js');
+  if (scripts.indexOf('file-stale-ui.js') < 0) scripts.unshift('file-stale-ui.js');
   if (scripts.indexOf('standards/gb50878-2013/report-io-ind.js') >= 0) {
     ['standards/gb50878-2013/ind-render.js', 'standards/gb50878-2013/ind-import.js', 'standards/gb50878-2013/ind-autosave.js',
       'standards/gb50878-2013/ind-check.js', 'standards/gb50878-2013/ind-materials.js'].forEach(function (src) {

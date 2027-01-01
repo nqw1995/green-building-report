@@ -408,48 +408,7 @@ module.exports = async function (ctx) {
   }
 
   try {
-    const vm = require('vm');
-    const atomic = require('../../desktop/atomic-write.js').writeFileAtomicSync;
-    const mainSrc = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
-    const aStart = mainSrc.indexOf('const AUTOSAVE_MAX');
-    const aEnd = mainSrc.indexOf('/* ===== 多窗口');
-    const snippet = mainSrc.slice(aStart, aEnd);
-    async function makeAutosaveHarness() {
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-autosave-tx-'));
-      const handlers = {};
-      const prod = { failOp: null, failWriteMatch: '' };
-      const fsP = {};
-      ['existsSync', 'statSync', 'readFileSync', 'mkdirSync', 'copyFileSync', 'renameSync', 'rmSync', 'unlinkSync', 'readdirSync'].forEach(function (fnName) {
-        fsP[fnName] = function () {
-          const args = Array.prototype.slice.call(arguments);
-          if (prod.failOp && prod.failOp.fn === fnName &&
-            (!prod.failOp.match || args.some(function (a) { return String(a).indexOf(prod.failOp.match) >= 0; }))) {
-            throw new Error('injected ' + fnName + ' failure');
-          }
-          return fs[fnName].apply(fs, args);
-        };
-      });
-      const wf = function (target, data, enc) {
-        if (prod.failWriteMatch && String(target).indexOf(prod.failWriteMatch) >= 0) throw new Error('injected write failure');
-        return atomic(target, data, enc);
-      };
-      const fakeIpc = { handle: function (name, fn) { handlers[name] = fn; } };
-      const ctx = vm.createContext({
-        ipcMain: fakeIpc, app: { getPath: function () { return root; } },
-        path: path, fs: fsP, crypto: crypto, Buffer: Buffer, process: process, console: console,
-        writeFileAtomic: wf, winOf: function (e) { return (e && e.__win) || null; },
-        APP_DIR: ROOT, DEFAULT_STD_ID: 'gb50378-2024',
-        STANDARDS: { normalizeId: function (dir, id) { return id || 'gb50378-2024'; } },
-        AUTOSAVE_GUARD: { autosaveContextError: function () { return ''; } },
-        PATH_CAP: { hasFile: function () { return true; }, grantFile: function () { } },
-        grantFileCap: function () { },
-        normPathKey: function (p) { return String(p || '').toLowerCase(); }
-      });
-      vm.runInContext(snippet, ctx);
-      const win = { __persist: true, __stdId: 'gb50378-2024', isDestroyed: function () { return false; } };
-      const call = function (name, arg) { return handlers[name]({ __win: win }, arg); };
-      return { root: root, handlers: handlers, prod: prod, call: call, win: win };
-    }
+    const { makeAutosaveHarness } = require('../helpers/autosave-vm.js');
     const h = await makeAutosaveHarness();
     const r1 = await h.call('autosave:patch', {
       active: 0, order: ['a', 'b'],
@@ -561,6 +520,37 @@ module.exports = async function (ctx) {
       changed: []
     });
     const cBStill = fs.existsSync(path.join(hCorrupt.root, 'autosave-v2', 'docs', 'b.json'));
+    const corruptDirtyOk = !!(gcCorrupt && gcCorrupt.docs && gcCorrupt.docs.length === 2 &&
+      gcCorrupt.docs.every(function (d) { return d.dirty === true; }));
+
+    /* 合法 JSON 但 meta 条目缺失、非对象、dirty 非布尔/缺失：不能静默当已保存；显式 false 仍保持 clean */
+    const hPartial = await makeAutosaveHarness();
+    await hPartial.call('autosave:patch', {
+      active: 0, order: ['a', 'b', 'c', 'd'],
+      meta: {
+        a: { sig: 'sa', hash: '#/', scroll: 0, file: '', dirty: true },
+        b: { sig: 'sb', hash: '#/', scroll: 0, file: '', dirty: true },
+        c: { sig: 'sc', hash: '#/', scroll: 0, file: '', dirty: true },
+        d: { sig: 'sd', hash: '#/', scroll: 0, file: '', dirty: true }
+      },
+      changed: [{ id: 'a', body: 'PA1' }, { id: 'b', body: 'PB1' }, { id: 'c', body: 'PC1' }, { id: 'd', body: 'PD1' }]
+    });
+    fs.writeFileSync(path.join(hPartial.root, 'autosave-v2', 'manifest.json'), JSON.stringify({
+      v: 2, active: 0, order: ['a', 'b', 'c', 'd'],
+      meta: {
+        a: { sig: 'sa', hash: '#/', scroll: 0, file: '' },
+        b: null,
+        c: { sig: 'sc', hash: '#/', scroll: 0, file: '', dirty: 'false' },
+        d: { sig: 'sd', hash: '#/', scroll: 0, file: '', dirty: false }
+      }
+    }), 'utf8');
+    const gcPartial = await hPartial.call('autosave:get');
+    const partialDirty = {};
+    (gcPartial && gcPartial.docs || []).forEach(function (d) { partialDirty[d.id] = d.dirty; });
+    const partialDirtyOk = !!(gcPartial && gcPartial.ok === true && gcPartial.docs && gcPartial.docs.length === 4 &&
+      partialDirty.a === true && partialDirty.b === true && partialDirty.c === true && partialDirty.d === false &&
+      gcPartial.docs[0].body === 'PA1' && gcPartial.docs[1].body === 'PB1' && gcPartial.docs[2].body === 'PC1' &&
+      gcPartial.docs[3].body === 'PD1');
 
     const hProt = await makeAutosaveHarness();
     await hProt.call('autosave:patch', {
@@ -585,16 +575,18 @@ module.exports = async function (ctx) {
       gkRecover && gkRecover.ok === true && gkRecover.docs.length === 2 && gkRecover.docs.some(function (d) { return d.id === 'b' && d.body === 'B-BROKEN'; }) &&
       rkDone && rkDone.ok === true && keepAfterRecover.indexOf('"b"') < 0 &&
       gcCorrupt && gcCorrupt.ok === true && gcCorrupt.docs.length === 2 && /清单损坏/.test(gcCorrupt.recoveryError || '') &&
+      corruptDirtyOk && partialDirtyOk &&
       rcCorrupt && rcCorrupt.ok === true && cBStill &&
       rProt && rProt.ok === true && rProt.kept && rProt.kept.length === 1 && rProt.kept[0] === 'b' &&
       rProtPatch && rProtPatch.ok === true && pBStill && pKeepTxt.indexOf('解析失败') >= 0);
     try { fs.rmSync(hKeep.root, { recursive: true, force: true }); } catch (e0) { }
     try { fs.rmSync(hCorrupt.root, { recursive: true, force: true }); } catch (e0) { }
+    try { fs.rmSync(hPartial.root, { recursive: true, force: true }); } catch (e0) { }
     try { fs.rmSync(hProt.root, { recursive: true, force: true }); } catch (e0) { }
-    report('自动存档异常标签保护：正文读取失败/清单损坏不删旧正文，恢复成功或解析失败上报后才解除保护',
-      keepOk, JSON.stringify({ keepOk, rk1, gkFail: gkFail && { ok: gkFail.ok, failed: gkFail.failed, recoveryError: gkFail.recoveryError, docs: gkFail.docs && gkFail.docs.map(function (d) { return d.id; }) },
+    report('自动存档异常标签保护：正文读取失败/清单损坏不删旧正文，损坏或残缺元信息恢复为 dirty 不静默当已保存',
+      keepOk, JSON.stringify({ keepOk, corruptDirtyOk, partialDirtyOk, partialDirty, partialDocs: gcPartial && gcPartial.docs && gcPartial.docs.map(function (d) { return { id: d.id, dirty: d.dirty }; }), rk1, gkFail: gkFail && { ok: gkFail.ok, failed: gkFail.failed, recoveryError: gkFail.recoveryError, docs: gkFail.docs && gkFail.docs.map(function (d) { return d.id; }) },
         keepAfterFail, rkPatch: rkPatch && { ok: rkPatch.ok, error: rkPatch.error }, bStillAfterPatch, gkRecover: gkRecover && gkRecover.docs && gkRecover.docs.map(function (d) { return d.id; }),
-        rkDone: rkDone && { ok: rkDone.ok, error: rkDone.error }, keepAfterRecover, gcCorrupt: gcCorrupt && { ok: gcCorrupt.ok, recoveryError: gcCorrupt.recoveryError, docs: gcCorrupt.docs && gcCorrupt.docs.map(function (d) { return d.id; }) },
+        rkDone: rkDone && { ok: rkDone.ok, error: rkDone.error }, keepAfterRecover, gcCorrupt: gcCorrupt && { ok: gcCorrupt.ok, recoveryError: gcCorrupt.recoveryError, docs: gcCorrupt.docs && gcCorrupt.docs.map(function (d) { return { id: d.id, dirty: d.dirty }; }) },
         rcCorrupt: rcCorrupt && { ok: rcCorrupt.ok, error: rcCorrupt.error }, cBStill, rProt, rProtPatch: rProtPatch && { ok: rProtPatch.ok, error: rProtPatch.error }, pBStill, pKeepTxt }));
   } catch (e) {
     report('自动存档 v2 事务与清理失败处理回归', false, String(e && e.stack || e));
@@ -1648,6 +1640,35 @@ module.exports = async function (ctx) {
       const row412Xml = xmlRowOf('建筑结构应满足承载力和建筑使用功能要求');
       const xmlCtlScoreOk = /<w:t>√<\/w:t>/.test(row411Xml) && !/[☑□]/.test(row411Xml) &&
         /<w:t>□<\/w:t>/.test(row412Xml) && !/[√☑]/.test(row412Xml);
+      /* 达标自评那一行：原生复选框内容控件 w14:checkbox（可点击切换），
+         已勾/未勾用 MS Gothic 同字族 ☑(2611)/☐(2610)，方框同尺寸；段落 pPr 行距 288 与
+         模板控件 run 的加粗 12pt rPr 均保持；状态数量与 45 条控制项一致、w:id 全篇唯一。 */
+      const ctlParaList21 = chkXml.match(/<w:p\b[^>]*>(?:(?!<\/w:p>)[\s\S])*?<w14:checkbox\b(?:(?!<\/w:p>)[\s\S])*?<\/w:p>/g) || [];
+      const ctlStates21 = function (p) {
+        return (p.match(/<w14:checked\b[^>]*\bw14:val="([^"]*)"/g) || []).map(function (s) {
+          return (/w14:val="([^"]*)"/.exec(s) || [])[1] || '';
+        }).join(',');
+      };
+      const pY21 = ctlParaList21.filter(function (p) { return ctlStates21(p) === '1,0'; });
+      const pN21 = ctlParaList21.filter(function (p) { return ctlStates21(p) === '0,1'; });
+      const pU21 = ctlParaList21.filter(function (p) { return ctlStates21(p) === '0,0'; });
+      const pYx21 = pY21[0] || '', pNx21 = pN21[0] || '', pUx21 = pU21[0] || '';
+      const plainCtl21 = function (p) { return p.replace(/<[^>]+>/g, ''); };
+      const ctlIds21 = (chkXml.match(/<w:sdt><w:sdtPr>[\s\S]*?<w:id w:val="(\d+)"\/><w14:checkbox>/g) || []).map(function (s) {
+        return (/<w:id w:val="(\d+)"\/>/.exec(s) || [])[1] || '';
+      });
+      const xmlCtlLineOk = ctlParaList21.length === 2 &&
+        pY21.length === 1 && pN21.length === 1 && pU21.length === 0 &&
+        plainCtl21(pYx21) === '☑ 达标　☐ 不达标' &&
+        plainCtl21(pNx21) === '☐ 达标　☑ 不达标' &&
+        /<w:pPr>[\s\S]*?<w:spacing w:line="288" w:lineRule="auto"\/>[\s\S]*?<\/w:pPr>/.test(pYx21) &&
+        /<w:rPr><w:rFonts w:ascii="MS Gothic"[^>]*\/><w:b\/>(?:(?!<\/w:rPr>)[\s\S])*<w:sz w:val="24"\/>/.test(pYx21) &&
+        /<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<w:b\/>(?:(?!<\/w:rPr>)[\s\S])*<w:sz w:val="24"\/>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr><w:t xml:space="preserve"> 达标　<\/w:t>/.test(pYx21) &&
+        (pYx21.match(/w14:checkedState w14:val="2611" w14:font="MS Gothic"/g) || []).length === 2 &&
+        (pYx21.match(/w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/g) || []).length === 2 &&
+        (pYx21.match(/<w14:checkbox>/g) || []).length === 2 && !/<w:control\b/.test(pYx21) &&
+        !/<w:control\b/.test(chkXml) &&
+        ctlIds21.length === 4 && new Set(ctlIds21).size === 4;
       const parsedChk = sbChk.GBReportIO.parseDocxReport(chkXml,
         { D: DChk, CS: CSChk, BY: BYChk, stTables: function () { return []; } }, {});
       const p411 = (parsedChk.c && parsedChk.c['4.1.1']) || {};
@@ -1659,16 +1680,16 @@ module.exports = async function (ctx) {
       const cellTxt = String((chkR.cell || {}).fallback || '');
       chk9521Info = { ctl411: chkR.ctl411 && chkR.ctl411.v, ctl412: chkR.ctl412 && chkR.ctl412.v,
         t411: chkR.t411 && chkR.t411.v, mt: chkR.mt, cell: cellTxt, p715: chkR.p715,
-        ctlCount: chkR.ctlCount, ctlBad: chkR.ctlBad, xmlCtlScoreOk: xmlCtlScoreOk,
+        ctlCount: chkR.ctlCount, ctlBad: chkR.ctlBad, xmlCtlScoreOk: xmlCtlScoreOk, xmlCtlLineOk: xmlCtlLineOk,
         bad: chkR.bad, pdf: chkR.pdf, skipped: fillResChk && fillResChk.skipped,
         parsed: { v411: p411.v, v412: p412.v, e411: e411, mt411: p411.mt,
           e427: { a: e427.t0_0_1_1_0, b: e427.t0_0_1_1_1, c: e427.t0_0_1_1_2 },
           e715: { a: e715.mc0_0, b: e715.mc8_0, c: e715.mc13_0 } } };
       chk9521Ok = !!(chkR &&
-        chkR.ctl411 && chkR.ctl411.v === '☑ 达标　□ 不达标' &&
-        chkR.ctl412 && chkR.ctl412.v === '□ 达标　☑ 不达标' &&
+        chkR.ctl411 && chkR.ctl411.v === '☑ 达标　☐ 不达标' &&
+        chkR.ctl412 && chkR.ctl412.v === '☐ 达标　☑ 不达标' &&
         chkR.t411 && chkR.t411.v === '√' &&
-        chkR.ctlCount > 0 && chkR.ctlBad === 0 && xmlCtlScoreOk &&
+        chkR.ctlCount > 0 && chkR.ctlBad === 0 && xmlCtlScoreOk && xmlCtlLineOk &&
         chkR.mt && chkR.mt.join('|') === '186:☑|189:□|192:☑|195:□' &&
         /☑滑坡/.test(optTxt) && /☑以上皆无/.test(optTxt) && /□泥石流/.test(optTxt) && optTxt.indexOf('√') < 0 &&
         /☑耐腐蚀\s*□抗老化\s*☑耐久性能好/.test(cellTxt) &&
@@ -1682,7 +1703,7 @@ module.exports = async function (ctx) {
         e715.mc0_0 === true && e715.mc8_0 === true && !e715.mc13_0 &&
         fillResChk && fillResChk.skipped === 0);
     } catch (eChk9521) { chk9521Info = { error: String(eChk9521 && eChk9521.stack || eChk9521) }; }
-    report('#21 输出报告勾选符号统一为带方框 ☑（未勾仍 □），得分表控制项按模板用无框 √；控制项/选项/证明材料/表格复选框/7.2.15 全量生效且 Word/PDF 回导兼容',
+    report('#21 输出报告选项/证明材料/表格复选框统一为带方框 ☑（未勾仍 □），得分表控制项按模板用无框 √，控制项达标自评为原生复选框内容控件；控制项/选项/证明材料/表格复选框/7.2.15 全量生效且 Word/PDF 回导兼容',
       chk9521Ok, JSON.stringify(chk9521Info));
 
     /* #22 5.2.7 / 8.2.9 高分档自评得分格：界面上合为一格，模板与导出 Word 也必须纵向合并 */
@@ -4200,7 +4221,25 @@ module.exports = async function (ctx) {
       (rows52[2].match(/<w:keepNext\/>/g) || []).length === 0 &&
       (rows52[1].match(/<w:keepLines\/>/g) || []).length === 3 && !/<w:keepLines w:val="0"/.test(out52) &&
       /<w:keepNext\/>/.test((out52.match(/<w:p>[\s\S]*?<\/w:p>/) || [''])[0]) &&
-      !/<w:br\b[^>]*w:type="page"/.test(out52) && /<w:pageBreakBefore\/>/.test(out52);
+      !/<w:br\b[^>]*w:type="page"/.test(out52) && /<w:pageBreakBefore\/>/.test(out52) &&
+      /<w:pPr><w:pageBreakBefore\/><w:spacing w:before="0"\/><\/w:pPr>/.test(out52);
+    /* 多级表头：首行有合并分组、第二行是继续纵向合并的短列名子表头时，两行都要标 tblHeader，
+       跨页续表才会同时重复两级表头 */
+    const tc52 = function (inner, tcPr) {
+      return '<w:tc>' + (tcPr || '') + '<w:p><w:r><w:t>' + inner + '</w:t></w:r></w:p></w:tc>';
+    };
+    const subHead52 = '<w:tbl><w:tblPr><w:tblW w:w="7200" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1800"/><w:gridCol w:w="1800"/><w:gridCol w:w="1800"/><w:gridCol w:w="1800"/></w:tblGrid>' +
+      '<w:tr>' + tc52('房间或场所', '<w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>') +
+      tc52('照明功率密度', '<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>') + '</w:tr>' +
+      '<w:tr>' + tc52('', '<w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="continue"/></w:tcPr>') +
+      tc52('实际值') + tc52('标准值') + tc52('目标值') + '</w:tr>';
+    let subRows52 = '';
+    for (let si52 = 0; si52 < 12; si52++) subRows52 += '<w:tr>' + tc52('房间' + si52) + tc52('300') + tc52('6.5') + tc52('/') + '</w:tr>';
+    const subOut52 = fix52('<w:document><w:body>' + subHead52 + subRows52 + '</w:tbl></w:body></w:document>');
+    const subRowsXml52 = subOut52.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
+    const subOk52 = subRowsXml52.length === 14 &&
+      /<w:tblHeader\/>/.test(subRowsXml52[0]) && /<w:tblHeader\/>/.test(subRowsXml52[1]) &&
+      !/<w:tblHeader/.test(subRowsXml52[2]) && /<w:keepNext\/>/.test(subRowsXml52[1]);
     let bigRows52 = mkRow52(['序号', '评价内容', '自评得分']);
     for (let i52 = 0; i52 < 21; i52++) bigRows52 += mkRow52([String(i52 + 1), '大表内容' + i52, '5']);
     const big52 = fix52('<w:document><w:body>' + head52 + bigRows52 + '</w:tbl></w:body></w:document>');
@@ -4210,19 +4249,624 @@ module.exports = async function (ctx) {
       (brows52[1].match(/<w:keepNext\/>/g) || []).length === 3 &&
       (brows52[20].match(/<w:keepNext\/>/g) || []).length === 3 &&
       (brows52[10].match(/<w:keepNext\/>/g) || []).length === 0;
+    /* 较高表（行数不多但高度超过版心约 1/3）不能再整表同页，否则会顶到下一页留大片空白：
+       应允许跨页，只保留表首两行与表尾倒数第二行 keepNext。 */
+    let midRows52 = mkRow52(['序号', '评价内容', '自评得分']);
+    for (let i52 = 0; i52 < 5; i52++) midRows52 += mkRow52([String(i52 + 1), i52 === 0 ? '长内容'.repeat(30) : '内容' + i52, '5']);
+    const midOut52 = fix52('<w:document><w:body>' + head52 + midRows52 + '</w:tbl></w:body></w:document>');
+    const midRowsXml52 = midOut52.match(/<w:tr>[\s\S]*?<\/w:tr>/g) || [];
+    const midOk52 = midRowsXml52.length === 6 &&
+      (midRowsXml52[1].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (midRowsXml52[2].match(/<w:keepNext\/>/g) || []).length === 0 &&
+      (midRowsXml52[4].match(/<w:keepNext\/>/g) || []).length === 3 &&
+      (midRowsXml52[5].match(/<w:keepNext\/>/g) || []).length === 0;
     const outTpl52 = path.join(PROFILE, 'tableflow-52.docx');
     await eng52.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'), [], outTpl52);
     const x52 = await (await JSZip52.loadAsync(fs.readFileSync(outTpl52))).file('word/document.xml').async('string');
     const trs52 = x52.match(/<w:tr(?=[\s>])[^>]*>/g) || [];
-    const cants52 = x52.match(/<w:cantSplit\/>/g) || [];
+    const rowXml52 = x52.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
+    const cellCount52 = function (r) { return (r.match(/<w:tc(?=[\s>])[^>]*>[\s\S]*?<\/w:tc>/g) || []).length; };
+    const multiRows52 = rowXml52.filter(function (r) { return cellCount52(r) >= 2; });
+    const oneCellBoxRows52 = function (docXml) {
+      const tbls = docXml.match(/<w:tbl(?=[\s>])[^>]*>[\s\S]*?<\/w:tbl>/g) || [];
+      const out = [];
+      tbls.forEach(function (t) {
+        const rs = t.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
+        if (rs.length === 1 && cellCount52(rs[0]) === 1) out.push(rs[0]);
+      });
+      return out;
+    };
+    const boxRows52 = oneCellBoxRows52(x52);
+    const multiCants52 = multiRows52.filter(function (r) { return /<w:cantSplit\/>/.test(r); }).length;
+    const oneCellCants52 = boxRows52.filter(function (r) { return /<w:cantSplit\/>/.test(r); }).length;
+    const tplXml52 = await (await JSZip52.loadAsync(fs.readFileSync(path.join(ROOT, 'desktop', 'assets', 'template.docx')))).file('word/document.xml').async('string');
+    const tplOneCellCants52 = oneCellBoxRows52(tplXml52).filter(function (r) { return /<w:cantSplit\/>/.test(r); }).length;
     const effPs52 = x52.match(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/g) || [];
-    const effPbb52 = effPs52.some(function (p) { return p.indexOf('二、项目效果图') >= 0 && /<w:pageBreakBefore\/>/.test(p); });
-    const tplOk52 = trs52.length > 300 && cants52.length >= trs52.length && effPbb52;
-    report('#52 表格分页正式化：行不拆、表头重复、中小表同页、大表首尾绑定，独立分页空段并给下一段且无空白页',
-      smallOk52 && bigOk52 && tplOk52, JSON.stringify({ smallOk52, bigOk52, tplOk52, rows: rows52.length, brows: brows52.length,
-        trs: trs52.length, cants: cants52.length, effPbb: effPbb52 }));
+    const effP52 = effPs52.filter(function (p) { return p.indexOf('二、项目效果图') >= 0 && /<w:pageBreakBefore\/>/.test(p); })[0] || '';
+    const effPbb52 = !!effP52;
+    /* 手动分页过渡段并入 pageBreakBefore 后，效果图标题的继承段前距要归零，才能和模板一样
+       与总平面图同页；同时 7.2.7 照明功率密度表的两级表头都要 tblHeader。 */
+    const effBeforeZero52 = !!effP52 && /<w:spacing\b[^>]*\bw:before="0"/.test(effP52);
+    const tbls52 = x52.match(/<w:tbl(?=[\s>])[^>]*>[\s\S]*?<\/w:tbl>/g) || [];
+    const lightTbl52 = tbls52.filter(function (t) { return t.indexOf('照明功率密度') >= 0 && t.indexOf('实际值') >= 0; })[0] || '';
+    const lightRows52 = lightTbl52.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
+    const lightHdrOk52 = lightRows52.length > 2 && /<w:tblHeader\/>/.test(lightRows52[0]) && /<w:tblHeader\/>/.test(lightRows52[1]);
+    const tplOk52 = trs52.length > 300 && multiRows52.length > 300 &&
+      multiCants52 === multiRows52.length &&
+      boxRows52.length > 0 && oneCellCants52 === tplOneCellCants52 && effPbb52 && effBeforeZero52 && lightHdrOk52;
+    report('#52 表格分页正式化：行不拆、表头重复（含多级子表头）、小表同页、较高/大表可跨页且首尾绑定，独立分页空段并给下一段并清继承段前距',
+      smallOk52 && subOk52 && midOk52 && bigOk52 && tplOk52, JSON.stringify({ smallOk52, subOk52, midOk52, bigOk52, tplOk52, rows: rows52.length, subRows: subRowsXml52.length, midRows: midRowsXml52.length, brows: brows52.length,
+        trs: trs52.length, multiRows: multiRows52.length, multiCants: multiCants52, boxRows: boxRows52.length, boxCants: oneCellCants52, tplBoxCants: tplOneCellCants52, effPbb: effPbb52, effBeforeZero: effBeforeZero52, lightHdrOk: lightHdrOk52 }) );
   } catch (e52) {
     report('#52 表格分页正式化', false, String(e52 && e52.stack || e52));
+  }
+
+  /* #53 分节符段落去重分页：Word 中 <w:sectPr> 默认 nextPage 已自带分页，模板同段再带
+     <w:br w:type="page"/> / pageBreakBefore 会连续分两次页，表格排满页底时在文末生成
+     纯空白页（WPS 会折叠，需按 Word 口径验证）。导出收口须清掉重复分页，同时保留
+     sectPr、书签与正文；continuous/nextColumn 分节符的显式分页不能误删。 */
+  try {
+    const eng53 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip53 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const fix53 = eng53._fixTablePageFlow;
+    const synth53 = '<w:document><w:body>' +
+      '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>8.2.9</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:pageBreakBefore/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr>' +
+      '<w:r><w:br w:type="page"/></w:r><w:bookmarkStart w:id="80" w:name="_Toc428800985"/></w:p>' +
+      '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>9 提高与创新</w:t></w:r></w:p>' +
+      '<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr>' +
+      '<w:r><w:br w:type="page"/></w:r></w:p>' +
+      '<w:p><w:r><w:t>end</w:t></w:r></w:p></w:body></w:document>';
+    const out53 = fix53(synth53);
+    const p53 = out53.match(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/g) || [];
+    const sec53 = p53.filter(function (p) { return /<w:sectPr\b/.test(p); });
+    const secNext53 = sec53.filter(function (p) { return !/<w:type\b[^>]*\bw:val="continuous"/.test(p); })[0] || '';
+    const secCont53 = sec53.filter(function (p) { return /<w:type\b[^>]*\bw:val="continuous"/.test(p); })[0] || '';
+    const synthOk53 = sec53.length === 2 &&
+      !!secNext53 && !/<w:br\b[^>]*w:type="page"/.test(secNext53) && !/<w:pageBreakBefore\b/.test(secNext53) &&
+      /<w:sectPr>/.test(secNext53) && /_Toc428800985/.test(secNext53) &&
+      !!secCont53 && /<w:br\b[^>]*w:type="page"/.test(secCont53) && /<w:sectPr>/.test(secCont53);
+
+    const badSect53 = function (xml) {
+      let cnt = 0, at = 0;
+      while ((at = xml.indexOf('<w:sectPr', at)) >= 0) {
+        const p1 = Math.max(xml.lastIndexOf('<w:p ', at), xml.lastIndexOf('<w:p>', at));
+        const p2 = xml.indexOf('</w:p>', at);
+        const seg = p1 >= 0 && p2 > at ? xml.slice(p1, p2) : '';
+        if (/<w:br\b[^>]*w:type="page"|<w:pageBreakBefore\b/.test(seg)) cnt++;
+        at += 8;
+      }
+      return cnt;
+    };
+    let gbOk53 = false, indOk53 = false;
+    {
+      const outGb53 = path.join(PROFILE, 'sectflow-53-gb.docx');
+      await eng53.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'template.docx'), [], outGb53);
+      const xGb53 = await (await JSZip53.loadAsync(fs.readFileSync(outGb53))).file('word/document.xml').async('string');
+      gbOk53 = (xGb53.match(/<w:sectPr\b/g) || []).length > 0 && badSect53(xGb53) === 0;
+    }
+    {
+      const outInd53 = path.join(PROFILE, 'sectflow-53-ind.docx');
+      await eng53.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx'), [], outInd53);
+      const xInd53 = await (await JSZip53.loadAsync(fs.readFileSync(outInd53))).file('word/document.xml').async('string');
+      indOk53 = (xInd53.match(/<w:sectPr\b/g) || []).length > 0 && badSect53(xInd53) === 0;
+    }
+    report('#53 分节符段落去重分页：清掉 sectPr 同段重复的分页符/pageBreakBefore，保留书签与连续分节符',
+      synthOk53 && gbOk53 && indOk53, JSON.stringify({ synthOk53, gbOk53, indOk53, secs: sec53.length }));
+  } catch (e53) {
+    report('#53 分节符段落去重分页', false, String(e53 && e53.stack || e53));
+  }
+
+  /* #54 页底孤立小标题治理：表格前连续小标题/导语链条一起 keepNext（如
+     「2、评价要点」→「空气污染物浓度：」→表前检测结果标题→表格，
+     「证明材料」→「建议提交材料及技术要求：」→表格）；不接表格的字段名/小标题
+     与其下一段正文绑定（如「住区人均居住用地指标：」→「住宅层数…」）；
+     新条文/pageBreakBefore 边界不跨段绑定。 */
+  try {
+    const eng54 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const fix54 = eng54._fixTablePageFlow;
+    const mkP54 = function (t, ppr) {
+      return '<w:p><w:pPr>' + (ppr || '') + '</w:pPr><w:r><w:t>' + t + '</w:t></w:r></w:p>';
+    };
+    const tbl54 = '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>材料名称</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>是否提供</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:p><w:r><w:t>附件</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>☑</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    const pFind54 = function (out, text) {
+      const ps = out.match(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/g) || [];
+      return ps.filter(function (p) { return p.indexOf(text) >= 0; })[0] || '';
+    };
+    const hasKeep54 = function (p) { return /<w:keepNext\b/.test(p); };
+    const out54a = fix54('<w:document><w:body>' +
+      mkP54('2、评价要点') + mkP54('空气污染物浓度：') + mkP54('主要功能房间污染物浓度检测结果：') + tbl54 +
+      '</w:body></w:document>');
+    const chainOk54 = hasKeep54(pFind54(out54a, '2、评价要点')) &&
+      hasKeep54(pFind54(out54a, '空气污染物浓度：')) &&
+      hasKeep54(pFind54(out54a, '主要功能房间污染物浓度检测结果：'));
+    const out54b = fix54('<w:document><w:body>' +
+      mkP54('证明材料') + mkP54('建议提交材料及技术要求：') + tbl54 +
+      '</w:body></w:document>');
+    const proofOk54 = hasKeep54(pFind54(out54b, '证明材料')) &&
+      hasKeep54(pFind54(out54b, '建议提交材料及技术要求：'));
+    const out54c = fix54('<w:document><w:body>' +
+      mkP54('住区人均居住用地指标：') + mkP54('住宅层数：□低层、□多层、□中高层、☑高层') + mkP54('建筑高度：334 m。') +
+      '</w:body></w:document>');
+    const labelOk54 = hasKeep54(pFind54(out54c, '住区人均居住用地指标：')) &&
+      !hasKeep54(pFind54(out54c, '住宅层数：')) && !hasKeep54(pFind54(out54c, '建筑高度：'));
+    const out54d = fix54('<w:document><w:body>' +
+      mkP54('住区人均居住用地指标：') + mkP54('7.2.2 合理开发利用地下空间。（总分12分）', '<w:pageBreakBefore/>') +
+      '</w:body></w:document>');
+    const boundaryOk54 = !hasKeep54(pFind54(out54d, '住区人均居住用地指标：'));
+    report('#54 页底孤立小标题治理：表格前连续小标题整链 keepNext、字段名绑定下一段、不跨新条文边界',
+      chainOk54 && proofOk54 && labelOk54 && boundaryOk54,
+      JSON.stringify({ chainOk54, proofOk54, labelOk54, boundaryOk54 }));
+  } catch (e54) {
+    report('#54 页底孤立小标题治理', false, String(e54 && e54.stack || e54));
+  }
+
+  /* #55 第 9 章汇总表「合计（不得超过100分）」：模板该格是 FORMTEXT「输入」占位符，
+     meta.loc.chTotal 必须以第 9 章代码 "9" 登记该格索引；否则导出时合计不生成填充项，
+     被残留占位清理函数清成空白（第 4~8 章正常、仅第 9 章合计为空）。按第 9 章实际明细/得分
+     汇总写入，并与封面表 2 的 QA 口径一致。 */
+  try {
+    const eng55 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip55 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl55 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const r55 = await run(`(function(){
+      var T = window.__gbTest; T.docNew();
+      var qs = { '9.2.1': '30', '9.2.2': '30', '9.2.3': '20', '9.2.4': '5', '9.2.5': '10' };
+      Object.keys(qs).forEach(function (id) {
+        var s = window.__gbSt(id); s.q = qs[id]; s.ql = 'q';
+      });
+      return { loc: (window.GB_DATA.meta.loc.chTotal || {})['9'], fills: window.__gbFills() };
+    })()`);
+    const out55 = path.join(PROFILE, 'ch9-summary-total-55.docx');
+    const res55 = await eng55.fillTemplate(tpl55, r55.fills || [], out55);
+    const xml55 = await (await JSZip55.loadAsync(fs.readFileSync(out55))).file('word/document.xml').async('string');
+    const cells55 = eng55.indexCells(xml55);
+    const cellText55 = function (n) {
+      if (n == null || !cells55[n]) return null;
+      return xml55.slice(cells55[n][0], cells55[n][1]).replace(/<w:tab\b[^>]*\/>/g, '')
+        .replace(/<w:br\b[^>]*\/>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, '').replace(/\u3000/g, '').trim();
+    };
+    const fill55 = (r55.fills || []).filter(function (f) { return f.l === r55.loc; })[0] || {};
+    const txt55 = cellText55(r55.loc);
+    const ok55 = r55.loc === 9082 && String(fill55.v) === '95' && txt55 === '95' &&
+      res55.conflicts.length === 0 && !/<w:instrText\b[^>]*>\s*FORMTEXT/i.test((xml55.match(/<w:tc(?=[\s>])[^>]*>[\s\S]*?<\/w:tc>/g) || []).filter(function (tc) {
+        return tc.indexOf('合计') >= 0 && tc.indexOf('不得超过') >= 0;
+      }).join(''));
+    report('#55 第 9 章汇总表合计写入：meta.loc.chTotal 登记 "9" 后，导出第 9 章合计格按明细合计写 95，不再是空白',
+      ok55, JSON.stringify({ loc: r55.loc, fill: fill55, cellText: txt55, conflicts: res55.conflicts.length }));
+  } catch (e55) {
+    report('#55 第 9 章汇总表合计写入', false, String(e55 && e55.stack || e55));
+  }
+
+  /* #56 控制项「达标自评」导出为 Word/WPS 原生复选框内容控件（w14:checkbox）：
+     - 45 条控制项各 2 个方框，已勾/未勾都用 MS Gothic ☑/☐（同字号同方框大小），
+       标签与字形均沿用模板控件 run 的加粗 12pt rPr、pPr 行距 288 auto；
+     - 点击方框切换后回导按 w14:checked 读取三态（达标/不达标/待确认），旧的静态文字报告仍兼容；
+     - 导出的报告再当自定义模板重新导出时，复选框行不能被漏认成普通空段导致重复/丢失。 */
+  try {
+    const eng56 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip56 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const vm56 = require('vm');
+    const tpl56 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const r56 = await run(`(function(){
+      var T = window.__gbTest; T.docNew();
+      var s1 = window.__gbSt('4.1.1'); s1.v = 'y';
+      var s2 = window.__gbSt('4.1.2'); s2.v = 'n';
+      var s3 = window.__gbSt('4.1.3'); s3.v = '';
+      return { fills: window.__gbFills() };
+    })()`);
+    const out56 = path.join(PROFILE, 'dabiao-checkbox-cc-56.docx');
+    const res56 = await eng56.fillTemplate(tpl56, (r56 && r56.fills) || [], out56);
+    const xml56 = await (await JSZip56.loadAsync(fs.readFileSync(out56))).file('word/document.xml').async('string');
+    const ver56 = await eng56.verifyDocx(fs.readFileSync(out56));
+    const ps56 = xml56.match(/<w:p\b[^>]*>(?:(?!<\/w:p>)[\s\S])*?<w14:checkbox\b(?:(?!<\/w:p>)[\s\S])*?<\/w:p>/g) || [];
+    const states56 = function (p) {
+      return (p.match(/<w14:checked\b[^>]*\bw14:val="([^"]*)"/g) || []).map(function (s) {
+        return (/w14:val="([^"]*)"/.exec(s) || [])[1] || '';
+      }).join(',');
+    };
+    const pY56 = ps56.filter(function (p) { return states56(p) === '1,0'; });
+    const pN56 = ps56.filter(function (p) { return states56(p) === '0,1'; });
+    const pU56 = ps56.filter(function (p) { return states56(p) === '0,0'; });
+    const fmtOk56 = ps56.every(function (p) {
+      return /<w:pPr>[\s\S]*?<w:spacing w:line="288" w:lineRule="auto"\/>[\s\S]*?<\/w:pPr>/.test(p) &&
+        /<w:rPr><w:rFonts w:ascii="MS Gothic"[^>]*\/><w:b\/>[\s\S]*?<w:sz w:val="24"\/>/.test(p) &&
+        /<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<w:b\/>(?:(?!<\/w:rPr>)[\s\S])*<w:sz w:val="24"\/>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr><w:t xml:space="preserve"> 达标　<\/w:t>/.test(p) &&
+        (p.match(/w14:checkedState w14:val="2611" w14:font="MS Gothic"/g) || []).length === 2 &&
+        (p.match(/w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/g) || []).length === 2;
+    });
+    const ids56 = (xml56.match(/<w:sdt><w:sdtPr>[\s\S]*?<w:id w:val="(\d+)"\/><w14:checkbox>/g) || []).map(function (s) {
+      return (/<w:id w:val="(\d+)"\/>/.exec(s) || [])[1] || '';
+    });
+    const sb56 = { window: {} }; sb56.window = sb56; vm56.createContext(sb56);
+    run50378DataInContext(sb56);
+    vm56.runInContext(fs.readFileSync(path.join(ROOT, 'app', 'report-io.js'), 'utf8'), sb56);
+    const D56 = sb56.GB_DATA, BY56 = {};
+    D56.clauses.forEach(function (c) { BY56[c.id] = c; });
+    const CS56 = D56.clauses.filter(function (c) { return ['4.1.1', '4.1.2', '4.1.3'].indexOf(c.id) >= 0; });
+    const ctx56 = { D: D56, CS: CS56, BY: BY56, stTables: function () { return []; } };
+    const parsed56 = sb56.GBReportIO.parseDocxReport(xml56, ctx56, {});
+    const c56 = parsed56.c || {};
+    const parsedOk56 = !!(c56['4.1.1'] && c56['4.1.1'].v === 'y' &&
+      c56['4.1.2'] && c56['4.1.2'].v === 'n' &&
+      c56['4.1.3'] && c56['4.1.3'].v === '');
+    /* 模拟用户在 Word/WPS 里点击 4.1.1「不达标」方框：checked 状态切换后回导应为 n；
+       即使只改 w14:checked、没刷新缓存字形，也按内容控件状态读取 */
+    let tgState56 = pY56[0] || '', gi56 = 0;
+    const tgOnlyChecked56 = tgState56.replace(/<w14:checked\b([^>]*?)w14:val="[01]"\/>/g, function (all) {
+      gi56++;
+      return '<w14:checked w14:val="' + (gi56 === 1 ? '0' : '1') + '"/>';
+    });
+    const parsedToggle56 = sb56.GBReportIO.parseDocxReport(xml56.replace(tgState56, tgOnlyChecked56), ctx56, {});
+    const toggleOk56 = !!((parsedToggle56.c || {})['4.1.1'] && parsedToggle56.c['4.1.1'].v === 'n' &&
+      parsedToggle56.c['4.1.2'] && parsedToggle56.c['4.1.2'].v === 'n');
+    /* 旧版静态文字报告（☐ 达标　☑ 不达标）回导仍按 n */
+    const legacyP56 = '<w:p><w:r><w:t>☐ 达标　☑ 不达标</w:t></w:r></w:p>';
+    const parsedLegacy56 = sb56.GBReportIO.parseDocxReport(xml56.replace(tgState56 || '__none__', legacyP56), ctx56, {});
+    const legacyOk56 = !!((parsedLegacy56.c || {})['4.1.1'] && parsedLegacy56.c['4.1.1'].v === 'n');
+    /* 同一控制项“达标”“不达标”两个方框同时勾选：不能因达标排在前面被判成达标，统一按待确认并标记冲突。
+       覆盖新版 w14:checkbox 双勾（即使字形未刷新）、旧版静态文字双勾（两种顺序）、PDF 文字层双勾。 */
+    let giBoth56 = 0;
+    const tgBoth56 = tgState56.replace(/<w14:checked\b([^>]*?)w14:val="[01]"\/>/g, function (all) {
+      giBoth56++;
+      return '<w14:checked w14:val="1"/>';
+    });
+    const parsedBoth56 = sb56.GBReportIO.parseDocxReport(xml56.replace(tgState56, tgBoth56), ctx56, {});
+    const bothOk56 = !!((parsedBoth56.c || {})['4.1.1'] && parsedBoth56.c['4.1.1'].v === '' &&
+      parsedBoth56.c['4.1.1'].vc === true && parsedBoth56.c['4.1.2'] && parsedBoth56.c['4.1.2'].v === 'n');
+    const sumBoth56 = sb56.GBReportIO.importSummary(parsedBoth56, true, { BY: BY56 });
+    const sumBothOk56 = !!(sumBoth56 && sumBoth56.ctlY === 0 && sumBoth56.ctlN === 1 &&
+      JSON.stringify(sumBoth56.ctlConflicts) === JSON.stringify(['4.1.1']) && sumBoth56.hasContent === true);
+    const legacyBoth56 = '<w:p><w:r><w:t>☑ 达标　☑ 不达标</w:t></w:r></w:p>';
+    const parsedLegacyBoth56 = sb56.GBReportIO.parseDocxReport(xml56.replace(tgState56 || '__none__', legacyBoth56), ctx56, {});
+    const legacyBothRev56 = '<w:p><w:r><w:t>☑ 不达标　☑ 达标</w:t></w:r></w:p>';
+    const parsedLegacyBothRev56 = sb56.GBReportIO.parseDocxReport(xml56.replace(tgState56 || '__none__', legacyBothRev56), ctx56, {});
+    const legacyBothOk56 = !!((parsedLegacyBoth56.c || {})['4.1.1'] && parsedLegacyBoth56.c['4.1.1'].v === '' &&
+      parsedLegacyBoth56.c['4.1.1'].vc === true &&
+      parsedLegacyBothRev56.c && parsedLegacyBothRev56.c['4.1.1'] && parsedLegacyBothRev56.c['4.1.1'].v === '' &&
+      parsedLegacyBothRev56.c['4.1.1'].vc === true);
+    const pdfBoth56 = sb56.GBReportIO.parsePdfReport('4.1.1 控制项一\n√达标 √不达标\n4.1.2 控制项二\n□达标 √不达标', { CS: CS56, BY: BY56 });
+    const pdfBothGot56 = (pdfBoth56.c || {})['4.1.1'] || {};
+    const pdfBothOk56 = !!(pdfBothGot56.v === '' && pdfBothGot56.vc === true && ((pdfBoth56.c || {})['4.1.2'] || {}).v === 'n');
+    /* 把导出报告当自定义模板重新导出：复选框行必须被正确识别并原位替换，不能重复或变成普通文字 */
+    const sub56 = ((r56 && r56.fills) || []).filter(function (f) {
+      return f.t === 'paraCtl' && ['4.1.1', '4.1.2', '4.1.3'].indexOf(f.scope) >= 0;
+    });
+    const out56b = path.join(PROFILE, 'dabiao-checkbox-cc-reexport-56.docx');
+    const res56b = await eng56.fillTemplate(out56, sub56, out56b);
+    const xml56b = await (await JSZip56.loadAsync(fs.readFileSync(out56b))).file('word/document.xml').async('string');
+    const ps56b = xml56b.match(/<w:p\b[^>]*>(?:(?!<\/w:p>)[\s\S])*?<w14:checkbox\b(?:(?!<\/w:p>)[\s\S])*?<\/w:p>/g) || [];
+    const ver56b = await eng56.verifyDocx(fs.readFileSync(out56b));
+    const parsed56b = sb56.GBReportIO.parseDocxReport(xml56b, ctx56, {});
+    const cb56 = parsed56b.c || {};
+    const reexportOk56 = !!(ps56b.length === 45 && ver56b.ok && res56b.conflicts.length === 0 &&
+      ps56b.filter(function (p) { return states56(p) === '1,0'; }).length === 1 &&
+      ps56b.filter(function (p) { return states56(p) === '0,1'; }).length === 1 &&
+      cb56['4.1.1'] && cb56['4.1.1'].v === 'y' && cb56['4.1.2'] && cb56['4.1.2'].v === 'n');
+    report('#56 控制项达标自评改为原生复选框内容控件（☑/☐同尺寸可点击、模板加粗12pt/行距288不变、点击切换可回导、旧静态报告兼容、双勾按待确认并提示冲突、当模板再导出不重复）',
+      !!(ps56.length === 45 && pY56.length === 1 && pN56.length === 1 && pU56.length === 43 &&
+        fmtOk56 && ids56.length === 90 && new Set(ids56).size === 90 &&
+        (xml56.match(/<w14:checkbox>/g) || []).length === 90 && !/<w:control\b/.test(xml56) &&
+        ver56.ok && res56.conflicts.length === 0 && parsedOk56 && toggleOk56 && legacyOk56 && reexportOk56 &&
+        bothOk56 && sumBothOk56 && legacyBothOk56 && pdfBothOk56),
+      JSON.stringify({ ctlParas: ps56.length, y: pY56.length, n: pN56.length, u: pU56.length, fmtOk56: fmtOk56,
+        ids: ids56.length, uniq: new Set(ids56).size, ver56: ver56.ok, conflicts: res56.conflicts.length,
+        skipped: res56.skipped, parsedOk56: parsedOk56, toggleOk56: toggleOk56, legacyOk56: legacyOk56,
+        bothOk56: bothOk56, sumBothOk56: sumBothOk56, legacyBothOk56: legacyBothOk56, pdfBothOk56: pdfBothOk56,
+        reexport: { paras: ps56b.length, ok: reexportOk56, ver: ver56b.ok, conflicts: res56b.conflicts.length } }));
+  } catch (e56) {
+    report('#56 控制项达标自评原生复选框内容控件', false, String(e56 && e56.stack || e56));
+  }
+
+  /* #56b 控制项“达标/不达标”同时勾选的冲突导入：预览提示冲突条文，完整导入与 PDF 部分合并都落到待确认 */
+  try {
+    const conflict56b = await run(`(function(){
+      var T = window.__gbTest, out = {};
+      function byMap(){ var by = {}; window.GB_DATA.clauses.forEach(function (c) { by[c.id] = c; }); return by; }
+      T.docNew();
+      T.rvSetProj({ name: '冲突导入测试' });
+      window.__gbSt('4.1.1').v = 'y';
+      var bad = { valid: true, project: { name: '冲突导入测试' }, c: {
+        '4.1.1': { v: '', vc: true, ev: {}, s: [], att: [] }
+      }, tech: {}, scene: {} };
+      var sumW = window.GBReportIO.importSummary(bad, true, { BY: byMap() });
+      out.sumW = { clauses: sumW.clauses, ctlY: sumW.ctlY, ctlN: sumW.ctlN, ctlConflicts: sumW.ctlConflicts, hasContent: sumW.hasContent };
+      T.openImportPreview(bad, true, '双勾选冲突.docx');
+      var body = (document.getElementById('ipvBody') || {}).textContent || '';
+      out.preview = { warn: /控制项冲突提醒/.test(body), id: /4\\.1\\.1/.test(body), count: /冲突待确认 1 条/.test(body) };
+      var cancel = document.getElementById('ipvCancel'); if (cancel) cancel.click();
+      var ret = window.__gbApplyImported(bad, true, { silent: false });
+      out.full = { v: window.__gbSt('4.1.1').v, ret: ret && ret.ctlConflict, toast: (document.getElementById('toast') || {}).textContent || '' };
+      T.docNew();
+      T.rvSetProj({ name: 'PDF冲突合并测试' });
+      window.__gbSt('4.1.1').v = 'y';
+      var pdfBad = window.__gbParsePdf('4.1.1 控制项一\\n√达标 √不达标');
+      var sumP = window.GBReportIO.importSummary(pdfBad, false, { BY: byMap() });
+      out.sumP = { clauses: sumP.clauses, ctlConflicts: sumP.ctlConflicts, hasContent: sumP.hasContent };
+      T.openImportPreview(pdfBad, false, '双勾选冲突.pdf');
+      var pbody = (document.getElementById('ipvBody') || {}).textContent || '';
+      out.pdfPreview = { warn: /控制项冲突提醒/.test(pbody), count: /冲突待确认 1 条/.test(pbody) };
+      var c2 = document.getElementById('ipvCancel'); if (c2) c2.click();
+      var retP = window.__gbApplyImported(pdfBad, false, { silent: true });
+      out.pdf = { v: window.__gbSt('4.1.1').v, ret: retP && retP.ctlConflict };
+      return out;
+    })()`);
+    const c56b = conflict56b || {};
+    const ok56b = !!(c56b.sumW && c56b.sumW.hasContent === true && c56b.sumW.clauses === 1 &&
+      c56b.sumW.ctlY === 0 && JSON.stringify(c56b.sumW.ctlConflicts) === JSON.stringify(['4.1.1']) &&
+      c56b.preview && c56b.preview.warn && c56b.preview.id && c56b.preview.count &&
+      c56b.full && c56b.full.v === '' && c56b.full.ret === 1 && /冲突待确认 1 条/.test(c56b.full.toast || '') &&
+      c56b.sumP && c56b.sumP.hasContent === true && JSON.stringify(c56b.sumP.ctlConflicts) === JSON.stringify(['4.1.1']) &&
+      c56b.pdfPreview && c56b.pdfPreview.warn && c56b.pdfPreview.count &&
+      c56b.pdf && c56b.pdf.v === '' && c56b.pdf.ret === 1);
+    report('#56b 控制项达标/不达标同时勾选：导入预览提示冲突、完整导入和 PDF 部分合并均按待确认处理并计数', ok56b, JSON.stringify(c56b));
+  } catch (e56b) {
+    report('#56b 控制项双勾选冲突导入回归', false, String(e56b && e56b.stack || e56b));
+  }
+
+  /* #57 用户「增加一行」克隆出的新增行：模板占位行里的旧 FORMTEXT 窗体域/下划线必须清掉，
+     空值行不能留下短下划线；7.1.6 多选项新增行要沿用模板原有分段逐项换行，不能挤成一段。 */
+  try {
+    const eng57 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip57 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl57 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const rowOps57 = [
+      { t: 'rowDup', l: 1320, rows: [['教室A', '/', '0.00063', '0.00045', '0.1', '/', '未超标']],
+        alls: [[false, false, false, false, false, false, false]], tag: 'row_5_1_1_2_b5' },
+      { t: 'rowDup', l: 1488, rows: [[null, '', '', '', '']],
+        alls: [[false, false, false, false, false]], tag: 'row_5_1_4_2_b4' },
+      { t: 'rowDup', l: 1630, rows: [['网络中心、安防控制室', '500', '500', '19', '19', '0.6', '0.6', '80', '80']],
+        alls: [[false, false, false, false, false, false, false, false, false]], tag: 'row_5_1_5_1_b8' },
+      { t: 'rowDup', l: 1752, rows: [['食堂', '0.9', '26', '26', '/', '/', '60', '60', '/', '/', '25', '25']],
+        alls: [[false, false, false, false, false, false, false, false, false, false, false, false]], tag: 'row_5_1_6_3_b6' },
+      { t: 'rowDup', l: 2676, rows: [[null, '2', '980.47', '986.56', '99.4%']],
+        alls: [[false, false, false, false, false]], tag: 'row_5_2_8_1_b3' },
+      { t: 'rowDup', l: 3708, rows: [['公交首末站', '329', 'B953路', '已建']],
+        alls: [[false, false, false, false]], tag: 'row_6_2_1_6_b1' },
+      { t: 'rowDup', l: 5035, rows: [[null, '货梯 1-HT1～1-HT2', '2',
+        '☑采取变频调速拖动方式□采取能量再生回馈技术',
+        '☑电梯并联或群控控制□扶梯感应启停□轿厢无人自动关灯技术□驱动器休眠技术□群控楼宇智能管理技术']],
+        alls: [[false, false, false, true, true]], tag: 'row_7_1_6_2_b1' },
+      { t: 'rowDup', l: 6469, rows: [[null, '餐厅', '200', '200', '4.00', '6.0']],
+        alls: [[false, false, false, false, false, false]], tag: 'row_7_2_7_6_b4' }
+    ];
+    const out57 = path.join(PROFILE, 'rowdup-format-57.docx');
+    const res57 = await eng57.fillTemplate(tpl57, rowOps57, out57);
+    const xml57 = await (await JSZip57.loadAsync(fs.readFileSync(out57))).file('word/document.xml').async('string');
+    const trs57 = xml57.match(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g) || [];
+    const ins57 = trs57.filter(function (r) { return /_gb_row_/.test(r); });
+    const insFT57 = ins57.reduce(function (n, r) { return n + (r.match(/FORMTEXT/g) || []).length; }, 0);
+    const insU57 = ins57.reduce(function (n, r) { return n + (r.match(/<w:u\b/g) || []).length; }, 0);
+    const insCtl57 = ins57.reduce(function (n, r) { return n + (r.match(/<w:control\b/g) || []).length; }, 0);
+    const cellTxt57 = function (seg) {
+      return (seg.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || []).map(function (t) {
+        return t.replace(/<[^>]+>/g, '');
+      }).join('');
+    };
+    const blankRow57 = ins57.filter(function (r) { return r.indexOf('row_5_1_4_2_b4') >= 0; })[0] || '';
+    const blankCells57 = (blankRow57.match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) || []).slice(1);
+    const blankClean57 = blankCells57.length === 4 && blankCells57.every(function (c) {
+      return !cellTxt57(c).replace(/[\s\u3000]/g, '') && !/<w:u\b/.test(c);
+    });
+    const row716_57 = ins57.filter(function (r) { return r.indexOf('row_7_1_6_2_b1') >= 0; })[0] || '';
+    const tcs716_57 = row716_57.match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) || [];
+    const paras716_57 = tcs716_57.slice(3, 5).map(function (c) {
+      return (c.match(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/g) || []).map(function (p) {
+        return cellTxt57(p).trim();
+      });
+    });
+    const opt57Ok = paras716_57.length === 2 &&
+      paras716_57[0].join('|') === '☑采取变频调速拖动方式|□采取能量再生回馈技术' &&
+      paras716_57[1].join('|') === '☑电梯并联或群控控制|□扶梯感应启停|□轿厢无人自动关灯技术|□驱动器休眠技术|□群控楼宇智能管理技术';
+    const val57Ok = cellTxt57(ins57.filter(function (r) { return r.indexOf('row_5_1_1_2_b5') >= 0; })[0] || '')
+      .indexOf('教室A') >= 0;
+    /* 模板里没有任何数据映射的纯占位格（如 7.2.1 合计行空占位）清空后也不能留下
+       旧 FORMTEXT 域或下划线；带前缀标签的混合输入格不在此列。 */
+    const tcs57 = xml57.match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) || [];
+    const emptyFtCells57 = tcs57.filter(function (c) {
+      return /FORMTEXT/.test(c) && !cellTxt57(c).replace(/[\s\u3000]/g, '');
+    }).length;
+    const ver57 = await eng57.verifyDocx(fs.readFileSync(out57));
+    const ok57 = ins57.length === 8 && insFT57 === 0 && insU57 === 0 && insCtl57 === 0 &&
+      blankClean57 && opt57Ok && val57Ok && emptyFtCells57 === 0 &&
+      res57.conflicts.length === 0 && ver57.ok;
+    report('#57 新增行导出清理旧 FORMTEXT/下划线、空行无短下划线、7.1.6 多选项沿用模板逐项分段（全量 8 条同类模板）',
+      ok57, JSON.stringify({ rows: ins57.length, insFT57: insFT57, insU57: insU57, insCtl57: insCtl57,
+        blankClean57: blankClean57, opt57Ok: opt57Ok, paras716_57: paras716_57, val57Ok: val57Ok,
+        emptyFtCells57: emptyFtCells57, conflicts: res57.conflicts.length, verify: ver57.ok }));
+  } catch (e57) {
+    report('#57 新增行导出格式清理', false, String(e57 && e57.stack || e57));
+  }
+
+  /* #58 封面字段行距保持模板 1.5 倍（w:line=288）：同一格里的建设单位 1 行 + 参与单位 2 家
+     共 3 行，不等于“3 家参与单位”，不得误触发行距收紧；协会署名行继续用页面固定框架钉在模板位置。 */
+  try {
+    const eng58 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip58 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl58 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const locs58 = await run(`(function(){
+      var T = window.__gbTest; T.docNew();
+      return (window.GB_DATA.meta.loc.cover || []).map(function (f) {
+        return { key: f.key, loc: f.loc, ph: f.ph, k: f.k || 0 };
+      });
+    })()`);
+    const byKey58 = {};
+    (locs58 || []).forEach(function (f) { byKey58[f.key] = f; });
+    const vals58 = {
+      name: '万丈坡片区（暂定名）幼儿园及托育机构建设工程',
+      builder: '深圳市光明区建筑工务署',
+      partner: '中国建筑标准设计研究院有限公司\n深圳机械院建筑设计有限公司'
+    };
+    const fills58 = ['name', 'builder', 'partner'].map(function (k) {
+      const f = byKey58[k] || {};
+      return {
+        t: 'text', l: f.loc, v: vals58[k], ph: f.ph, k: f.k || 0,
+        hanging: (k === 'builder' || k === 'partner') ? 1960 : 0
+      };
+    });
+    const out58 = path.join(PROFILE, 'cover-spacing-58.docx');
+    const res58 = await eng58.fillTemplate(tpl58, fills58, out58);
+    const xml58 = await (await JSZip58.loadAsync(fs.readFileSync(out58))).file('word/document.xml').async('string');
+    const tbls58 = xml58.match(/<w:tbl(?=[\s>])[\s\S]*?<\/w:tbl>/g) || [];
+    const coverTbl58 = tbls58.filter(function (t) {
+      const tx = (t.match(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g) || []).map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
+      return tx.indexOf('项目名称') >= 0 && tx.indexOf('参与单位名称') >= 0;
+    })[0] || '';
+    const lineOk58 = /w:line="288"/.test(coverTbl58) && !/w:line="240"/.test(coverTbl58) &&
+      !/<w:snapToGrid\b/.test(coverTbl58);
+    const paras58 = xml58.split(/<\/w:p>/).map(function (p) { return p + '</w:p>'; });
+    const assoc58 = paras58.filter(function (p) { return p.indexOf('绿色建筑协会') >= 0 && p.indexOf('编制') >= 0; })[0] || '';
+    const frame58 = (assoc58.match(/<w:framePr\b[^>]*\/>/) || [''])[0];
+    const pinOk58 = /w:vAnchor="page"/.test(frame58) && /w:y="14380"/.test(frame58) &&
+      /w:xAlign="center"/.test(frame58);
+    const ver58 = await eng58.verifyDocx(fs.readFileSync(out58));
+    const ok58 = !!coverTbl58 && lineOk58 && pinOk58 && res58.conflicts.length === 0 && ver58.ok;
+    report('#58 封面行距保持模板 w:line=288（建设单位1行+参与单位2家不误判为3家而收紧），协会署名行固定框架位置不变',
+      ok58, JSON.stringify({ lineOk58: lineOk58, pinOk58: pinOk58, frame58: frame58,
+        conflicts: res58.conflicts.length, verify: ver58.ok }));
+  } catch (e58) {
+    report('#58 封面行距与协会署名固定位置', false, String(e58 && e58.stack || e58));
+  }
+
+  /* #59 封面项目名称过长时按括号/语义边界换行，不把“机构”拆到两行；续行用 5 个全角字
+     （“项目名称：”宽 70pt = 1400 twips）悬挂缩进对齐首字；超过两行时继续循环折成三行及以上，
+     不让 Word 对最后一段再硬折；回导时去掉导出软换行还原原名。 */
+  try {
+    const name59 = '万丈坡片区（暂定名）幼儿园及托育机构建设工程';
+    const expectName59 = '万丈坡片区（暂定名）\n幼儿园及托育机构建设工程';
+    const longName59 = '某市某区某街道某片区（暂定名）幼儿园及托育机构建设工程配套道路给排水管线迁改工程总承包';
+    const expectLong59 = '某市某区某街道某片区（暂定名）\n幼儿园及托育机构建设工程配套道路\n给排水管线迁改工程总承包';
+    const f59 = await run(`(function(){
+      var T = window.__gbTest; T.docNew();
+      T.rvSetProj({ name: '万丈坡片区（暂定名）幼儿园及托育机构建设工程' });
+      var lc = (window.GB_DATA.meta.loc.cover || []).filter(function (f) { return f.key === 'name'; })[0] || {};
+      var f = window.__gbFills().filter(function (x) { return x.t === 'text' && x.l === lc.loc; })[0] || {};
+      T.rvSetProj({ name: ${JSON.stringify(longName59)} });
+      var lf = window.__gbFills().filter(function (x) { return x.t === 'text' && x.l === lc.loc; })[0] || {};
+      T.rvSetProj({ name: '短项目名称' });
+      var shortF = window.__gbFills().filter(function (x) { return x.t === 'text' && x.l === lc.loc; })[0] || {};
+      return { loc: lc.loc, ph: lc.ph || null, k: lc.k || 0, v: f.v, hanging: f.hanging,
+        longV: lf.v, longHanging: lf.hanging, shortV: shortF.v };
+    })()`);
+    const eng59 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip59 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const tpl59 = path.join(ROOT, 'desktop', 'assets', 'template.docx');
+    const out59 = path.join(PROFILE, 'cover-name-wrap-59.docx');
+    const res59 = await eng59.fillTemplate(tpl59, [{
+      t: 'text', l: f59.loc, v: f59.v, ph: f59.ph, k: f59.k, hanging: f59.hanging
+    }], out59);
+    const xml59 = await (await JSZip59.loadAsync(fs.readFileSync(out59))).file('word/document.xml').async('string');
+    const tbls59 = xml59.match(/<w:tbl(?=[\s>])[\s\S]*?<\/w:tbl>/g) || [];
+    const coverTbl59 = tbls59.filter(function (t) {
+      const tx = (t.match(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g) || []).map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
+      return tx.indexOf('项目名称') >= 0 && tx.indexOf('参与单位名称') >= 0;
+    })[0] || '';
+    const namePara59 = (coverTbl59.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) || [])
+      .filter(function (p) { return p.indexOf('项目名称') >= 0; })[0] || '';
+    const nameTxt59 = namePara59.replace(/<w:br\b[^>]*\/?>/g, '\n')
+      .replace(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g, '$1').replace(/<[^>]+>/g, '')
+      .replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+    const indOk59 = /<w:ind\b[^>]*w:left="1400"[^>]*w:hanging="1400"/.test(namePara59);
+    const brOk59 = nameTxt59 === '项目名称：' + expectName59;
+    const vm59 = require('vm');
+    const sb59 = { window: {} }; sb59.window = sb59; vm59.createContext(sb59);
+    run50378DataInContext(sb59);
+    vm59.runInContext(fs.readFileSync(path.join(ROOT, 'app', 'report-io.js'), 'utf8'), sb59);
+    const D59 = sb59.GB_DATA, BY59 = {};
+    D59.clauses.forEach(function (c) { BY59[c.id] = c; });
+    const parsed59 = sb59.GBReportIO.parseDocxReport(xml59, {
+      D: D59, CS: D59.clauses, BY: BY59, stTables: function () { return []; }
+    }, {});
+    /* 超过两行的超长项目名（43 个全角字）应循环折成 3 行，且每行宽度不超过首行 17 / 续行 16，
+       不能只插一个软换行把后半段再交给 Word 硬折 */
+    const out59b = path.join(PROFILE, 'cover-name-wrap-59b.docx');
+    const res59b = await eng59.fillTemplate(tpl59, [{
+      t: 'text', l: f59.loc, v: f59.longV, ph: f59.ph, k: f59.k, hanging: f59.longHanging
+    }], out59b);
+    const xml59b = await (await JSZip59.loadAsync(fs.readFileSync(out59b))).file('word/document.xml').async('string');
+    const tbls59b = xml59b.match(/<w:tbl(?=[\s>])[\s\S]*?<\/w:tbl>/g) || [];
+    const coverTbl59b = tbls59b.filter(function (t) {
+      const tx = (t.match(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g) || []).map(function (s) { return s.replace(/<[^>]+>/g, ''); }).join('');
+      return tx.indexOf('项目名称') >= 0 && tx.indexOf('参与单位名称') >= 0;
+    })[0] || '';
+    const namePara59b = (coverTbl59b.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) || [])
+      .filter(function (p) { return p.indexOf('项目名称') >= 0; })[0] || '';
+    const nameTxt59b = namePara59b.replace(/<w:br\b[^>]*\/?>/g, '\n')
+      .replace(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g, '$1').replace(/<[^>]+>/g, '')
+      .replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+    const parsed59b = sb59.GBReportIO.parseDocxReport(xml59b, {
+      D: D59, CS: D59.clauses, BY: BY59, stTables: function () { return []; }
+    }, {});
+    const widthOf59 = function (s) {
+      let u = 0;
+      for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); u += c >= 128 ? 1 : (s.charAt(i) === ' ' ? 0.3 : 0.55); }
+      return u;
+    };
+    const lines59 = String(f59.longV || '').split('\n');
+    const widths59 = lines59.map(widthOf59);
+    const longOk59 = lines59.length === 3 && lines59.join('') === longName59 &&
+      lines59[0].indexOf('暂定名') >= 0 && lines59[0].charAt(lines59[0].length - 1) === '）' &&
+      widths59[0] <= 17 + 1e-9 && widths59[1] <= 16 + 1e-9 && widths59[2] <= 16 + 1e-9 &&
+      nameTxt59b === '项目名称：' + expectLong59 &&
+      parsed59b.project && parsed59b.project.name === longName59 && res59b.conflicts.length === 0;
+    const ok59 = f59.v === expectName59 && f59.hanging === 1400 && f59.shortV === '短项目名称' &&
+      indOk59 && brOk59 && parsed59.project && parsed59.project.name === name59 &&
+      res59.conflicts.length === 0 && longOk59;
+    report('#59 封面长项目名称循环折行（不拆词、括号后换行）+ 第二行悬挂缩进 1400 twips，3 行超长名回导还原原名',
+      ok59, JSON.stringify({ v: f59.v, hanging: f59.hanging, shortV: f59.shortV,
+        indOk59: indOk59, brOk59: brOk59, nameTxt59: nameTxt59,
+        parsedName: parsed59.project && parsed59.project.name, conflicts: res59.conflicts.length,
+        longV: f59.longV, widths59: widths59, nameTxt59b: nameTxt59b,
+        parsedName59b: parsed59b.project && parsed59b.project.name, conflicts59b: res59b.conflicts.length }));
+  } catch (e59) {
+    report('#59 封面长项目名称不拆词与悬挂缩进', false, String(e59 && e59.stack || e59));
+  }
+
+  /* #60 单行单格内容框允许跨页：模板未给 1×1 评价要点/实际提交材料框加 cantSplit，
+     导出不能强加，否则超长内容框整体被推到下一页、前页只剩“1 评价要点：”标题；
+     多行表格仍逐行 cantSplit（行不拆），模板显式 cantSplit 的 1×1 行保持原状。 */
+  try {
+    const eng60 = require(path.join(ROOT, 'desktop', 'docx-engine.js'));
+    const JSZip60 = require(path.join(ROOT, 'desktop', 'lib', 'jszip.min.js'));
+    const fix60 = eng60._fixTablePageFlow;
+    const longTxt60 = '评价要点内容。'.repeat(400);
+    const mkBox60 = function (txt, trPr) {
+      return '<w:tbl><w:tblPr><w:tblW w:w="9600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9600"/></w:tblGrid>' +
+        '<w:tr>' + (trPr || '') + '<w:tc><w:tcPr><w:tcW w:w="9600" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>' + txt + '</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    };
+    const multiTbl60 = '<w:tbl><w:tblPr><w:tblW w:w="9600" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4800"/><w:gridCol w:w="4800"/></w:tblGrid>' +
+      '<w:tr><w:tc><w:tcPr><w:tcW w:w="4800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>材料名称</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="4800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>是否提供</w:t></w:r></w:p></w:tc></w:tr>' +
+      '<w:tr><w:tc><w:tcPr><w:tcW w:w="4800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>材料一</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="4800" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>☑</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    const out60 = fix60('<w:document><w:body>' +
+      '<w:p><w:pPr><w:pStyle w:val="61"/></w:pPr><w:r><w:t>1 评价要点：</w:t></w:r></w:p>' +
+      mkBox60(longTxt60, '<w:trPr><w:trHeight w:val="13900"/></w:trPr>') +
+      multiTbl60 +
+      mkBox60('模板显式锁定内容框', '<w:trPr><w:cantSplit/></w:trPr>') +
+      '</w:body></w:document>');
+    const rows60 = out60.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
+    const box60 = rows60.filter(function (r) { return r.indexOf('评价要点内容') >= 0; })[0] || '';
+    const multi60 = rows60.filter(function (r) { return r.indexOf('材料名称') >= 0; })[0] || '';
+    const locked60 = rows60.filter(function (r) { return r.indexOf('模板显式锁定内容框') >= 0; })[0] || '';
+    const head60 = (out60.match(/<w:p(?=[\s>])[^>]*>[\s\S]*?<\/w:p>/g) || []).filter(function (p) { return p.indexOf('1 评价要点：') >= 0; })[0] || '';
+    const synthOk60 = !!box60 && !/<w:cantSplit\b/.test(box60) && /<w:keepNext\b/.test(head60) &&
+      !!multi60 && /<w:cantSplit\/>/.test(multi60) &&
+      !!locked60 && /<w:cantSplit\/>/.test(locked60);
+
+    const out60ind = path.join(PROFILE, 'onecell-flow-60-ind.docx');
+    await eng60.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx'), [], out60ind);
+    const x60ind = await (await JSZip60.loadAsync(fs.readFileSync(out60ind))).file('word/document.xml').async('string');
+    const rows60ind = x60ind.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
+    const cc60 = function (r) { return (r.match(/<w:tc(?=[\s>])[^>]*>[\s\S]*?<\/w:tc>/g) || []).length; };
+    const one60 = rows60ind.filter(function (r) { return cc60(r) === 1; });
+    const multi60ind = rows60ind.filter(function (r) { return cc60(r) >= 2; });
+    const indOk60 = one60.length >= 200 && one60.every(function (r) { return !/<w:cantSplit\b/.test(r); }) &&
+      multi60ind.length > 300 && multi60ind.every(function (r) { return /<w:cantSplit\/>/.test(r); });
+    report('#60 单行单格内容框允许跨页：超长评价框不强加 cantSplit、标题与框首同页；多行表仍行不拆，模板显式设置保留',
+      synthOk60 && indOk60, JSON.stringify({ synthOk60, indOk60, one: one60.length, oneCant: one60.filter(function (r) { return /<w:cantSplit\b/.test(r); }).length,
+        multi: multi60ind.length, multiCant: multi60ind.filter(function (r) { return /<w:cantSplit\/>/.test(r); }).length }));
+  } catch (e60) {
+    report('#60 单行单格内容框允许跨页', false, String(e60 && e60.stack || e60));
   }
 
 };

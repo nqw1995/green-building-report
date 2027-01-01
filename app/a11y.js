@@ -5,9 +5,10 @@
   if (document.documentElement && document.documentElement.hasAttribute('data-gb-a11y')) return;
   if (document.documentElement) document.documentElement.setAttribute('data-gb-a11y', '1');
 
-  var SEL = '.seg-i,.opt-i,.pc-opt,.opt-chip,.cbx,.bt528,.rc-add,.rc-del,.att-row-add,.att-row-del,.mf-btn,.tb-add,.tb724-add,.tb724-del,.tb728-add,.tb728-del,.ind-att-add,.ind-att-del';
+  var SEL = '.seg-i,.opt-i,.pc-opt,.opt-chip,.cbx,.bt528,.rc-add,.rc-del,.att-row-add,.att-row-del,.mf-btn,.tb-add,.tb724-add,.tb724-del,.tb728-add,.tb728-del,.ind-att-add,.ind-att-del,a:not([href])';
   var RADIO_SEL = '.seg-i';
   var CHECK_SEL = '.opt-i,.pc-opt,.opt-chip,.cbx,.bt528';
+  var LINK_A_SEL = 'a[data-go]:not([href]),a[data-clause-link]:not([href]),a.sr-i:not([href]),a.exp-nav:not([href]),a.cl-link:not([href])';
   var NATIVE_SEL = 'button,input,select,textarea,a[href]';
 
   function isHidden(el) {
@@ -39,6 +40,7 @@
     if (!el.hasAttribute('role')) {
       if (el.matches(RADIO_SEL)) el.setAttribute('role', 'radio');
       else if (el.matches(CHECK_SEL)) el.setAttribute('role', 'checkbox');
+      else if (el.matches(LINK_A_SEL)) el.setAttribute('role', 'link');
       else el.setAttribute('role', 'button');
     }
     if (!el.hasAttribute('aria-label') && !/\S/.test(el.textContent || '')) {
@@ -85,7 +87,7 @@
   var modalSyncTimer = 0;
   var syncingFocus = false;
   var escModalBefore = null;
-  var MODAL_LABELS = { srch: '全局搜索', cls: '退出前保存当前界面', upd: '软件更新', imp: '导入识别文件', snMask: '条文范例库' };
+  var MODAL_LABELS = { srch: '全局搜索', cls: '退出前保存当前界面', upd: '软件更新', updPrompt: '软件更新提示', imp: '导入识别文件', snMask: '条文范例库' };
 
   function dialogBoxOf(el) {
     if (!el) return el;
@@ -114,6 +116,21 @@
     var v = visibleModals();
     return v.length ? v[v.length - 1] : null;
   }
+  /* 统一模态判断：供全局快捷键、静默更新提示、菜单加速键共用，避免后台操作穿透当前弹层 */
+  function anyModalOpen() {
+    return visibleModals().length > 0;
+  }
+  function isModalOpen(target) {
+    if (!target) return anyModalOpen();
+    var el = typeof target === 'string' ? document.getElementById(target) : target;
+    if (!el) return false;
+    if (el.matches && el.matches(MODAL_SEL)) return isModalVisible(el);
+    for (var i = 0; i < modalStates.length; i++) if (modalStates[i].el === el) return isModalVisible(el);
+    return false;
+  }
+  try {
+    window.GBModal = { anyOpen: anyModalOpen, isOpen: isModalOpen, top: topModal, visible: visibleModals };
+  } catch (eModalApi) { }
   function autoModalLabel(el, box) {
     var sels = ['#clsTitle', '#preTitle', '#cfTitle', '#ipvTitle', '.pre-hd b', '.imp-hd b', '.upd-hd b', '.cls-main h3', '.sn-hd b', '.sn-prompt-title'];
     for (var i = 0; i < sels.length; i++) {
@@ -244,6 +261,7 @@
     if (top.id === 'imp') return top.querySelector('#impClose');
     if (top.id === 'pre') return top.querySelector('#preX') || top.querySelector('#preBack');
     if (top.id === 'cls') return top.querySelector('#clsCancel');
+    if (top.id === 'updPrompt') return top.querySelector('#updPromptLater') || top.querySelector('#updPromptIgnore');
     var ids = ['#impClose', '#updClose', '#tplX', '#helpX', '#expX', '#expDoneX', '#bakDiffX', '#ipvX', '#cfX', '#snClose'];
     for (var i = 0; i < ids.length; i++) {
       var b = top.querySelector(ids[i]);

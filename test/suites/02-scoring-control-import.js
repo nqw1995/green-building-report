@@ -631,7 +631,7 @@ module.exports = async function (ctx) {
     report('空项目控制项默认为待确认、Q0 与填写进度不再虚计',
       !!(r29a && r29a.ctl === 45 && r29a.ok === 0 && r29a.n === 0 && r29a.pending === 45 &&
         r29a.all === false && r29a.q === 0 && r29a.f0 === 0 && r29a.ft === 110 &&
-        r29a.v0 === '' && r29a.para === '□ 达标　□ 不达标'), JSON.stringify(r29a));
+        r29a.v0 === '' && r29a.para === '☐ 达标　☐ 不达标'), JSON.stringify(r29a));
 
     const r29zero = await run(`(function(){
       var T = window.__gbTest;
@@ -647,6 +647,30 @@ module.exports = async function (ctx) {
     report('民用填写进度计入明确选择 0 分的评分项（4.2.1 选 0 分进度 0/110 → 1/110）',
       !!(r29zero && r29zero.f0 === 0 && r29zero.f1 === 1 && r29zero.ft === 110),
       JSON.stringify(r29zero));
+
+    await run(`window.__gbTest.docNew(); location.hash = '#/c/4'; true`);
+    await new Promise(r => setTimeout(r, 300));
+    const r29zeroUi = await run(`(function(){
+      var T = window.__gbTest;
+      var sel = document.querySelector('.row-sel[data-cl="4.2.1"]');
+      if (!sel) return { err: 'no .row-sel[data-cl="4.2.1"]' };
+      var vals = Array.prototype.map.call(sel.options, function (o) { return String(o.value || ''); });
+      var before = T.progressStats();
+      sel.value = '0';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      var st = window.__gbSt('4.2.1');
+      var after = T.progressStats();
+      var qtd = document.querySelector('td[data-qtd="4.2.1"]');
+      return { vals: vals, value: sel.value, q: st.q, ql: st.ql, score: T.clauseScore('4.2.1'),
+        beforeZero: before.zero, afterZero: after.zero, afterScored: after.scored,
+        qtdCls: qtd ? qtd.className : '' };
+    })()`);
+    report('4.2.1 章节得分表通过真实下拉事件手选 0 分：0 分生效并归入已评价 0 分（不是未填写/自动分）',
+      !!(r29zeroUi && r29zeroUi.vals && r29zeroUi.vals.indexOf('0') >= 0 &&
+        r29zeroUi.value === '0' && r29zeroUi.q === 0 && r29zeroUi.ql === 'q' &&
+        r29zeroUi.score === 0 && r29zeroUi.beforeZero === 0 && r29zeroUi.afterZero === 1 &&
+        r29zeroUi.afterScored === 0),
+      JSON.stringify(r29zeroUi));
 
     const r29stats = await run(`(function(){
       var T = window.__gbTest;
@@ -1085,7 +1109,8 @@ module.exports = async function (ctx) {
         const JSZip = require('../../desktop/lib/jszip.min.js');
         const zip = await JSZip.loadAsync(fs.readFileSync(e2eDocx));
         const xml = await zip.file('word/document.xml').async('string');
-        docXmlOk = srcHas(xml, "端到端导出测试项目") && srcRe(xml, /□ 达标|☑ 达标/);
+        docXmlOk = srcHas(xml, "端到端导出测试项目") && srcRe(xml, /<w14:checkbox>/) &&
+          (xml.match(/<w14:checkbox>/g) || []).length === 90 && !/<w:control\b/.test(xml);
       } catch (e) { docXmlOk = false; }
     }
     mocks.exportMock = null;
@@ -1884,5 +1909,86 @@ module.exports = async function (ctx) {
         r41.sharedCalls > 0 && r41.baseHasName),
       JSON.stringify(r41));
   } catch (e) { report('旧项目迁移/控制楼栋/共用基础检查回归', false, String(e && e.message || e)); }
+
+  /* 42. 评分数值格支持全角数字：中文输入法全角状态下输入 0-9/． 不能被过滤吞掉，
+     输入框与 num() 统一先转半角再解析，避免界面、导入回读、AI 表格识别口径不一致 */
+  try {
+    await run(`(function(){ window.__gbTest.docNew(); location.hash = '#/c/7/7.2.9'; })()`);
+    await new Promise(r => setTimeout(r, 320));
+    const rFullNum = await run(`(function(){
+      var T = window.__gbTest;
+      var el = document.querySelector('#view .score-num');
+      if (!el) return { err: 'no-score-num' };
+      var idx = +el.dataset.i;
+      el.value = '１２'; el.dispatchEvent(new Event('input', { bubbles: true }));
+      var s = window.__gbSt('7.2.9');
+      var out = { idx: idx, ui: el.value, stored: s.s[idx], numFull: T.num ? T.num('１２．５') : null,
+        norm: T.normNumText ? T.normNumText('１２．５') : null };
+      el.value = '７．５'; el.dispatchEvent(new Event('input', { bubbles: true }));
+      out.ui2 = el.value; out.stored2 = s.s[idx];
+      return out;
+    })()`);
+    const indScore42 = require(path.join(ROOT, 'app', 'standards', 'gb50878-2013', 'ind-score.js'));
+    const indNum42 = indScore42.num('１２．５');
+    report('评分数值输入支持全角数字：全角数字/小数点先转半角再过滤保存，num() 与 AI 表格数值解析口径统一',
+      !!(rFullNum && !rFullNum.err && rFullNum.ui === '12' && rFullNum.stored === 12 &&
+        rFullNum.ui2 === '8' && rFullNum.stored2 === 8 &&
+        rFullNum.numFull === 12.5 && rFullNum.norm === '12.5' && indNum42 === 12.5),
+      JSON.stringify({ rFullNum, indNum42 }));
+  } catch (e42) { report('全角数字评分输入回归', false, String(e42 && e42.message || e42)); }
+
+  /* 43. 手填自由文本单字段上限：默认 5 万字，界面超长输入截断并提示，落盘 sanitizeState 同步裁剪，
+     覆盖项目基本信息/技术表/条文评价与附件表格，正常 5 万字以内不截断，也不把结果图等非手填字段误伤 */
+  try {
+    const rCap43 = await run(`(function(){
+      var T = window.__gbTest, max = T.FREE_TEXT_MAX;
+      var big = new Array(max + 124).join('字');
+      var st = T.sanitizeState({
+        project: { name: big, brief: big, sz: { addr: big }, rv: { designUnit: big } },
+        tech: { '0': { a: big, b: 'ok' } },
+        c: { '7.2.8': { ev: { k: big, flag: true, n: 5 }, att: [[big, 'ok']], q: big, ql: '说明', v: big } }
+      });
+      var s = st.c['7.2.8'];
+      return { max: max, brief: st.project.brief.length, name: st.project.name.length, sz: st.project.sz.addr.length,
+        rv: st.project.rv.designUnit.length, techA: st.tech['0'].a.length, techB: st.tech['0'].b,
+        evK: s.ev.k.length, evFlag: s.ev.flag, evN: s.ev.n, att0: s.att[0][0].length, att1: s.att[0][1],
+        q: s.q.length, ql: s.ql, v: s.v.length };
+    })()`);
+    await run(`(function(){ window.__gbTest.docNew(); location.hash = '#/'; })()`);
+    await new Promise(r => setTimeout(r, 320));
+    const rCapUi43 = await run(`(function(){
+      var T = window.__gbTest, max = T.FREE_TEXT_MAX;
+      var big = new Array(max + 124).join('字');
+      var el = document.querySelector('#view textarea[data-p="brief"]');
+      if (!el) return { err: 'no brief textarea' };
+      el.value = big; el.dispatchEvent(new Event('input', { bubbles: true }));
+      var proj = T.rvSetProj({}).project;
+      return { max: max, ui: el.value.length, stored: proj.brief.length,
+        toast: (document.getElementById('toast') || {}).textContent || '' };
+    })()`);
+    await run(`location.hash = '#/c/7/7.2.8'; true`);
+    await new Promise(r => setTimeout(r, 320));
+    const rCapEv43 = await run(`(function(){
+      var T = window.__gbTest, max = T.FREE_TEXT_MAX;
+      var big = new Array(max + 124).join('字');
+      var el = document.querySelector('#view [data-ek="m1_0"]');
+      if (!el) return { err: 'no m1_0' };
+      el.value = big; el.dispatchEvent(new Event('input', { bubbles: true }));
+      var s = window.__gbSt('7.2.8');
+      return { ui: el.value.length, ev: String(s.ev.m1_0 || '').length,
+        toast: (document.getElementById('toast') || {}).textContent || '' };
+    })()`);
+    const capBaseOk = !!rCap43 && rCap43.max === 50000 &&
+      rCap43.brief === 50000 && rCap43.name === 50000 && rCap43.sz === 50000 && rCap43.rv === 50000 &&
+      rCap43.techA === 50000 && rCap43.techB === 'ok' && rCap43.evK === 50000 && rCap43.evFlag === true &&
+      rCap43.evN === 5 && rCap43.att0 === 50000 && rCap43.att1 === 'ok' &&
+      rCap43.q === 50000 && rCap43.ql === '说明' && rCap43.v === 50000;
+    const capUiOk = !!rCapUi43 && !rCapUi43.err && rCapUi43.ui === 50000 && rCapUi43.stored === 50000 &&
+      /50000/.test(rCapUi43.toast || '') && /截断/.test(rCapUi43.toast || '');
+    const capEvOk = !!rCapEv43 && !rCapEv43.err && rCapEv43.ui === 50000 && rCapEv43.ev === 50000 &&
+      /50000/.test(rCapEv43.toast || '') && /截断/.test(rCapEv43.toast || '');
+    report('手填自由文本单字段上限 50000 字：项目/技术表/条文/附件落盘体检裁剪，界面超长输入截断并提示',
+      capBaseOk && capUiOk && capEvOk, JSON.stringify({ rCap43, rCapUi43, rCapEv43 }));
+  } catch (e43) { report('手填自由文本长度上限回归', false, String(e43 && e43.message || e43)); }
 
 };

@@ -1,9 +1,10 @@
 /* 小窗口条文顶部折叠（方案 1 固定展开 / 方案 2 滚动折叠 / 方案 3 悬停展开，默认方案 2）。
    方案 2：条文刚打开时保持完整展开，向下滚动后折叠；方案 3：默认折叠，鼠标移入展开，点击条文固定，
-   移出且未固定时折叠。偏好按窗口分区持久化在 localStorage，宽窗口不受本功能影响。 */
+   移出且未固定时折叠。偏好按窗口分区持久化在 localStorage：持久窗口按规范 stdId 区分命名空间，
+   临时窗口各自使用独立 session 分区，避免多个默认分区窗口互相覆盖。宽窗口不受本功能影响。 */
 (function () {
   'use strict';
-  var MODE_KEY = 'gbrpt_clause_small_mode';
+  var MODE_KEY_BASE = 'gbrpt_clause_small_mode';
   var SMALL_HEIGHT = 1100;
   var FOLD_AT = 56;
   var MODE_LABEL = { '1': '小窗：固定展开', '2': '小窗：滚动折叠', '3': '小窗：悬停展开' };
@@ -20,15 +21,23 @@
   var inited = false;
   var scrollScheduled = false;
 
+  function modeKey() {
+    var ctx = window.GBWindowContext || {};
+    var stdId = String(ctx.stdId || 'gb50378-2024');
+    return MODE_KEY_BASE + ':' + stdId;
+  }
   function modeRead() {
     try {
-      var v = localStorage.getItem(MODE_KEY);
+      var v = localStorage.getItem(modeKey());
       if (MODE_LABEL[v]) return v;
+      /* 兼容旧版本未分命名空间的偏好；只读不写，切换模式时写入当前窗口所属命名空间 */
+      var legacy = localStorage.getItem(MODE_KEY_BASE);
+      if (MODE_LABEL[legacy]) return legacy;
     } catch (e) { }
     return '2';
   }
   function modeWrite(v) {
-    try { localStorage.setItem(MODE_KEY, MODE_LABEL[v] ? v : '2'); } catch (e) { }
+    try { localStorage.setItem(modeKey(), MODE_LABEL[v] ? v : '2'); } catch (e) { }
   }
   function nextMode(v) {
     return v === '1' ? '2' : v === '2' ? '3' : '1';

@@ -23,6 +23,9 @@
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
+/* 显式声明默认浅色配色，避免系统深色时 Chromium 把原生复选框/下拉弹层/滚动条按深色渲染；
+   夜间模式由下方 @media screen 的 html[data-theme="dark"]{color-scheme:dark} 覆盖。 */
+html{color-scheme:light}
 body{
   background:var(--bg);color:var(--ink);font-family:var(--font);
   font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased;
@@ -998,6 +1001,9 @@ body.srch-open{overflow:hidden}
 .upd-note{font-size:12px;color:#8a949c;line-height:1.7;background:#fafbfc;border:1px dashed #e6ebee;border-radius:8px;padding:8px 10px}
 #btnUpdate.has-new{background:#eaf7ef;color:#1f6f4a;border-color:#bfe3cd;font-weight:600}
 .upd-log:empty{display:none}
+.upd.upd-prompt{z-index:146}
+.upd-prompt .upd-box{width:560px}
+.upd-prompt .upd-notes{max-height:260px}
 
 /* ============ UI 精修层 ============ */
 ::selection{background:rgba(47,158,104,.18)}
@@ -1838,6 +1844,8 @@ body{
 .pre-detail{font-size:12px;color:#6b7a72;line-height:1.65;margin-top:3px}
 .pre-ft{display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid #eef1f3;background:#fbfdfc}
 .pre-tip{margin-right:auto;font-size:12px;color:#7b8a83;line-height:1.5}
+.stale .pre-box{width:min(620px,100%)}
+.stale-msg{margin-top:0;font-size:13px;line-height:1.75;white-space:pre-line}
 
 /* 全部一起导出：应用内选导出位置 */
 .exp-box{width:min(900px,100%);max-height:92vh}

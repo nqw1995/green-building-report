@@ -12,5 +12,6 @@ module.exports = [
   require('./08-snippets-library.js'),
   require('./09-word-roundtrip.js'),
   require('./10-security-release-audit.js'),
-  require('./11-clause-fold.js')
+  require('./11-clause-fold.js'),
+  require('./12-real-main-e2e.js')
 ];

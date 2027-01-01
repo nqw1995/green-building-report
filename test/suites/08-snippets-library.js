@@ -1496,6 +1496,7 @@ module.exports = async function (ctx) {
     let spStd = std503Sp;
     mocks.winContextMock = () => ({ stdId: spStd.id, wid: 9950, persist: false, defaultSession: false, standard: spStd, prefs: SPK.snapshot(spFile) });
     const spSetKeys = [];
+    try { ipcMain.removeHandler('prefs:set'); } catch (eSpA) { }
     ipcMain.handle('prefs:set', async (_e, payload) => {
       if (payload && payload.key) spSetKeys.push(String(payload.key));
       const res = SPK.apply(spFile, payload || {});

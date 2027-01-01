@@ -1739,6 +1739,26 @@ module.exports = async function (ctx) {
     const outImg72 = DOCX._fixImageBlocks(xmlImg72);
     const parasImg72 = DOCX.indexParas(outImg72).map(function (r) { return outImg72.slice(r[0], r[1]); });
     const keepOk = /<w:keepNext\b/.test(parasImg72[0] || '') && /<w:keepLines\b/.test(parasImg72[0] || '') && /<w:keepNext\b/.test(parasImg72[1] || '') && /<w:keepNext\b/.test(parasImg72[2] || '') === false;
+    /* 效果图框行高：模板预留行高（工业 6333twips）大于图片时保持模板高度，不得压扁；图片更高时才用 atLeast 撑高 */
+    const boxTpl72 = function (h) { return '<w:tbl><w:tr><w:trPr><w:trHeight w:val="' + h + '"/></w:trPr><w:tc><w:p><w:r><w:drawing><wp:inline><wp:extent cx="3600000" cy="2400000"/><wp:docPr id="1" name="image_gb_1.png"/></wp:inline></w:drawing></w:r></w:p></w:tc></w:tr></w:tbl>'; };
+    const outImgBoxKeep72 = DOCX._fixImageBlocks('<w:document><w:body>' + boxTpl72(6333) + '</w:body></w:document>');
+    const outImgBoxGrow72 = DOCX._fixImageBlocks('<w:document><w:body>' + boxTpl72(2000) + '</w:body></w:document>');
+    const imgBoxOk = srcHas(outImgBoxKeep72, '<w:trHeight w:val="6333"/>') && !/w:val="3960"/.test(outImgBoxKeep72) &&
+      srcHas(outImgBoxGrow72, '<w:trHeight w:val="3960" w:hRule="atLeast"/>');
+    /* 封面参与单位多行（<w:br/> 软换行或多段落）时标签行顶对齐，单行字段保持模板居中 */
+    const tc72 = function (txt) { return '<w:tc><w:tcPr><w:tcW w:w="6364" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>' + txt + '</w:tc>'; };
+    const p72 = function (inner) { return '<w:p><w:r><w:t>' + inner + '</w:t></w:r></w:p>'; };
+    const coverVaXml72 = '<w:document><w:body><w:tbl>' +
+      '<w:tr>' + tc72(p72('参与单位名称：')) + tc72('<w:p><w:r><w:t>单位甲</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>单位乙</w:t></w:r></w:p>') + '</w:tr>' +
+      '<w:tr>' + tc72(p72('申报单位名称：')) + tc72(p72('单位甲')) + '</w:tr>' +
+      '<w:tr>' + tc72(p72('项目名称：')) + tc72(p72('项目甲') + p72('项目乙')) + '</w:tr>' +
+      '</w:tbl></w:body></w:document>';
+    const outCoverVa72 = DOCX._fixCoverVAlign(coverVaXml72);
+    const vaRows72 = (outCoverVa72.match(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g) || []);
+    const coverVaOk = vaRows72.length === 3 &&
+      (vaRows72[0].match(/<w:vAlign w:val="top"\/>/g) || []).length === 2 &&
+      (vaRows72[1].match(/<w:vAlign w:val="center"\/>/g) || []).length === 2 &&
+      (vaRows72[2].match(/<w:vAlign w:val="top"\/>/g) || []).length === 2;
 
     /* 封面多行估算：同一单元格 4 个段落应累加为 4 行（旧逻辑取最大值只得 1 行，不会触发行距收紧） */
     function cpara72(t) { return '<w:p><w:pPr><w:spacing w:line="288" w:lineRule="auto"/></w:pPr><w:r><w:t>' + t + '</w:t></w:r></w:p>'; }
@@ -1792,9 +1812,9 @@ module.exports = async function (ctx) {
     const relsRv72 = await zRv72.file('word/_rels/document.xml.rels').async('string');
     const orphanOk = rvRes72.stats.effectImage === false && mediaRv72.length === 0 && relsRv72.indexOf('media/review_effect_') < 0 && zRv72.file('[Content_Types].xml') !== null;
 
-    report('模板与导出修复：驼峰 project.* 占位符、AI 合并列偏移、损坏 meta 回退内置、效果图 keepNext 隔空段、封面多行累加、自闭合段落、WebP/EXIF、孤立图片',
-      !!(phOk && mapOk && store72Ok && keepOk && coverOk && scOk && imgSizeOk && orphanOk),
-      JSON.stringify({ phOk, mapOk, store72Ok, keepOk, coverOk, scOk, imgSizeOk, orphanOk, an: anPh.summary, tokPh, grid72, actList: actList72.id, actGet: actGet72.id, parasImg: parasImg72.length, szX, szL, szY, szJ6, szJ1, scCell: scCell72, scPpr: scPpr72, mediaRv: mediaRv72 }));
+    report('模板与导出修复：驼峰 project.* 占位符、AI 合并列偏移、损坏 meta 回退内置、效果图 keepNext/模板框高保留、封面多行累加与多行单位标签顶对齐、自闭合段落、WebP/EXIF、孤立图片',
+      !!(phOk && mapOk && store72Ok && keepOk && imgBoxOk && coverVaOk && coverOk && scOk && imgSizeOk && orphanOk),
+      JSON.stringify({ phOk, mapOk, store72Ok, keepOk, imgBoxOk, coverVaOk, coverOk, scOk, imgSizeOk, orphanOk, an: anPh.summary, tokPh, grid72, actList: actList72.id, actGet: actGet72.id, parasImg: parasImg72.length, outImgBoxKeep: outImgBoxKeep72.slice(0, 240), outImgBoxGrow: outImgBoxGrow72.slice(0, 240), vaRows: vaRows72.length, szX, szL, szY, szJ6, szJ1, scCell: scCell72, scPpr: scPpr72, mediaRv: mediaRv72 }));
   } catch (e) { report('模板引擎与文档引擎修复回归', false, String(e && e.stack || e)); }
 
 };

@@ -808,7 +808,7 @@ module.exports = async function (ctx) {
       srcHas(mainSrc, 'parseAiTarget(rawBase).endpointId') &&
       srcHas(mainSrc, 'SECRET_POLICY.judgeSecretOrigin') &&
       srcHas(mainSrc, 'has: st.has, match: st.match, reason: st.reason') &&
-      srcHas(preloadSrc, "hasSecret: (base) => ipcRenderer.invoke('secret-has', base)") &&
+      srcHas(preloadSrc, "hasSecret: (base) => invoke('secret-has', base)") &&
       srcHas(appSrc, 'function aiRefreshSecretHint') &&
       srcHas(appSrc, "r.has && r.match === false") &&
       srcHas(appSrc, "aiSetSecretHint('已保存的 Key 绑定原接口地址") &&

@@ -25,6 +25,109 @@
     return isFinite(n) ? n : null;
   }
 
+  /* 封面项目名称：模板占位字很短，真实长项目名会被 Word 在字中间折断（如“托育机/构”）。
+     这里按封面格宽度（首行约 22 个全角字，去掉“项目名称：”5 字后首行可放 17 字，
+     续行悬挂缩进后有 16 字）循环折成多行，优先在括号/标点后换行，其次按中文分词边界换行，避免把词拆开；
+     超过三行的超长名称也继续按同样规则折行，不再让 Word 硬折最后一段。 */
+  function coverCharUnits(ch) {
+    var c = ch.charCodeAt(0);
+    if (c >= 128) return 1;
+    if (ch === ' ') return 0.3;
+    return 0.55;
+  }
+  function coverNameUnits(s) {
+    var u = 0;
+    for (var i = 0; i < s.length; i++) u += coverCharUnits(s.charAt(i));
+    return u;
+  }
+  function wrapCoverProjectName(raw) {
+    var s = String(raw == null ? '' : raw).replace(/\s*\r?\n\s*/g, '').trim();
+    if (!s) return s;
+    var FIRST = 17, REST = 16;
+    if (coverNameUnits(s) <= FIRST) return s;
+    var punctAfter = '）】」》”’、，。；：！？,.;:!?';
+    var openPunct = '（【「《“‘(';
+    var bracketClose = { '（': '）', '【': '】', '「': '」', '《': '》', '“': '”', '(': ')' };
+    var lines = [], rest = s, cap = FIRST, guard = 0;
+    while (rest.length && guard++ < 60) {
+      if (coverNameUnits(rest) <= cap) { lines.push(rest); break; }
+      var maxI = 0, acc = 0;
+      for (var i = 0; i < rest.length; i++) {
+        var w = coverCharUnits(rest.charAt(i));
+        if (acc + w > cap + 1e-9) break;
+        acc += w; maxI = i + 1;
+      }
+      if (maxI <= 0) maxI = 1;
+      if (maxI >= rest.length) { lines.push(rest); break; }
+      /* 括号整体尽量不拆开：候选断点不能落在括号内部，括号放不下时优先移到括号前断行 */
+      var spans = [];
+      for (var bi = 0; bi < rest.length; bi++) {
+        var closeCh = bracketClose[rest.charAt(bi)];
+        if (!closeCh) continue;
+        var endIdx = rest.indexOf(closeCh, bi + 1);
+        if (endIdx > bi) spans.push([bi, endIdx + 1]);
+      }
+      var inSpan = function (pos) {
+        for (var si = 0; si < spans.length; si++) {
+          if (pos > spans[si][0] && pos < spans[si][1]) return true;
+        }
+        return false;
+      };
+      /* 标点后断行最自然，但不能切在太靠前的位置导致一行只剩两三个字 */
+      var punctCut = -1;
+      for (var pi = 1; pi <= maxI; pi++) {
+        if (punctAfter.indexOf(rest.charAt(pi - 1)) >= 0 && !inSpan(pi)) punctCut = pi;
+      }
+      var bracketCut = -1;
+      for (var sb = 0; sb < spans.length; sb++) {
+        var sp0 = spans[sb][0], sp1 = spans[sb][1];
+        if (sp0 <= 0 || sp0 > maxI || sp1 <= maxI) continue;
+        if (coverNameUnits(rest.slice(sp0, sp1)) > REST) continue;
+        if (sp0 >= maxI * 0.5 && sp0 > bracketCut) bracketCut = sp0;
+      }
+      /* 中文分词边界：不把右括号/句读放到行首、左括号留在行尾，也不在括号内部拆开；
+         优先用长度≥2 的词边界，避免单字分词把“片区/机构”这类词拦腰截断 */
+      var segCuts = [], strongCuts = [];
+      if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+        try {
+          var arr = Array.from(new Intl.Segmenter('zh', { granularity: 'word' }).segment(rest));
+          for (var j = 0; j < arr.length; j++) {
+            var pos = arr[j].index + arr[j].segment.length;
+            if (pos <= 0 || pos >= rest.length || pos > maxI) continue;
+            if (inSpan(pos)) continue;
+            if (punctAfter.indexOf(rest.charAt(pos)) >= 0) continue;
+            if (openPunct.indexOf(rest.charAt(pos - 1)) >= 0) continue;
+            segCuts.push(pos);
+            if (String(arr[j].segment).length >= 2) strongCuts.push(pos);
+          }
+        } catch (e) {}
+      }
+      var wordCut = strongCuts.length ? strongCuts[strongCuts.length - 1] : -1;
+      var cut = -1;
+      /* 标点（尤其右括号）后断行最自然，优先于词边界；例如“（暂定名）幼儿园…”不会在“幼儿/园”中间断开 */
+      if (punctCut > 0 && punctCut >= maxI * 0.5) cut = punctCut;
+      if (cut < 0) {
+        if (bracketCut > cut) cut = bracketCut;
+        if (wordCut > cut) cut = wordCut;
+        if (cut < 0 && segCuts.length) cut = segCuts[segCuts.length - 1];
+        if (cut < 0 && punctCut > 0) cut = punctCut;
+        if (cut < 0) cut = maxI;
+      }
+      /* 兜底断点若仍落在能完整放进下一行的括号内，就挪到左括号前 */
+      for (var sc = 0; sc < spans.length; sc++) {
+        var c0 = spans[sc][0], c1 = spans[sc][1];
+        if (cut > c0 && cut < c1 && c0 > 0 && coverNameUnits(rest.slice(c0, c1)) <= REST) { cut = c0; break; }
+      }
+      if (cut <= 0) cut = maxI;
+      if (cut >= rest.length) { lines.push(rest); break; }
+      lines.push(rest.slice(0, cut));
+      rest = rest.slice(cut);
+      cap = REST;
+    }
+    if (rest && guard >= 60) lines.push(rest);
+    return lines.join('\n');
+  }
+
   /* 导入时清理模板占位文字：空白模板导出的封面/表格里常带“点击填写”等占位字，不能当作有效内容 */
   function cleanImportValue(v) {
     var s = String(v == null ? '' : v).trim();
@@ -140,8 +243,11 @@
         v = String(v).split(/\r?\n/).map(function (x) { return x.trim(); })
           .filter(function (x) { return x; }).join('\n');
       }
-      /* 建设单位 / 参与单位可能多行：续行缩进到第一个字（标签 7 个全角字 = 98pt = 1960 twips） */
-      var hang = (f.key === 'builder' || f.key === 'partner') ? 1960 : 0;
+      if (f.key === 'name') v = wrapCoverProjectName(v);
+      /* 建设单位 / 参与单位可能多行：续行缩进到第一个字（标签 7 个全角字 = 98pt = 1960 twips）；
+         项目名称标签 5 个全角字 = 70pt = 1400 twips */
+      var hang = (f.key === 'builder' || f.key === 'partner') ? 1960
+        : f.key === 'name' ? 1400 : 0;
       txt(f.loc, v, f.ph, f.k, hang);
     });
 
@@ -300,16 +406,15 @@
         }
       }
       var lastP = '';
-      /* 控制项：模板正文「达标自评」后面是两个空的 ActiveX 方框（没有文字），
-         导出时把这一段重写成「☑达标 / □不达标」，否则报告里永远不打勾 */
+      /* 控制项：模板正文「达标自评」后面是两个空的 ActiveX 方框（没有文字）。
+         新版导出改成原生复选框内容控件（w14:checkbox）：☑/☐ 同字族同尺寸，点击方框即可切换
+         达标/不达标；cv 传三态给引擎，v 保留纯文字形态供既有填充检查与旧模板兜底使用。
+         不加自定义 rpr：引擎沿用模板控件 run 的完整 rPr（加粗、12pt、黑色）和段落 pPr。 */
       if (c.type === 'control') {
         var cvC = ctlVal(c.id);
         F.push({
-          t: 'paraCtl', old: '达标自评', olds: ['达标自评', '得分自评'], scope: c.id,
-          /* 显式给正文格式：不加粗、12pt，与模板里「☐ 达标　☐ 不达标」那一行一致；
-             待确认状态两个框都不勾，避免把未确认误导出成不达标。 */
-          rpr: '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>',
-          v: cvC === 'y' ? CHK_MARK + ' 达标　□ 不达标' : (cvC === 'n' ? '□ 达标　' + CHK_MARK + ' 不达标' : '□ 达标　□ 不达标')
+          t: 'paraCtl', old: '达标自评', olds: ['达标自评', '得分自评'], scope: c.id, cv: cvC,
+          v: cvC === 'y' ? CHK_MARK + ' 达标　☐ 不达标' : (cvC === 'n' ? '☐ 达标　' + CHK_MARK + ' 不达标' : '☐ 达标　☐ 不达标')
         });
       }
       var mixOcc = {}, optOcc = {};   /* 住宅/公建可能出现文字完全相同的填空段或选项段，按数据块顺序记录序号，避免只填公建时顶到住宅段 */
@@ -1384,6 +1489,7 @@
         });
         var v = cleanPh(rest.replace(/^[\s\u3000]+|[\s\u3000]+$/g, ''));
         if (!v) return;
+        if (k === 'name') v = v.replace(/\s*\r?\n\s*/g, '');
         if (k === 'partner') out.project.partners = v;
         else out.project[k] = v;
       });
@@ -1491,16 +1597,37 @@
     out.valid = true;
     out.struct = { clauses: structHits, total: CS.length, sigs: sigHits };
     /* 控制项明细段落（达标自评后面的复选框）：旧版汇总表把待确认和不达标都写成 □，
-       优先按正文的「√/☑达标 / √/☑不达标 / 两格都空」判定，汇总表仅作兜底 */
+       优先按正文的「√/☑达标 / √/☑不达标 / 两格都空」判定，汇总表仅作兜底。
+       新版导出为原生复选框内容控件：直接读两个 w14:checkbox 的 checked 状态，
+       用户在 Word/WPS 里点方框切换后（无论是否同时刷新了字形文字）都能正确回导。 */
     var ctlParaState = function (cid) {
       var rg0 = rangeOf[cid];
       if (!rg0) return null;
       for (var pi = rg0[0]; pi < rg0[1]; pi++) {
         var raw = rangeText(xml, ps[pi]).replace(/[\s\u3000]/g, '');
         if (raw.indexOf('达标') < 0) continue;
-        if (/[√☑✓]达标/.test(raw)) return 'y';
-        if (/[√☑✓]不达标/.test(raw)) return 'n';
-        if (/[□☐]达标/.test(raw) && /[□☐]不达标/.test(raw)) return '';
+        var rawSeg = xml.slice(ps[pi][0], ps[pi][1]);
+        if (/<w14:checkbox\b/.test(rawSeg)) {
+          var boxes = rawSeg.match(/<w14:checkbox\b[\s\S]*?<\/w14:checkbox>/g) || [];
+          if (boxes.length >= 2) {
+            var boxOn = function (b) {
+              var mm = /<w14:checked\b[^>]*\bw14:val="([^"]*)"/.exec(b);
+              return !!(mm && /^(?:1|true|on)$/i.test(mm[1]));
+            };
+            var a0 = boxOn(boxes[0]), b0 = boxOn(boxes[1]);
+            /* 达标/不达标两个方框同时勾选属于互相矛盾的报告内容，不能按文字顺序猜成达标或按不达标处理；
+               按「待确认」回读并标记冲突，由导入预览提醒人工核对。 */
+            if (a0 && b0) return { v: '', conflict: true };
+            if (a0) return { v: 'y' };
+            if (b0) return { v: 'n' };
+            return { v: '' };
+          }
+        }
+        var yMark0 = /[√☑✓]达标/.test(raw), nMark0 = /[√☑✓]不达标/.test(raw);
+        if (yMark0 && nMark0) return { v: '', conflict: true };
+        if (yMark0) return { v: 'y' };
+        if (nMark0) return { v: 'n' };
+        if (/[□☐]达标/.test(raw) && /[□☐]不达标/.test(raw)) return { v: '' };
       }
       return null;
     };
@@ -1511,7 +1638,10 @@
       var t = c.tloc != null ? tcText(c.tloc) : '';
       if (c.type === 'control') {
         var ctlP = ctlParaState(c.id);
-        if (ctlP !== null) got.v = ctlP;
+        if (ctlP !== null) {
+          got.v = ctlP.v;
+          if (ctlP.conflict) got.vc = true;
+        }
         else if (/[√☑✓]/.test(t)) got.v = 'y';
         else if (/[□☐]/.test(t)) got.v = 'n';
       } else if (c.type !== 'note' && c.tloc != null) {
@@ -1838,6 +1968,14 @@
         if (k === 'partner') out.project.partners = vMulti;
         else out.project[k] = vMulti;
       } else {
+        if (k === 'name') {
+          var nameLines = rest.split('\n').map(function (ln) {
+            return cleanImportValue(ln.replace(/^[\s\u3000:：]+|[\s\u3000]+$/g, ''));
+          }).filter(Boolean);
+          var vName = nameLines.join('');
+          if (vName) out.project[k] = vName;
+          return;
+        }
         var nl = rest.indexOf('\n');
         if (nl >= 0) rest = rest.slice(0, nl);
         var v = cleanImportValue(rest.replace(/^[\s\u3000:：]+|[\s\u3000]+$/g, ''));
@@ -1864,6 +2002,14 @@
     });
 
     var reCtl = /([√☑✓□☐])达标[、，,]?([√☑✓□☐])不达标/g;
+    /* PDF 文字层里两个方框同时勾选（√达标 √不达标 / ☑达标 ☑不达标）：与 Word 回读同口径，
+       按「待确认」并标记冲突，不能因达标排在前面就判成达标。 */
+    var setPdfCtl = function (got, mc) {
+      var yh = isChkMark(mc[1]), nh = isChkMark(mc[2]);
+      if (yh && nh) { got.v = ''; got.vc = true; }
+      else if (yh) got.v = 'y';
+      else if (nh) got.v = 'n';
+    };
     var ctlCur = 0;
     var cur = 0;
 
@@ -1889,8 +2035,7 @@
           var mc0 = reCtl.exec(seg);
           if (mc0) {
             got.__hit.ctl = true;
-            if (isChkMark(mc0[1])) got.v = 'y';
-            else if (isChkMark(mc0[2])) got.v = 'n';
+            setPdfCtl(got, mc0);
             ctlCur = Math.max(ctlCur, rg[1]);
           }
         } else {
@@ -1900,8 +2045,7 @@
           var mc = reCtl.exec(ctlHay);
           if (mc) {
             got.__hit.ctl = true;
-            if (isChkMark(mc[1])) got.v = 'y';
-            else if (isChkMark(mc[2])) got.v = 'n';
+            setPdfCtl(got, mc);
             ctlCur = ctlCur + mc.index + mc[0].length;
           }
         }
@@ -1968,6 +2112,7 @@
   function clauseImportHasContent(got, id) {
     if (!got || typeof got !== 'object') return false;
     if (got.v === 'y' || got.v === 'n') return true;
+    if (got.vc === true) return true;
     if (got.tot != null && Number(got.tot) > 0) return true;
     if (Array.isArray(got.s) && got.s.some(function (x) {
       return x !== '' && x != null && isFinite(Number(x));
@@ -2047,7 +2192,7 @@
       });
       if (r.tech && Object.keys(r.tech).length) S.tech = r.tech;
     }
-    var nEv = 0, nCtl = 0, nScore = 0, nMt = 0, nAtt = 0, manualQ = [];
+    var nEv = 0, nCtl = 0, nCtlConf = 0, nScore = 0, nMt = 0, nAtt = 0, manualQ = [];
     Object.keys(r.c || {}).forEach(function (id) {
       var got = r.c[id];
       if (!BY[id] || !got || typeof got !== 'object') return;
@@ -2060,6 +2205,7 @@
         var hitGroups = hit && hit.groups && typeof hit.groups === 'object' ? hit.groups : {};
         var didHit = false;
         if (got.v === 'y' || got.v === 'n') { cur.v = got.v; nCtl++; didHit = true; }
+        else if (got.vc) { cur.v = ''; nCtlConf++; didHit = true; }
         var gkeys = Object.keys(hitGroups);
         if (gkeys.length) {
           Object.keys(cur.ev || {}).forEach(function (k) {
@@ -2094,6 +2240,7 @@
       cur.v = (got.v === 'y' || got.v === 'n') ? got.v : '';
       delete cur.ok;   /* 旧版控制项默认 ok:true 不再保留；报告里没勾达标/不达标就保持待确认 */
       if (got.v) nCtl++;
+      if (got.vc) nCtlConf++;
       cur.mt = got.mt ? Object.assign({}, got.mt) : {};
       var attRowsImp = Array.isArray(got.att) ? got.att.map(function (row) {
         return Array.isArray(row) ? row.slice() : [];
@@ -2148,9 +2295,10 @@
     if (typeof renderTabs === 'function') { try { renderTabs(); } catch (e2) { } }
     if (typeof refreshSaveTag === 'function') { try { refreshSaveTag(); } catch (e3) { } }
     if (!silent) toast('已导入：信息 ' + Object.keys(r.project || {}).length + ' 项、达标 ' + nCtl +
-      ' 条、勾选 ' + nEv + ' 处、得分 ' + nScore + ' 项、材料 ' + nMt + ' 项、附件记录 ' + nAtt + ' 条' +
+      ' 条' + (nCtlConf ? '、冲突待确认 ' + nCtlConf + ' 条' : '') +
+      '、勾选 ' + nEv + ' 处、得分 ' + nScore + ' 项、材料 ' + nMt + ' 项、附件记录 ' + nAtt + ' 条' +
       (replace ? '、效果图 ' + nImg + ' 张' : ''));
-    return { fields: Object.keys(r.project || {}).length, ctl: nCtl, ev: nEv, score: nScore, mt: nMt, att: nAtt, img: nImg };
+    return { fields: Object.keys(r.project || {}).length, ctl: nCtl, ctlConflict: nCtlConf, ev: nEv, score: nScore, mt: nMt, att: nAtt, img: nImg };
   }
 
 
@@ -2273,9 +2421,9 @@
         if (!got || typeof got !== 'object') return;
         var hitGroups = got.__hit && got.__hit.groups && typeof got.__hit.groups === 'object' ? got.__hit.groups : {};
         var gKeys = Object.keys(hitGroups);
-        var ctlHit = (c.type === 'control' && (got.v === 'y' || got.v === 'n'));
+        var ctlHit = (c.type === 'control' && (got.v === 'y' || got.v === 'n' || got.vc));
         if (!ctlHit && !gKeys.length) return;
-        var ctlChanged = ctlHit && (cur.v || '') !== got.v;
+        var ctlChanged = ctlHit && (cur.v || '') !== (got.vc ? '' : got.v);
         var evChanged = false;
         if (gKeys.length) evChanged = diffHitSig(cur, id, hitGroups) !== diffHitSig(got, id, hitGroups);
         if (!ctlChanged && !evChanged) return;
@@ -2311,7 +2459,7 @@
   function importSummary(r, full, ctx) {
     ctx = ctx || {};
     var BY = ctx.BY || {};
-    var sum = { fields: 0, clauses: 0, ctlY: 0, ctlN: 0, ev: 0, score: 0, mt: 0, att: 0, scene: 0, tb724: 0, tb728: 0, ins: 0, dupName: 0, tech: 0, hasContent: false };
+    var sum = { fields: 0, clauses: 0, ctlY: 0, ctlN: 0, ctlConflicts: [], ev: 0, score: 0, mt: 0, att: 0, scene: 0, tb724: 0, tb728: 0, ins: 0, dupName: 0, tech: 0, hasContent: false };
     if (full && r && r.scene && typeof r.scene === 'object') {
       ['img1', 'img2'].forEach(function (k) {
         var im = r.scene[k];
@@ -2334,10 +2482,11 @@
       var hit = got.__hit && typeof got.__hit === 'object' ? got.__hit : null;
       var hitGroups = hit && hit.groups && typeof hit.groups === 'object' ? hit.groups : {};
       if (!full) {
-        if (!(got.v === 'y' || got.v === 'n') && !Object.keys(hitGroups).length) return;
+        if (!(got.v === 'y' || got.v === 'n') && !got.vc && !Object.keys(hitGroups).length) return;
         sum.clauses++;
         if (got.v === 'y') sum.ctlY++;
         else if (got.v === 'n') sum.ctlN++;
+        if (got.vc) sum.ctlConflicts.push(id);
         Object.keys(got.ev || {}).forEach(function (k) {
           var km = /^o(\d+)_/.exec(k);
           if (km && hitGroups[km[1]]) sum.ev++;
@@ -2348,6 +2497,7 @@
       sum.clauses++;
       if (got.v === 'y') sum.ctlY++;
       else if (got.v === 'n') sum.ctlN++;
+      if (got.vc) sum.ctlConflicts.push(id);
       var dd = got.__dup || {};
       if (got.ev) sum.ev += Object.keys(got.ev).length;
       sum.tb724 += dd.tb724 || 0;
@@ -2358,7 +2508,7 @@
       if (got.mt) sum.mt += Object.keys(got.mt).length;
       if (Array.isArray(got.att)) sum.att += countAttRows(got.att);
     });
-    sum.hasContent = !!(sum.fields || sum.tech || sum.clauses || sum.ctlY || sum.ctlN || sum.ev || sum.score ||
+    sum.hasContent = !!(sum.fields || sum.tech || sum.clauses || sum.ctlY || sum.ctlN || sum.ctlConflicts.length || sum.ev || sum.score ||
       sum.mt || sum.att || sum.scene || sum.tb724 || sum.tb728 || sum.ins);
     return sum;
   }

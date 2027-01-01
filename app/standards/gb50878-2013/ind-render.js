@@ -23,32 +23,33 @@
     var progressStatsInd = deps.progressStatsInd || function () { return {}; };
     var attRowsHtml = deps.attRowsHtml || function () { return ''; };
 
+  /* 软件主视图显示的等级：有项目自评等级（project.level）时以它为准；
+     未选择时才临时显示按当前数据核算的结果并提示采用。 */
+  function selfLevelView(T, P) {
+    P = P || (S() && S().project) || {};
+    var raw = String(P.level || '').trim();
+    var canon = raw ? IO.canonicalLevel(raw) : '';
+    var rank = canon ? IO.levelRank(canon) : 0;
+    if (raw) return { declared: true, valid: !!rank, label: canon, disp: IO.levelStars(canon), rank: rank };
+    return { declared: false, valid: false, label: T.starLabel, disp: IO.levelStars(T.starLabel), rank: T.star || 0 };
+  }
+
   function indGradeHintHTML(T) {
     var lv = String((S().project && S().project.level) || '').trim();
     var lvDisp = IO.levelStars(lv);
     var lvRank = IO.levelRank(lv);
-    if (T.requiredState === 'fail') {
-      return '<span class="grade-hint-item bad">自评星级：不满足评价要求（必达分未满足）' + (lv ? '；建设目标：' + esc(lvDisp) : '') + '</span>';
-    }
-    if (T.requiredState === 'pending') {
-      return '<span class="grade-hint-item warn">自评星级：星级待确认（还有 ' + T.requiredPending.length + ' 条必达分条文未选）' + (lv ? '；建设目标：' + esc(lvDisp) : '') + '</span>';
-    }
     var rank = T.star || 0;
-    var calc = rank ? IND_STAR_NAMES[rank] : '未达星级';
-    var calcDisp = IO.levelStars(calc);
+    var calcLv = T.requiredState === 'ok' ? (rank ? IND_STAR_NAMES[rank] : '未达星级') : T.starLabel;
+    var calcDisp = IO.levelStars(calcLv);
     if (lv && !lvRank) {
-      return '<span class="grade-hint-item bad">建设目标「' + esc(lvDisp) + '」不适用于 GB/T 50878（仅设 ★、★★、★★★）</span>';
+      return '<span class="grade-hint-item bad">项目自评等级「' + esc(lvDisp) + '」不适用于 GB/T 50878（仅设 ★、★★、★★★）</span>';
     }
     if (!lv) {
-      return '<span class="grade-hint-item' + (rank ? '' : ' warn') + '">自评星级：' + esc(calcDisp) + '（总得分 ' + fmt(T.total) + '）</span>' +
-        (rank ? '<button type="button" class="btn sm accent grade-sync" data-sync-level="1">采用' + esc(calcDisp) + '</button>' : '');
+      return '<span class="grade-hint-item ' + (T.requiredState === 'ok' && rank ? '' : 'warn') + '">尚未选择项目自评等级；按当前数据核算为「' + esc(calcDisp) + '」' +
+        (rank ? '<button type="button" class="btn sm accent grade-sync" data-sync-level="1">采用' + esc(calcDisp) + '</button>' : '') + '</span>';
     }
-    if (lv === calc) return '<span class="grade-hint-item ok">自评星级：' + esc(calcDisp) + '（与建设目标一致）</span>';
-    var up = lvRank > rank;
-    var msg = up
-      ? ('建设目标「' + lvDisp + '」高于按当前数据可达到的「' + calcDisp + '」；自评星级按核算结果填写')
-      : ('自评星级：' + calcDisp + '（总得分 ' + fmt(T.total) + '；建设目标：' + lvDisp + '）');
-    return '<span class="grade-hint-item ' + (up ? 'warn' : 'ok') + '">' + esc(msg) + '</span>' +
+    if (lv === calcLv) return '<span class="grade-hint-item ok">项目自评等级：' + esc(lvDisp) + '（与核算结果一致）</span>';
+    return '<span class="grade-hint-item warn">项目自评等级「' + esc(lvDisp) + '」与按当前数据核算结果「' + esc(calcDisp) + '」不一致；导出将按所选项目自评等级「' + esc(lvDisp) + '」填写</span>' +
       (rank ? '<button type="button" class="btn sm accent grade-sync" data-sync-level="1">采用' + esc(calcDisp) + '</button>' : '');
   }
 
@@ -73,7 +74,7 @@
     return h;
   }
   function renderHome() {
-    var st = S(), P = st.project || {}, T = IO.totals(st, DATA);
+    var st = S(), P = st.project || {}, T = IO.totals(st, DATA), LV = selfLevelView(T, P);
     var h = '';
     h += '<div class="crumb"><span>总览</span><span class="sep">/</span><span>项目自评总述</span></div>';
     h += '<div class="hero">';
@@ -90,7 +91,7 @@
     var curLv = String(P.level || '').trim();
     var lvOpts = ['', '一星级', '二星级', '三星级'];
     var hasBadLv = !!(curLv && lvOpts.indexOf(curLv) < 0);
-    h += '<div class="field full"><label>建设目标星级</label><select data-p="level" title="用于绿色专篇“绿色工业建筑建设目标”；封面/表 1 的自评星级始终按当前数据核算">' +
+    h += '<div class="field full"><label>项目自评等级</label><select data-p="level" title="导出封面、表 1 与绿色专篇的星级按此填写；按当前数据核算的结果仅作界面和导出前检查提示，不自动覆盖你的选择">' +
       lvOpts.map(function (o) {
         return '<option value="' + esc(o) + '"' + (curLv === o ? ' selected' : '') + '>' + (o ? esc(IO.levelStars(o)) : '— 请选择 —') + '</option>';
       }).join('') +
@@ -112,10 +113,10 @@
       '<span class="sub">折算后得分 + 技术进步与创新</span></div><div class="card-bd">' +
       '<div class="score-big"><div class="num" id="bigTotal">' + fmt(T.total) + '</div>' +
       '<div class="cap">折算后得分 ' + fmt(T.converted) + '（参评满分 ' + fmt(T.denom) + '） + 创新分 ' + fmt(T.tech) + ' / ' + fmt(T.bonusMax) + '</div>' +
-      '<div class="star-row">' + [1, 2, 3].map(function (i) {
-        return '<span class="star' + (T.star >= i ? ' on' : '') + '">★</span>';
+      '<div class="star-row" id="indStarRow">' + [1, 2, 3].map(function (i) {
+        return '<span class="star' + (LV.rank >= i ? ' on' : '') + '">★</span>';
       }).join('') + '</div>' +
-      '<div style="margin-top:10px;text-align:center"><span class="pill ' + (T.star ? 'gold' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray'))) + '">' + esc(IO.levelStars(T.starLabel)) + '</span></div></div>';
+      '<div style="margin-top:10px;text-align:center"><span id="indHomeStarPill" class="pill ' + (LV.rank ? 'gold' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray'))) + '">' + esc(LV.disp) + '</span></div></div>';
     h += '<div class="divider"></div>';
     var pg = progressStatsInd(st);
     var pgDone = pg.done;
@@ -142,7 +143,7 @@
     /* 表 1 */
     h += '<div class="card"><div class="card-hd"><h2>表 1　项目自评得分情况</h2>' +
       '<span class="sub">GB/T 50878-2013 规划设计阶段</span><span class="spacer"></span>' +
-      '<span class="pill ' + (T.star ? 'gold' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray'))) + '">当前自评 ' + fmt(T.total) + ' 分 · ' + esc(IO.levelStars(T.starLabel)) + '</span></div>' +
+      '<span id="indT1Pill" class="pill ' + (LV.rank ? 'gold' : (T.requiredState === 'fail' ? 'red' : (T.requiredState === 'pending' ? 'gold' : 'gray'))) + '">当前自评 ' + fmt(T.total) + ' 分 · ' + esc(LV.disp) + '</span></div>' +
       '<div class="card-bd"><div class="ev-p" style="line-height:1.95">' + esc(META.summary || '') + '</div>' +
       '<div class="scroll-x"><table class="tbl ind-t1-tbl"><thead><tr><th>章节</th>' +
       CHS.map(function (c) {
@@ -160,7 +161,7 @@
           (isCh ? ' <span style="font-size:10.5px;color:var(--ink-3)">/ ' + fmt(T.chEff[c.code] != null ? T.chEff[c.code] : c.eff) + '</span>' : ' <span style="font-size:10.5px;color:var(--ink-3)">附加分</span>') + '</td>';
       }).join('') + '</tr>' +
       '<tr class="total"><td>折算后得分<br>创新分 / 总得分</td><td colspan="' + CHS.length + '" class="num" style="font-size:14px">' +
-      fmt(T.converted) + '　+　' + fmt(T.tech) + '　=　<b>' + fmt(T.total) + '</b>　　自评星级：' + esc(IO.levelStars(T.starLabel)) + '</td></tr>' +
+      fmt(T.converted) + '　+　' + fmt(T.tech) + '　=　<b>' + fmt(T.total) + '</b>　　<span id="indT1Star">自评星级：' + esc(LV.disp) + '</span></td></tr>' +
       '</tbody></table></div>' +
       '<div class="ev-p" style="margin-top:10px">折算后得分 = 参评条文自评得分合计 ' + fmt(T.earned) + ' ÷ 参评条文满分合计 ' + fmt(T.denom) + ' × 100 = ' + fmt(T.converted) + '；总分 = ' + fmt(T.converted) + ' + ' + fmt(T.tech) + ' = ' + fmt(T.total) + '。</div>' +
       '</div></div>';

@@ -478,6 +478,7 @@ module.exports = async function (ctx) {
     vm.runInNewContext(fs.readFileSync(path.join(indDir, 'data.js'), 'utf8'), sb86);
     const D86 = sb86.window.GB_DATA;
     const I86 = require(path.join(indDir, 'report-io-ind.js'));
+    const ST86 = require(path.join(indDir, 'ind-state.js'));
     const R86 = require(path.join(indDir, 'rules.js'));
     const cs86 = D86.clauses;
     const basic86 = cs86.filter(c => c.type === 'basic');
@@ -595,7 +596,8 @@ module.exports = async function (ctx) {
     const sLvStarIn86 = fullState86(); sLvStarIn86.project.level = '★★';
     const sLvAuto86 = fullState86(); sLvAuto86.project.level = '';
     const fillsLvAuto86 = I86.buildFills(sLvAuto86, D86);
-    /* 手填三星级只是建设目标，不能覆盖 0 分/11 条必达分待确认时的“星级待确认” */
+    /* 导出星级一律以项目自评等级 project.level 为准（与国标导出口径一致）；
+       未选择时星级留空，不拿核算结果兜底；手选三星级即使 0 分/必达分待确认也按 ★★★ 导出 */
     const sZeroTarget86 = I86.emptyState(); sZeroTarget86.project.level = '三星级';
     const fillsZeroT86 = I86.buildFills(sZeroTarget86, D86);
     const szZeroT86 = I86.buildShenzhenData(sZeroTarget86, D86);
@@ -604,27 +606,28 @@ module.exports = async function (ctx) {
       I86.normalizeState(sLv86).project.level === '二星级' &&
       I86.normalizeState(sLvStarIn86).project.level === '二星级' &&
       I86.parseGbr(I86.serializeState(sLv86)).state.project.level === '二星级' &&
-      fillsLv86.some(f => f.t === 'paraByText' && f.v === '自评星级：★★★') &&
-      fillsLv86.some(f => f.t === 'text' && f.l === D86.meta.loc.t1.star && f.v === '★★★') &&
-      szLv86.project.targetRank === 2 && szLv86.project.starText === '★★★' && szLv86.summary.starText === '★★★' &&
-      semLv86.project.level === '三星级' && semLv86.summary.starLabel === '三星级' && semLv86.summary.finalStar === 3 &&
-      fillsLvAuto86.some(f => f.t === 'paraByText' && f.v === '自评星级：★★★') &&
-      fillsLvAuto86.some(f => f.t === 'text' && f.l === D86.meta.loc.t1.star && f.v === '★★★') &&
-      fillsZeroT86.some(f => f.t === 'paraByText' && f.v === '自评星级：星级待确认') &&
-      fillsZeroT86.some(f => f.t === 'text' && f.l === D86.meta.loc.t1.star && f.v === '星级待确认') &&
-      !fillsZeroT86.some(f => /★★★/.test(String(f.v || ''))) &&
-      szZeroT86.project.targetRank === 3 && szZeroT86.project.starText === '星级待确认' && szZeroT86.summary.starText === '星级待确认' &&
-      semZeroT86.project.level === '星级待确认' && semZeroT86.summary.starLabel === '星级待确认' && semZeroT86.summary.finalStar === 0 &&
-      !/★★★/.test(JSON.stringify(semZeroT86));
+      fillsLv86.some(f => f.t === 'paraByText' && f.v === '自评星级：★★') &&
+      fillsLv86.some(f => f.t === 'text' && f.l === D86.meta.loc.t1.star && f.v === '★★') &&
+      szLv86.project.targetRank === 2 && szLv86.project.starText === '★★' && szLv86.summary.starText === '★★' &&
+      semLv86.project.level === '二星级' && semLv86.summary.starLabel === '二星级' && semLv86.summary.finalStar === 2 &&
+      fillsLvAuto86.some(f => f.t === 'paraByText' && f.v === '自评星级：') &&
+      fillsLvAuto86.some(f => f.t === 'text' && f.l === D86.meta.loc.t1.star && f.v === '') &&
+      !fillsLvAuto86.some(f => /[★]|星级待确认|三星级/.test(String(f.v || ''))) &&
+      fillsZeroT86.some(f => f.t === 'paraByText' && f.v === '自评星级：★★★') &&
+      fillsZeroT86.some(f => f.t === 'text' && f.l === D86.meta.loc.t1.star && f.v === '★★★') &&
+      !fillsZeroT86.some(f => /星级待确认/.test(String(f.v || ''))) &&
+      szZeroT86.project.targetRank === 3 && szZeroT86.project.starText === '★★★' && szZeroT86.summary.starText === '★★★' &&
+      semZeroT86.project.level === '三星级' && semZeroT86.summary.starLabel === '三星级' && semZeroT86.summary.finalStar === 3;
     const sAtt86 = fullState86(); sAtt86.c['6.1.4'] = { att: '废水计算书\n环评批复' };
     const fillsAtt86 = I86.buildFills(sAtt86, D86);
     const activeAttMiss86 = D86.clauses.filter(c => c.type !== 'basic' && !c.preNo && ((c.materials && c.materials.length) || c.attRows))
       .filter(c => !D86.meta.loc.clauses[c.id] || D86.meta.loc.clauses[c.id].att == null).map(c => c.id);
+    const fillAtt86 = fillsAtt86.find(f => f.t === 'cellAttRows' && f.l === 960) || {};
     const attFillOk86 = D86.meta.loc.clauses['6.1.4'].att === 960 && activeAttMiss86.length === 0 &&
-      fillsAtt86.some(f => f.t === 'cellAll' && f.l === 960 && f.v === '1 废水计算书\n2 环评批复');
+      Array.isArray(fillAtt86.rows) && fillAtt86.rows.join('\n') === '1 废水计算书\n2 环评批复';
     const sAttGap86 = fullState86(); sAttGap86.c['6.1.4'] = { att: '2025 年检测报告\n\n废水计算书' };
-    const fillAttGap86 = I86.buildFills(sAttGap86, D86).find(f => f.t === 'cellAll' && f.l === 960) || {};
-    const attGapOk86 = fillAttGap86.v === '1 2025 年检测报告\n3 废水计算书';
+    const fillAttGap86 = I86.buildFills(sAttGap86, D86).find(f => f.t === 'cellAttRows' && f.l === 960) || {};
+    const attGapOk86 = Array.isArray(fillAttGap86.rows) && fillAttGap86.rows.join('\n') === '1 2025 年检测报告\n2\n3 废水计算书';
     const sBonus86 = I86.emptyState(); sBonus86.c['11.0.1'] = { score: 4 };
     const c11b86 = I86.chapterStat(sBonus86, D86, '11'); const TBonus86 = I86.totals(sBonus86, D86);
     const bonusChOk = Math.abs(c11b86.earned - 4) < 1e-9 && Math.abs(c11b86.bonus - 4) < 1e-9 &&
@@ -636,11 +639,13 @@ module.exports = async function (ctx) {
     const fZero413_86 = I86.buildFills(sZeroOpt86, D86).filter(x => x.l === loc413s || x.l === D86.meta.loc.clauses['4.1.3'].ov);
     const sBasicF = I86.emptyState(); sBasicF.basic = { ev: 'EV86', att: 'AT86' };
     const fBasic86 = I86.buildFills(sBasicF, D86);
+    const fillAttBasic86 = fBasic86.find(x => x.l === 64) || {};
     const pendingFillOk = fBlank86.some(x => x.l === loc411s && x.v === '待确认') &&
       fBlank413_86.length === 2 && fBlank413_86.every(x => x.v === '') &&
       fZero413_86.length === 2 && fZero413_86.every(x => x.v === '0') &&
       fBasic86.filter(x => x.l === 63).length === 1 && fBasic86.filter(x => x.l === 64).length === 1 &&
-      (fBasic86.find(x => x.l === 63) || {}).v === 'EV86' && (fBasic86.find(x => x.l === 64) || {}).v === '1 AT86';
+      (fBasic86.find(x => x.l === 63) || {}).v === 'EV86' &&
+      Array.isArray(fillAttBasic86.rows) && fillAttBasic86.rows.join('\n') === '1 AT86';
     const rL86 = R86.recognize('景观绿化用水非传统水源利用率60%。', D86);
     const rP86 = R86.recognize('生产用水采用非传统水源利用率90%。', D86);
     const rN1 = R86.recognize('厂界环境噪声达标，未超标。', D86);
@@ -687,7 +692,58 @@ module.exports = async function (ctx) {
     report('GB/T 50878 标准包：122 条数据/分值口径/选项一致性/计分与必达分/本地识别规则/压缩包协议',
       !!(manOk86 && tplOk86 && dataOk86 && emptyScoreOk && pendingPartialOk && fullOk && lowOk && failOk && naOk && ch10Ok && recOk86 && fillOnlyOk86 && protoOk86 && lvFillOk86 && attFillOk86 && attGapOk86 && bonusChOk && pendingFillOk && ruleSepOk),
       JSON.stringify({ manOk86, tplOk86, dataOk86, emptyScoreOk, pendingPartialOk, fullOk, lowOk, failOk, naOk, ch10Ok, recOk86, fillOnlyOk86, protoOk86, lvFillOk86, attFillOk86, attGapOk86, activeAttMiss86, bonusChOk, pendingFillOk, ruleSepOk, ruleFix13Ok, fieldMid86, fieldEnd86, optBad86: optBad86.slice(0, 6), exEmpty86: exEmpty86.slice(0, 6), locCl86, T0: T0.total, TPart86: TPart86.requiredPending.length, TFull: TFull.total }));
+    /* 手填自由文本单字段上限：与国标一致 50000 字，项目字段/基本规定/条文评价及材料落盘裁剪；
+       项目效果图 data URL 不属于手填文本，不能被截断 */
+    const capMax86 = ST86.FREE_TEXT_MAX;
+    const capBig86 = new Array(capMax86 + 124).join('字');
+    const capScene86 = 'data:image/jpeg;base64,' + new Array(capMax86 + 200).join('A');
+    const capSrc86 = { project: { name: capBig86, builder: capBig86, partner: capBig86, level: '一星级', sceneImg: capScene86 },
+      basic: { ev: capBig86, att: capBig86 },
+      c: { '6.1.4': { ev: capBig86, att: capBig86, src: capBig86 } } };
+    const capSt86 = ST86.normalizeState(capSrc86, D86);
+    const capSt61486 = capSt86.c['6.1.4'];
+    const capBase86Ok = capMax86 === 50000 && capSt86.project.name.length === capMax86 &&
+      capSt86.project.builder.length === capMax86 && capSt86.project.partner.length === capMax86 &&
+      capSt86.project.sceneImg === capScene86 && capSt86.basic.ev.length === capMax86 && capSt86.basic.att.length === capMax86 &&
+      capSt61486.ev.length === capMax86 && capSt61486.att.length === capMax86 && capSt61486.src.length === capMax86;
+    report('GB/T 50878 手填自由文本单字段上限 50000 字：项目/基本规定/条文落盘裁剪，效果图 data URL 保持完整',
+      capBase86Ok, JSON.stringify({ max: capMax86, name: capSt86.project.name.length, sceneLen: capSt86.project.sceneImg.length,
+        basicEv: capSt86.basic.ev.length, basicAtt: capSt86.basic.att.length, cEv: capSt61486.ev.length, cAtt: capSt61486.att.length, cSrc: capSt61486.src.length }));
   } catch (e) { report('GB/T 50878 标准包数据/计分/规则回归', false, String(e && e.stack || e)); }
+
+  /* 86b. 工业星级阈值等值边界：恰好 40/55/70 达级，低于 0.1 不提前升档（用最小合成数据直测 totals） */
+  try {
+    const SC86B = require(path.join(ROOT, 'app', 'standards', 'gb50878-2013', 'report-io-ind.js'));
+    const data86b = { clauses: [
+      { id: 'req', ch: '4', type: 'score', scoreMax: 10, options: ['0', '10'], required: 10 },
+      { id: 'flex', ch: '4', type: 'score', scoreMax: 90, options: ['0', '29.9', '30', '44.9', '45', '59.9', '60', '90'] },
+      { id: 'bonus', ch: '11', type: 'bonus', scoreMax: 10, options: ['0', '10'] }
+    ] };
+    const mkState86b = function (flexScore) {
+      const st = SC86B.emptyState();
+      st.c.req = { score: 10 };
+      st.c.flex = { score: flexScore };
+      return st;
+    };
+    const cases86b = [
+      { flex: 29.9, total: 39.9, star: 0, label: '未达星级' },
+      { flex: 30, total: 40, star: 1, label: '一星级' },
+      { flex: 44.9, total: 54.9, star: 1, label: '一星级' },
+      { flex: 45, total: 55, star: 2, label: '二星级' },
+      { flex: 59.9, total: 69.9, star: 2, label: '二星级' },
+      { flex: 60, total: 70, star: 3, label: '三星级' }
+    ];
+    const got86b = cases86b.map(function (c) {
+      const t = SC86B.totals(mkState86b(c.flex), data86b);
+      return { flex: c.flex, total: t.total, star: t.star, label: t.starLabel, reqOk: t.requiredOk };
+    });
+    const boundary86bOk = got86b.every(function (g, i) {
+      const c = cases86b[i];
+      return g.reqOk === true && g.total === c.total && g.star === c.star && g.label === c.label;
+    });
+    report('GB/T 50878 星级阈值等值边界：恰好 40/55/70 分达一/二/三星级，低 0.1 分不提前升档',
+      boundary86bOk, JSON.stringify(got86b));
+  } catch (e) { report('GB/T 50878 星级阈值边界回归', false, String(e && e.stack || e)); }
 
   /* 87-88. 工业规范窗口：界面渲染/得分选择/条文说明/导出填充 + 模板实际填充后回读往返 */
   let w86 = null;
@@ -813,6 +869,23 @@ module.exports = async function (ctx) {
     })()`);
     report('GB/T 50878 项目基本信息：建设单位名称对齐国标标签与多行列表（＋加行/✕删行、状态按行保存）',
       !!(builderUi86 && builderUi86.ok), JSON.stringify(builderUi86));
+    /* 手填字段超长输入：多行参与单位输入框粘贴超 50000 字应截断并提示，不撑大状态 */
+    const capUi86 = await exec86(`(function(){
+      var ST = window.GBIndState;
+      var max = ST.FREE_TEXT_MAX;
+      var big = new Array(max + 124).join('字');
+      var el = document.querySelector('.mf-list[data-mf="partner"] input');
+      if (!el) return { err: 'no partner input', max: max };
+      el.value = big; el.dispatchEvent(new Event('input', { bubbles: true }));
+      var st = window.GBIndApp.getDocs()[window.GBIndApp.getActive()].state;
+      var out = { max: max, ui: el.value.length, stored: String(st.project.partner || '').length,
+        toast: (document.getElementById('toast') || {}).textContent || '' };
+      el.value = '参与单位甲'; el.dispatchEvent(new Event('input', { bubbles: true }));
+      return out;
+    })()`);
+    report('GB/T 50878 参与单位超长粘贴截断到 50000 字并提示，状态与界面同步',
+      !!(capUi86 && !capUi86.err && capUi86.max === 50000 && capUi86.ui === 50000 && capUi86.stored === 50000 &&
+        /50000/.test(capUi86.toast || '') && /截断/.test(capUi86.toast || '')), JSON.stringify(capUi86));
     /* 章节页：表内选择 4.1.1 得分 */
     await exec86(`(function(){ var el=document.querySelector('[data-p="name"]'); el.value='测试工业项目'; el.dispatchEvent(new Event('input',{bubbles:true})); location.hash='#/c/4'; return true; })()`);
     await new Promise(r => setTimeout(r, 180));
@@ -1010,11 +1083,11 @@ module.exports = async function (ctx) {
       var st2=window.GBIndApp.getDocs()[window.GBIndApp.getActive()].state;
       return { has:!!sel, label:label||'', opts:opts, optTexts:optTexts, lv1:lv1, hint1:hint1, syncText:syncText, topTxt:topTxt, t1Txt:t1Txt, hasSync:hasSync, lv2:st2.project.level, hint2:(document.getElementById('gradeHint')||{}).textContent||'', selVal:sel?sel.value:'' };
     })()`);
-    const lvUiOk86 = lvUi86.has && lvUi86.label === '建设目标星级' && lvUi86.opts.join('|') === '|一星级|二星级|三星级' &&
+    const lvUiOk86 = lvUi86.has && lvUi86.label === '项目自评等级' && lvUi86.opts.join('|') === '|一星级|二星级|三星级' &&
       lvUi86.optTexts === '— 请选择 —|★|★★|★★★' &&
-      lvUi86.lv1 === '二星级' && /自评星级：★★★/.test(lvUi86.hint1 || '') && /建设目标：★★/.test(lvUi86.hint1 || '') && lvUi86.hasSync === true &&
-      lvUi86.syncText === '采用★★★' && /★★★/.test(lvUi86.topTxt || '') && /自评星级：★★★/.test(lvUi86.t1Txt || '') &&
-      lvUi86.lv2 === '三星级' && lvUi86.selVal === '三星级' && /自评星级：★★★（与建设目标一致）/.test(lvUi86.hint2 || '');
+      lvUi86.lv1 === '二星级' && /项目自评等级「★★」与按当前数据核算结果「★★★」不一致/.test(lvUi86.hint1 || '') && /导出将按所选项目自评等级「★★」填写/.test(lvUi86.hint1 || '') && lvUi86.hasSync === true &&
+      lvUi86.syncText === '采用★★★' && /★★/.test(lvUi86.topTxt || '') && !/★★★/.test(lvUi86.topTxt || '') && /自评星级：★★/.test(lvUi86.t1Txt || '') &&
+      lvUi86.lv2 === '三星级' && lvUi86.selVal === '三星级' && /项目自评等级：★★★（与核算结果一致）/.test(lvUi86.hint2 || '');
     let cap86 = null;
     mocks.exportIndMock = (payload) => { cap86 = payload; return { ok: false, canceled: true }; };
     await new Promise(r => setTimeout(r, 100));
@@ -1031,7 +1104,7 @@ module.exports = async function (ctx) {
       await new Promise(r => setTimeout(r, 260));
     }
     mocks.exportIndMock = null;
-    function hasFill86(l, v) { return !!(cap86 && cap86.fills || []).some(f => f && (f.t === 'text' || f.t === 'cellAll') && f.l === l && String(f.v) === String(v)); }
+    function hasFill86(l, v) { return !!(cap86 && cap86.fills || []).some(f => f && ((f.t === 'text' || f.t === 'cellAll') && f.l === l && String(f.v) === String(v) || f.t === 'cellAttRows' && f.l === l && Array.isArray(f.rows) && f.rows.join('\n') === String(v))); }
     const fillsOk86 = !!(cap86 && cap86.fills && cap86.fills.length > 100) &&
       pre86 && pre86.hidden === false && /提醒/.test(pre86.title || '') && pre86.goHidden === false &&
       pre86.goText === '忽略提醒，仍然导出' && pre86.backText === '返回修改' &&
@@ -1040,7 +1113,7 @@ module.exports = async function (ctx) {
       hasFill86(61, '★★★') && hasFill86(142, '—') && hasFill86(195, '0.7') && hasFill86(187, '1 满足要求') &&
       hasFill86(63, '1 基本规定评价要点') && hasFill86(64, '1 2025 基本规定材料') &&
       hasFill86(196, '1 2025 设计说明及图纸\n2 规划许可证（已修改）') &&
-      hasFill86(960, '1 废水计算书\n3 2025 年检测报告\n4 环评批复') &&
+      hasFill86(960, '1 废水计算书\n2\n3 2025 年检测报告\n4 环评批复') &&
       !(cap86.fills || []).some(f => f && /不应导出/.test(String(f.v || ''))) &&
       (cap86.fills || []).some(f => f && f.t === 'paraByText' && f.v === '自评星级：★★★') &&
       !(cap86.fills || []).some(f => f && f.t === 'paraByText' && /三星级/.test(String(f.v || '')));
@@ -1392,7 +1465,7 @@ module.exports = async function (ctx) {
       })()`);
       const clear13Ok = clear13 && clear13.afterInput && clear13.afterInput.ev === '人工要点' && clear13.afterInput.src == null && clear13.afterInput.aEv === false && clear13.afterInput.aScore === false &&
         clear13.autoKept === true && clear13.sessHash === '#/c/4.1.1' && clear13.sessScroll === 137;
-      /* 声明星级低于计算值提醒、高于计算值报错 */
+      /* 项目自评等级与核算结果不一致时只提醒，不阻断导出；导出仍按所选等级 */
       const grade13 = await exec86(`(function(){
         var docs=window.GBIndApp.getDocs(), a=window.GBIndApp.getActive(), d=docs[a];
         d.state=JSON.parse(JSON.stringify(docs[0].state));
@@ -1409,7 +1482,7 @@ module.exports = async function (ctx) {
         document.getElementById('btnCheck').click();
         var highTxt=pre?pre.innerText:'';
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        return { low: /建设目标星级「★★」低于按当前数据可达到的「★★★」/.test(lowTxt), high: /建设目标星级「★★★」高于/.test(highTxt) };
+        return { low: /项目自评等级「★★」与按当前数据核算结果「★★★」不一致/.test(lowTxt), high: /项目自评等级「★★★」与按当前数据核算结果「/.test(highTxt) };
       })()`);
       const grade13Ok = grade13 && grade13.low === true && grade13.high === true;
       const src13 = ['ind-app.js', 'ind-import.js']
@@ -1520,6 +1593,7 @@ module.exports = async function (ctx) {
        绿色专篇及语义数据中必须保留全部行与 attNos 对齐，不能在 normalizeState 时被静默删行 */
     try {
       const rb15 = await exec86(`(function(){
+        try {
         var IO=window.GB_IND_IO, D=window.GB_DATA;
         var att='总平面图\\n总平面图\\n首层平面图\\n屋面平面图\\n设计说明';
         var nos=['A-01','B-02','A1','B1','C-01'];
@@ -1535,7 +1609,7 @@ module.exports = async function (ctx) {
         var sem=IO.buildSemantic(st,D,'self');
         var semSz=IO.buildSemantic(st,D,'shenzhen');
         var sz=IO.buildShenzhenData(st,D);
-        function attFill(list){ var out=[]; (list||[]).forEach(function(f){ if(f&&f.t==='cellAll'&&/总平面图/.test(f.v||'')) out.push(f.v); }); return out; }
+        function attFill(list){ var out=[]; (list||[]).forEach(function(f){ if(f&&f.t==='cellAttRows'&&f.rows&&/总平面图/.test(f.rows.join('\\n'))) out.push(f.rows.join('\\n')); }); return out; }
         var stAdd=IO.emptyState();
         stAdd.basic.att='已有材料\\n'; stAdd.basic.attCount=2; stAdd.basic.attNos=['1','2'];
         var nAdd=IO.normalizeState(stAdd);
@@ -1549,6 +1623,7 @@ module.exports = async function (ctx) {
           szSem: semSz.clauses['4.1.1'] ? semSz.clauses['4.1.1'].materials : [],
           addBasic: nAdd.basic
         };
+        } catch (e15in) { return { __err: String(e15in && e15in.stack || e15in) }; }
       })()`);
       const att15 = ['总平面图', '总平面图', '首层平面图', '屋面平面图', '设计说明'];
       const nos15 = ['A-01', 'B-02', 'A1', 'B1', 'C-01'];
@@ -1557,14 +1632,14 @@ module.exports = async function (ctx) {
       const sameState15 = (o) => !!(o && o.att === att15.join('\n') && o.attCount === 5 && sameArr15(o.attNos, nos15));
       const sameMats15 = (a) => Array.isArray(a) && a.length === 5 && a[0] === '总平面图' && a[1] === '总平面图' && a[2] === '首层平面图';
       const sameFill15 = (a) => Array.isArray(a) && a.length === 2 && a[0] === expFill15 && a[1] === expFill15;
-      const attPreserveOk15 = rb15 && sameState15(rb15.normBasic) && sameState15(rb15.normClause) &&
+      const attPreserveOk15 = !!(rb15 && !rb15.__err && sameState15(rb15.normBasic) && sameState15(rb15.normClause) &&
         rb15.pgOk && sameState15(rb15.pgBasic) && sameState15(rb15.pgClause) &&
         sameFill15(rb15.fills) && sameMats15(rb15.semBasic) && sameMats15(rb15.semClause) &&
         sameMats15(rb15.szBasic) && sameMats15(rb15.szSem) &&
-        rb15.addBasic && rb15.addBasic.att === '已有材料\n' && rb15.addBasic.attCount === 2 && rb15.addBasic.attNos.length === 2;
+        rb15.addBasic && rb15.addBasic.att === '已有材料\n' && rb15.addBasic.attCount === 2 && rb15.addBasic.attNos.length === 2);
       report('GB/T 50878 同名证明材料保护：不同编号的同行材料在保存/回读/自评估导出/绿色专篇/语义数据中全部保留且 attNos 对齐',
         !!attPreserveOk15,
-        JSON.stringify({ attPreserveOk15, normBasic: rb15.normBasic, pgBasic: rb15.pgBasic, fills: rb15.fills,
+        JSON.stringify({ attPreserveOk15, err: rb15 && rb15.__err, normBasic: rb15.normBasic, pgBasic: rb15.pgBasic, fills: rb15.fills,
           semBasic: rb15.semBasic, szBasic: rb15.szBasic, addBasic: rb15.addBasic }));
     } catch (e15) { report('GB/T 50878 同名证明材料保护回归', false, String(e15 && e15.stack || e15)); }
 
@@ -1678,8 +1753,9 @@ module.exports = async function (ctx) {
         JSON.stringify({ pickClosedOk16, pickSwitchOk16, rb16 }));
     } catch (e16) { report('GB/T 50878 效果图异步写入保护回归', false, String(e16 && e16.stack || e16)); }
 
-    /* 89e 工业版自评星级核算优先：项目 0 分、11 条必达分待确认时手填“三星级”只能作为建设目标，
-       封面/表1/绿色专篇汇总/自定义模板的最终等级必须用核算结果“星级待确认”，不能写成 ★★★/三星级 */
+    /* 89e 工业版导出等级以项目自评等级优先（与国标一致）：项目 0 分、11 条必达分待确认时
+       手选“三星级”也必须按 ★★★/三星级导出封面、表 1、绿色专篇汇总、自定义模板；
+       按当前数据核算出的“星级待确认”只作界面/导出前检查提示，不覆盖用户选择 */
     const tmp89e = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-ind-level89e-'));
     try {
       const vm89e = require('vm');
@@ -1701,21 +1777,20 @@ module.exports = async function (ctx) {
       const semSz89e = I89e.buildSemantic(st89e, D89e, 'shenzhen');
       const fillsOk89e = T89e.total === 0 && T89e.requiredState === 'pending' && T89e.requiredPending.length === 11 &&
         T89e.star === 0 && T89e.starLabel === '星级待确认' &&
-        fills89e.some(f => f.t === 'paraByText' && f.v === '自评星级：星级待确认') &&
-        fills89e.some(f => f.t === 'text' && f.l === D89e.meta.loc.t1.star && f.v === '星级待确认') &&
-        !/★★★/.test(JSON.stringify(fills89e));
-      const dataOk89e = sz89e.project.targetRank === 3 && sz89e.project.starText === '星级待确认' &&
-        sz89e.summary.starText === '星级待确认' &&
-        semSelf89e.project.level === '星级待确认' && semSelf89e.summary.starLabel === '星级待确认' && semSelf89e.summary.finalStar === 0 &&
-        semSz89e.project.level === '星级待确认' && semSz89e.summary.starLabel === '星级待确认' && semSz89e.summary.finalStar === 0 &&
-        !/★★★/.test(JSON.stringify(semSelf89e)) && !/★★★/.test(JSON.stringify(semSz89e));
+        fills89e.some(f => f.t === 'paraByText' && f.v === '自评星级：★★★') &&
+        fills89e.some(f => f.t === 'text' && f.l === D89e.meta.loc.t1.star && f.v === '★★★') &&
+        !fills89e.some(f => /星级待确认/.test(String(f.v || '')));
+      const dataOk89e = sz89e.project.targetRank === 3 && sz89e.project.starText === '★★★' &&
+        sz89e.summary.starText === '★★★' &&
+        semSelf89e.project.level === '三星级' && semSelf89e.summary.starLabel === '三星级' && semSelf89e.summary.finalStar === 3 &&
+        semSz89e.project.level === '三星级' && semSz89e.summary.starLabel === '三星级' && semSz89e.summary.finalStar === 3;
       const outOfficial89e = path.join(tmp89e, 'ind-level-official.docx');
       const fillRes89e = await DE89e.fillTemplate(path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx'), fills89e, outOfficial89e);
       const zip89e = await JSZip89e.loadAsync(fs.readFileSync(outOfficial89e));
       const xmlOfficial89e = await zip89e.file('word/document.xml').async('string');
       const docText89e = (xmlOfficial89e.match(/<w:t[^>]*>[\s\S]*?<\/w:t>/g) || []).map(s => s.replace(/<[^>]+>/g, '')).join('');
       const officialWordOk89e = fillRes89e && fillRes89e.filled > 100 &&
-        docText89e.indexOf('自评星级：星级待确认') >= 0 && docText89e.indexOf('自评星级：★★★') < 0;
+        docText89e.indexOf('自评星级：★★★') >= 0 && docText89e.indexOf('自评星级：星级待确认') < 0;
       const tplXml89e = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
         '<w:p><w:r><w:t xml:space="preserve">自评星级：{{自评星级}}</w:t></w:r></w:p>' +
@@ -1729,9 +1804,9 @@ module.exports = async function (ctx) {
       const zipOut89e = await JSZip89e.loadAsync(customRes89e.buf);
       const xmlCustom89e = await zipOut89e.file('word/document.xml').async('string');
       const customText89e = (xmlCustom89e.match(/<w:t[^>]*>[\s\S]*?<\/w:t>/g) || []).map(s => s.replace(/<[^>]+>/g, '')).join('');
-      const customTplOk89e = customRes89e.stats.placeholders === 3 && customText89e.indexOf('自评星级：星级待确认') >= 0 &&
-        customText89e.indexOf('星级：星级待确认') >= 0 && customText89e.indexOf('三星级') < 0 && customText89e.indexOf('★★★') < 0;
-      /* 历史报告写着 ★★★ 但分数为空/待确认时，回读摘要的星级也必须显示核算结果“星级待确认” */
+      const customTplOk89e = customRes89e.stats.placeholders === 3 && customText89e.indexOf('自评星级：三星级') >= 0 &&
+        customText89e.indexOf('星级：三星级') >= 0 && customText89e.indexOf('星级待确认') < 0;
+      /* 历史报告写着 ★★★ 且分数为空/待确认时，回读仍保留报告上写的项目自评等级“三星级”，不拿核算结果覆盖 */
       const prPdf89e = I89e.parsePdfText('绿色工业建筑设计标识申报\n申报项目名称：手填等级回归项目\n自评星级：★★★\n总分 0', D89e);
       const xml89e = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
         '<w:p><w:r><w:t>申报项目名称：手填等级回归项目</w:t></w:r></w:p>' +
@@ -1740,15 +1815,15 @@ module.exports = async function (ctx) {
         var r=window.GB_IND_IO.parseDocxXml(xml, window.GB_DATA);
         return { ok:!!(r&&r.ok), level:r&&r.state&&r.state.project&&r.state.project.level, star:r&&r.summary&&r.summary.starLabel };
       })(${JSON.stringify(xml89e)})`);
-      const readbackOk89e = !!(prPdf89e && prPdf89e.ok && prPdf89e.state.project.level === '三星级' && prPdf89e.summary.starLabel === '星级待确认' &&
-        prDocx89e && prDocx89e.ok && prDocx89e.level === '三星级' && prDocx89e.star === '星级待确认');
-      report('GB/T 50878 自评星级核算优先：0 分且必达分待确认时手填三星级不覆盖封面/表1/绿色专篇/自定义模板/回读摘要最终等级',
+      const readbackOk89e = !!(prPdf89e && prPdf89e.ok && prPdf89e.state.project.level === '三星级' && prPdf89e.summary.starLabel === '三星级' &&
+        prDocx89e && prDocx89e.ok && prDocx89e.level === '三星级' && prDocx89e.star === '三星级');
+      report('GB/T 50878 导出等级以项目自评等级为准：0 分且必达分待确认时手选三星级在封面/表1/绿色专篇/自定义模板/回读均按三星级',
         !!(fillsOk89e && dataOk89e && officialWordOk89e && customTplOk89e && readbackOk89e),
         JSON.stringify({ fillsOk89e, dataOk89e, officialWordOk89e, customTplOk89e, readbackOk89e, T: { total: T89e.total, starLabel: T89e.starLabel, requiredState: T89e.requiredState },
           sz: { targetRank: sz89e.project.targetRank, starText: sz89e.project.starText, sumStar: sz89e.summary.starText },
           sem: { level: semSelf89e.project.level, starLabel: semSelf89e.summary.starLabel, finalStar: semSelf89e.summary.finalStar },
           officialText: docText89e.slice(0, 300), customText: customText89e, prDocx89e }));
-    } catch (e17) { report('GB/T 50878 自评星级核算优先回归', false, String(e17 && e17.stack || e17)); }
+    } catch (e17) { report('GB/T 50878 项目自评等级导出优先回归', false, String(e17 && e17.stack || e17)); }
     finally { try { fs.rmSync(tmp89e, { recursive: true, force: true }); } catch (e0) { } }
 
     /* 89g 工业版材料新增/删除空行：界面行数、att 文本行数、attCount 与 attNos 必须一致，
@@ -1843,7 +1918,7 @@ module.exports = async function (ctx) {
         st.project.name='材料编号回归项目';
         st.c['6.1.4']={att:'废水计算书\\n环评批复\\n验收报告', attNos:['1','A1','B2']};
         var fills=IO.buildFills(st,D), target=null;
-        (fills||[]).forEach(function(f){ if(f&&f.t==='cellAll'&&/A1 环评批复/.test(String(f.v||''))) target=String(f.v); });
+        (fills||[]).forEach(function(f){ if(f&&f.t==='cellAttRows'&&/A1 环评批复/.test((f.rows||[]).join('\\n'))) target=(f.rows||[]).join('\\n'); });
         return { fills:fills, target:target };
       })()`);
       const tmp89h = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-attno-'));
@@ -1861,7 +1936,7 @@ module.exports = async function (ctx) {
           if(!r||!r.ok) return {ok:false,error:r&&r.error};
           var a=r.state.c['6.1.4']||{};
           var fills2=IO.buildFills(r.state,D), re=null;
-          (fills2||[]).forEach(function(f){ if(f&&f.t==='cellAll'&&/环评批复/.test(String(f.v||''))) re=String(f.v); });
+          (fills2||[]).forEach(function(f){ if(f&&f.t==='cellAttRows'&&/环评批复/.test((f.rows||[]).join('\\n'))) re=(f.rows||[]).join('\\n'); });
           return {ok:true, filled:${Number(fillWrap89h && fillWrap89h.filled || 0)}, att:a.att||'', nos:a.attNos||[], re:re, warn:(r.warnings||[]).slice(0,2)};
         })(${JSON.stringify(xml89h)})`);
       } finally { try { fs.rmSync(tmp89h, { recursive: true, force: true }); } catch (e0) { } }
@@ -1882,7 +1957,7 @@ module.exports = async function (ctx) {
         if(!r||!r.ok) return {ok:false,error:r&&r.error};
         var o=r.state.c['4.1.1']||{};
         var fills=IO.buildFills(r.state,D), re=null;
-        (fills||[]).forEach(function(f){ if(f&&f.t==='cellAll'&&/环评批复/.test(String(f.v||''))) re=String(f.v); });
+        (fills||[]).forEach(function(f){ if(f&&f.t==='cellAttRows'&&/环评批复/.test((f.rows||[]).join('\\n'))) re=(f.rows||[]).join('\\n'); });
         return {ok:true, att:o.att||'', nos:o.attNos||[], score:o.score, re:re, warn:(r.warnings||[]).slice(0,2)};
       })(${JSON.stringify(pdfText89h)})`);
       const expWord89h = '1 废水计算书\nA1 环评批复\nB2 验收报告';
@@ -2767,6 +2842,57 @@ module.exports = async function (ctx) {
     report('50878 实际提交材料/评价要点导出对齐回归', false, String(e88b && e88b.stack || e88b));
   }
 
+  /* 88c. 50878 实际提交材料框保留模板预留段/行高/边框：空行保留模板序号，超模板只克隆有内容的行，
+     软件多出来的空白占位行不追加；回读不把仅有序号的空行当材料 */
+  try {
+    const eng88c = require('../../desktop/docx-engine.js');
+    const JSZip88c = require('../../desktop/lib/jszip.min.js');
+    const sb88c = { window: {} };
+    new Function('window', fs.readFileSync(path.join(ROOT, 'app', 'standards', 'gb50878-2013', 'data.js'), 'utf8'))(sb88c.window);
+    const D88c = sb88c.window.GB_DATA;
+    const I88c = require(path.join(ROOT, 'app', 'standards', 'gb50878-2013', 'report-io-ind.js'));
+    const st88c = I88c.emptyState();
+    st88c.project.name = '材料框模板保留回归';
+    st88c.basic = { att: '基本材料一\n\n基本材料三\n第四项\n第五项\n第六项\n第七项\n第八项', attCount: 15 };
+    st88c.c['4.4.4'] = {};
+    st88c.c['4.4.7'] = { att: '光伏报告\n节能报告\n地勘报告\n\n', attCount: 5 };
+    st88c.c['4.1.1'] = { att: Array.from({ length: 10 }, function (_, i) { return '材料' + (i + 1); }).join('\n') };
+    const tpl88c = path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx');
+    const out88c = path.join(PROFILE, 'ind-att-rows.docx');
+    await eng88c.fillTemplate(tpl88c, I88c.buildFills(st88c, D88c), out88c);
+    const zo88c = await JSZip88c.loadAsync(fs.readFileSync(out88c));
+    const ox88c = await zo88c.file('word/document.xml').async('string');
+    const zt88c = await JSZip88c.loadAsync(fs.readFileSync(tpl88c));
+    const tx88c = await zt88c.file('word/document.xml').async('string');
+    const tc88c = eng88c.indexCells(tx88c);
+    const oc88c = eng88c.indexCells(ox88c);
+    function cellInfo88c(xml, cells, loc) {
+      const r = cells[loc]; const cell = r ? xml.slice(r[0], r[1]) : '';
+      const ps = cell.match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || [];
+      const texts = ps.map(function (p) { return p.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(); });
+      const rs = cell ? xml.lastIndexOf('<w:tr', r[0]) : -1;
+      const trSeg = rs >= 0 ? xml.slice(rs, r[0]) : '';
+      return { n: ps.length, texts: texts, sdt: /<w:sdt\b/.test(cell), ph: /单击此处|点击填写/.test(cell),
+        border: /<w:tcBorders>/.test(cell), trPr: (trSeg.match(/<w:trPr>[\s\S]*?<\/w:trPr>/) || [''])[0] };
+    }
+    const b88c = cellInfo88c(ox88c, oc88c, D88c.meta.loc.basic.att);
+    const c444_88c = cellInfo88c(ox88c, oc88c, D88c.meta.loc.clauses['4.4.4'].att);
+    const c447_88c = cellInfo88c(ox88c, oc88c, D88c.meta.loc.clauses['4.4.7'].att);
+    const c411_88c = cellInfo88c(ox88c, oc88c, D88c.meta.loc.clauses['4.1.1'].att);
+    const tb88c = cellInfo88c(tx88c, tc88c, D88c.meta.loc.basic.att);
+    const ok88c = b88c.n === 13 && b88c.border && !b88c.sdt && !b88c.ph &&
+      b88c.texts.join('|') === ['1 基本材料一', '2', '3 基本材料三', '4 第四项', '5 第五项', '6 第六项', '7 第七项', '8 第八项', '9', '10', '11', '12', '13'].join('|') &&
+      b88c.trPr === tb88c.trPr &&
+      c444_88c.n === 6 && c444_88c.texts.join('|') === '1|2|3|4|5|6' && c444_88c.border && !c444_88c.sdt &&
+      c447_88c.n === 5 && c447_88c.texts.join('|') === '1 光伏报告|2 节能报告|3 地勘报告|4|5' &&
+      c411_88c.n === 10 && c411_88c.texts[9] === '10 材料10';
+    report('50878 实际提交材料框保留模板预留段/行高/边框：空行保留模板序号、软件多余空白行不追加、超模板只克隆有内容行',
+      !!ok88c,
+      JSON.stringify({ ok88c, basic: b88c, c444: c444_88c, c447: c447_88c, c411: c411_88c }));
+  } catch (e88c) {
+    report('50878 实际提交材料框模板预留段回归', false, String(e88c && e88c.stack || e88c));
+  }
+
   /* 90. 50878 配套能力：说明自动备份恢复、更新入口/标题/版本徽标、证明材料汇总表、识别预览/进度/冲突/撤销 */
   let w90 = null;
   try {
@@ -2805,6 +2931,9 @@ module.exports = async function (ctx) {
     ipcMain.handle('read-docs', readHandler90);
     mocks.exportIndMaterialsMock = (payload) => { capMat90 = payload || {}; return { ok: true, path: 'C:/tmp/测试工业项目-实际提交材料汇总表.docx', dir: 'C:/tmp' }; };
     mocks.exportIndShenzhenMock = (payload) => { capSz90 = payload || {}; return { ok: true, path: 'C:/tmp/测试工业项目-绿色专篇-工业建筑（设计阶段）.docx', dir: 'C:/tmp', stats: { clausesFilled: 2, proofsTicked: 1 } }; };
+    /* 本用例固定使用 v1.0.0 / 已打包的更新信息桩，不依赖前一个套件遗留的 handler */
+    try { ipcMain.removeHandler('update:info'); } catch (e91i) { }
+    ipcMain.handle('update:info', async () => ({ ok: true, version: '1.0.0', packaged: true, cfg: { mode: 'github', owner: '', repo: '' } }));
 
     w90 = new BrowserWindow({
       show: false, width: 1280, height: 900,
@@ -2943,9 +3072,10 @@ module.exports = async function (ctx) {
         basicN:bc.length, basicM:bc[0]?a.clauses[bc[0].id].measure:'', basicMats:bc[bc.length-1]?a.clauses[bc[bc.length-1].id].materials:'',
         bonusKind:bonus.id?(a.clauses[bonus.id]||{}).kind:'', preNoKind:pre.id?(a.clauses[pre.id]||{}).kind:'' };
     })()`);
+    /* 绿色专篇（工业建筑·设计阶段）：语义等级/绿色专篇星级按项目自评等级 project.level 输出 */
     const semOk90 = !!(sem90 && sem90.name === '测试工业项目' && sem90.builder === '工业建设单位' &&
-      sem90.partners === '工业参与单位A\n工业参与单位B' && sem90.level === '星级待确认' && sem90.sumStar === '星级待确认' && sem90.sumFinal === 0 &&
-      sem90.szTarget === 2 && sem90.szStar === '星级待确认' && sem90.szSumStar === '星级待确认' && sem90.q > 0 &&
+      sem90.partners === '工业参与单位A\n工业参与单位B' && sem90.level === '二星级' && sem90.sumStar === '二星级' && sem90.sumFinal === 2 &&
+      sem90.szTarget === 2 && sem90.szStar === '★★' && sem90.szSumStar === '★★' && sem90.q > 0 &&
       sem90.stage === '设计阶段' && sem90.szStage === '设计阶段' && sem90.m === '项目位于规划工业园区。' &&
       Array.isArray(sem90.mats) && sem90.mats[0] === '规划管理部门提供的标准地块规划现状图' && sem90.sc === '0.7' &&
       sem90.basicN === 6 && sem90.basicM === '基本规定共享评价要点' &&
@@ -3026,7 +3156,80 @@ module.exports = async function (ctx) {
     await new Promise(r => setTimeout(r, 340));
     const allDone90 = await exec90(`(function(){
       var p=document.getElementById('expPick'), d=document.getElementById('expDone');
-      return { pickHidden: !!(p && p.hidden), doneOpen: !!(d && !d.hidden), body: (document.getElementById('expDoneBody') || {}).innerText || '', sum: (document.getElementById('expDoneSum') || {}).textContent || '' };
+      return { pickHidden: !!(p && p.hidden), doneOpen: !!(d && !d.hidden), body: (document.getElementById('expDoneBody') || {}).innerText || '', sum: (document.getElementById('expDoneSum') || {}).textContent || '', tip: (document.getElementById('expDoneTip') || {}).textContent || '' };
+    })()`);
+    await exec90(`(function(){ var b=document.getElementById('expDoneClose'); if(b) b.click(); return true; })()`);
+
+    /* 工业一起导出部分成功：完成面板必须同时列出成功文件与未完成文件及原因，且只能打开成功文件 */
+    async function runAllIndCase90(makeRes) {
+      mocks.exportIndAllMock = (payload) => Promise.resolve(typeof makeRes === 'function' ? makeRes(payload) : makeRes);
+      await exec90(`(function(){ document.getElementById('btnReport').click(); var m=document.querySelector('#exportMenu [data-export="all"]'); if(m) m.click(); return !!(m && m.style.display !== 'none'); })()`);
+      await new Promise(r => setTimeout(r, 220));
+      await exec90(`(function(){ var pre=document.getElementById('pre'), go=document.getElementById('preGo'); if(pre && !pre.hidden && go && go.style.display !== 'none'){ go.click(); return true; } return false; })()`);
+      await new Promise(r => setTimeout(r, 360));
+      const clicked = await exec90(`(function(){ var ok=document.getElementById('expOk'); if(ok && !ok.disabled){ ok.click(); return true; } return false; })()`);
+      await new Promise(r => setTimeout(r, 320));
+      const view = await exec90(`(function(){
+        var p=document.getElementById('expPick'), d=document.getElementById('expDone'), body=document.getElementById('expDoneBody');
+        return { pickHidden: !!(p && p.hidden), doneOpen: !!(d && !d.hidden), body: (body && body.innerText) || '',
+          sum: (document.getElementById('expDoneSum') || {}).textContent || '',
+          tip: (document.getElementById('expDoneTip') || {}).textContent || '',
+          toast: (document.getElementById('toast') || {}).textContent || '',
+          openBtns: Array.prototype.map.call(document.querySelectorAll('#expDoneBody [data-exp-open]'), function(b){ return b.getAttribute('data-exp-open') || ''; }),
+          warn: ((document.querySelector('#expDoneBody .exp-done-warn') || {}).innerText) || '' };
+      })()`);
+      return Object.assign({ clicked: clicked }, view);
+    }
+    const partialFail90 = await runAllIndCase90(function (payload) {
+      var d = payload.dir || outDirAll90;
+      return { ok: false, partial: true, dir: d, error: '文件被占用，无法写入', files: [
+        { kind: 'self', ok: true, path: path.join(d, '测试工业项目-绿色工业建筑自评估报告.docx') },
+        { kind: 'shenzhen', ok: false, path: path.join(d, '测试工业项目-绿色专篇-工业建筑（设计阶段）.docx'), error: '文件被占用，无法写入' }
+      ] };
+    });
+    await exec90(`(function(){ var b=document.getElementById('expDoneClose'); if(b) b.click(); return true; })()`);
+    const partialCancel90 = await runAllIndCase90(function (payload) {
+      var d = payload.dir || outDirAll90;
+      return { ok: false, partial: true, dir: d, error: '已取消导出', files: [
+        { kind: 'self', ok: true, path: path.join(d, '测试工业项目-绿色工业建筑自评估报告.docx') },
+        { kind: 'shenzhen', ok: false, canceled: true, path: path.join(d, '测试工业项目-绿色专篇-工业建筑（设计阶段）.docx'), error: '已取消导出' }
+      ] };
+    });
+    await exec90(`(function(){ var b=document.getElementById('expDoneClose'); if(b) b.click(); return true; })()`);
+    const allFail90 = await runAllIndCase90(function (payload) {
+      var d = payload.dir || outDirAll90;
+      return { ok: false, dir: d, error: '文件被占用，无法写入', files: [
+        { kind: 'self', ok: false, path: path.join(d, '测试工业项目-绿色工业建筑自评估报告.docx'), error: '文件被占用，无法写入' },
+        { kind: 'shenzhen', ok: false, path: path.join(d, '测试工业项目-绿色专篇-工业建筑（设计阶段）.docx'), error: '模板写入失败' }
+      ] };
+    });
+    await exec90(`(function(){ var b=document.getElementById('expCancel'); if(b) b.click(); return true; })()`);
+    await new Promise(r => setTimeout(r, 100));
+    const allCancel90 = await runAllIndCase90(function (payload) {
+      var d = payload.dir || outDirAll90;
+      return { ok: false, canceled: true, dir: d, files: [
+        { kind: 'self', ok: false, canceled: true, path: path.join(d, '测试工业项目-绿色工业建筑自评估报告.docx'), error: '已取消导出' },
+        { kind: 'shenzhen', ok: false, canceled: true, path: path.join(d, '测试工业项目-绿色专篇-工业建筑（设计阶段）.docx'), error: '已取消导出' }
+      ] };
+    });
+    await exec90(`(function(){ var b=document.getElementById('expCancel'); if(b) b.click(); return true; })()`);
+    await new Promise(r => setTimeout(r, 100));
+    /* 旧版无目录选择器的回退导出同样要展示未完成项 */
+    mocks.exportIndAllMock = function () {
+      return Promise.resolve({ ok: false, partial: true, dir: outDirAll90, error: '旧路径写入失败', files: [
+        { kind: 'self', ok: true, path: path.join(outDirAll90, '旧路径-自评估报告.docx') },
+        { kind: 'shenzhen', ok: false, path: path.join(outDirAll90, '旧路径-绿色专篇.docx'), error: '旧路径写入失败' }
+      ] });
+    };
+    await exec90(`(function(){ window.GBIndApp.expExportAllLegacyInd(); return true; })()`);
+    await new Promise(r => setTimeout(r, 260));
+    const legacyPartial90 = await exec90(`(function(){
+      var d=document.getElementById('expDone'), body=document.getElementById('expDoneBody');
+      return { doneOpen: !!(d && !d.hidden), body: (body && body.innerText) || '',
+        sum: (document.getElementById('expDoneSum') || {}).textContent || '',
+        tip: (document.getElementById('expDoneTip') || {}).textContent || '',
+        openBtns: Array.prototype.map.call(document.querySelectorAll('#expDoneBody [data-exp-open]'), function(b){ return b.getAttribute('data-exp-open') || ''; }),
+        warn: ((document.querySelector('#expDoneBody .exp-done-warn') || {}).innerText) || '' };
     })()`);
     await exec90(`(function(){ var b=document.getElementById('expDoneClose'); if(b) b.click(); return true; })()`);
     mocks.exportListMock = null; mocks.exportIndAllMock = null;
@@ -3044,8 +3247,38 @@ module.exports = async function (ctx) {
       allItems90[1].data && allItems90[1].data.project && allItems90[1].data.project.name === '测试工业项目' &&
       allItems90[1].fileName === '测试工业项目-绿色专篇-工业建筑（设计阶段）.docx' &&
       allDone90 && allDone90.pickHidden === true && allDone90.doneOpen === true && allDone90.sum === '已导出 2 份' &&
+      allDone90.tip === '文件已保存到本机' &&
       /测试工业项目-绿色工业建筑自评估报告\.docx/.test(allDone90.body || '') &&
       /测试工业项目-绿色专篇-工业建筑（设计阶段）\.docx/.test(allDone90.body || ''));
+    const expectSelfPath90 = path.join(outDirAll90, '测试工业项目-绿色工业建筑自评估报告.docx');
+    const expectSzPath90 = path.join(outDirAll90, '测试工业项目-绿色专篇-工业建筑（设计阶段）.docx');
+    const partialFailOk90 = !!(partialFail90 && partialFail90.clicked && partialFail90.pickHidden && partialFail90.doneOpen &&
+      partialFail90.sum === '已导出 1 份，未导出 1 份' && partialFail90.tip === '成功 1 份，其余未导出' &&
+      partialFail90.openBtns && partialFail90.openBtns.length === 1 && partialFail90.openBtns[0] === expectSelfPath90 &&
+      partialFail90.openBtns.indexOf(expectSzPath90) < 0 &&
+      /测试工业项目-绿色专篇-工业建筑（设计阶段）\.docx/.test(partialFail90.warn || '') &&
+      /文件被占用，无法写入/.test(partialFail90.warn || '') &&
+      /测试工业项目-绿色工业建筑自评估报告\.docx/.test(partialFail90.body || ''));
+    const partialCancelOk90 = !!(partialCancel90 && partialCancel90.clicked && partialCancel90.pickHidden && partialCancel90.doneOpen &&
+      partialCancel90.sum === '已导出 1 份，未导出 1 份' && partialCancel90.tip === '成功 1 份，其余未导出' &&
+      partialCancel90.openBtns && partialCancel90.openBtns.length === 1 && partialCancel90.openBtns[0] === expectSelfPath90 &&
+      partialCancel90.openBtns.indexOf(expectSzPath90) < 0 &&
+      /测试工业项目-绿色专篇-工业建筑（设计阶段）\.docx/.test(partialCancel90.warn || '') &&
+      /已取消导出/.test(partialCancel90.warn || ''));
+    const allFailOk90 = !!(allFail90 && allFail90.clicked && allFail90.pickHidden === false && allFail90.doneOpen === false &&
+      /一起导出失败/.test(allFail90.toast || '') && /文件被占用，无法写入/.test(allFail90.toast || '') &&
+      /模板写入失败/.test(allFail90.toast || '') &&
+      /测试工业项目-绿色工业建筑自评估报告\.docx/.test(allFail90.toast || '') &&
+      /测试工业项目-绿色专篇-工业建筑（设计阶段）\.docx/.test(allFail90.toast || ''));
+    const allCancelOk90 = !!(allCancel90 && allCancel90.clicked && allCancel90.pickHidden === false && allCancel90.doneOpen === false &&
+      /已取消导出，未生成任何文件/.test(allCancel90.toast || ''));
+    const legacyPartialOk90 = !!(legacyPartial90 && legacyPartial90.doneOpen && legacyPartial90.sum === '已导出 1 份，未导出 1 份' &&
+      legacyPartial90.tip === '成功 1 份，其余未导出' &&
+      legacyPartial90.openBtns && legacyPartial90.openBtns.length === 1 &&
+      legacyPartial90.openBtns[0] === path.join(outDirAll90, '旧路径-自评估报告.docx') &&
+      /旧路径-绿色专篇\.docx/.test(legacyPartial90.warn || '') && /旧路径写入失败/.test(legacyPartial90.warn || '') &&
+      /旧路径-自评估报告\.docx/.test(legacyPartial90.body || ''));
+    const partialAllOk90 = !!(partialFailOk90 && partialCancelOk90 && allFailOk90 && allCancelOk90 && legacyPartialOk90);
 
     /* 工业窗口顶栏「模板」：与国标一致的模板库弹窗，可上传/切换/删除，不再触发识别文件 */
     await exec90(`document.getElementById('btnNew').click(); true`);
@@ -3089,6 +3322,50 @@ module.exports = async function (ctx) {
     await exec90(`(function(){ var b=document.getElementById('tplX'); if(b) b.click(); return true; })()`);
     const modalClosed90 = await exec90(`document.getElementById('tplMg').hidden`);
 
+    /* 工业版主导航与无 href 面包屑：键盘可聚焦、Enter 生效并同步 aria-current */
+    await exec90(`location.hash='#/'; true`);
+    await new Promise(r => setTimeout(r, 300));
+    const indNavA11y90 = await exec90(`(function(){
+      var nav=document.getElementById('nav'), links=Array.prototype.slice.call(nav.querySelectorAll('a')), on=nav.querySelector('a.on');
+      return { n:links.length, allHref: links.length>0 && links.every(function(a){ return !!a.getAttribute('href') && a.getAttribute('href') === a.getAttribute('data-go') && a.tabIndex >= 0; }),
+        activeCurrent: on ? on.getAttribute('aria-current') : '', activeGo: on ? on.getAttribute('data-go') : '' };
+    })()`);
+    const indNavFocus90 = await exec90(`(function(){
+      var a=document.querySelector('#nav a[data-go="#/c/4"]');
+      if(!a) return { ok:false };
+      a.focus();
+      return { ok:document.activeElement===a, href:a.getAttribute('href'), ti:a.tabIndex };
+    })()`);
+    w90.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    w90.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+    await new Promise(r => setTimeout(r, 320));
+    const indNavEnter90 = await exec90(`(function(){
+      var on=document.querySelector('#nav a.on');
+      return { hash:location.hash, activeGo:on?on.getAttribute('data-go'):'', activeCurrent:on?on.getAttribute('aria-current'):'' };
+    })()`);
+    const indCrumbA11y90 = await exec90(`(function(){
+      var a=document.querySelector('.crumb a[data-go="#/"]');
+      if(!a) return { ok:false };
+      a.focus();
+      var ev=new KeyboardEvent('keydown',{ key:'Enter', bubbles:true, cancelable:true });
+      a.dispatchEvent(ev);
+      return { ok:true, ti:a.getAttribute('tabindex'), role:a.getAttribute('role'), focused:document.activeElement===a, prevented:ev.defaultPrevented };
+    })()`);
+    await new Promise(r => setTimeout(r, 280));
+    const indCrumbAfter90 = await exec90(`(function(){
+      var on=document.querySelector('#nav a.on');
+      return { hash:location.hash, activeGo:on?on.getAttribute('data-go'):'', activeCurrent:on?on.getAttribute('aria-current'):'' };
+    })()`);
+    const indNavA11yOk90 = !!(indNavA11y90 && indNavA11y90.n > 0 && indNavA11y90.allHref === true &&
+      indNavA11y90.activeCurrent === 'page' && indNavA11y90.activeGo === '#/' &&
+      indNavFocus90 && indNavFocus90.ok === true && indNavFocus90.href === '#/c/4' && indNavFocus90.ti >= 0 &&
+      indNavEnter90 && indNavEnter90.hash === '#/c/4' && indNavEnter90.activeGo === '#/c/4' && indNavEnter90.activeCurrent === 'page' &&
+      indCrumbA11y90 && indCrumbA11y90.ok === true && indCrumbA11y90.ti === '0' && indCrumbA11y90.role === 'link' &&
+      indCrumbA11y90.focused === true && indCrumbA11y90.prevented === true &&
+      indCrumbAfter90 && indCrumbAfter90.hash === '#/' && indCrumbAfter90.activeGo === '#/' && indCrumbAfter90.activeCurrent === 'page');
+    report('GB/T 50878 主导航与面包屑键盘可达：导航 href 可聚焦、Enter 切章并同步 aria-current，无 href 面包屑补 tabindex/链接语义/Enter 触发',
+      indNavA11yOk90, JSON.stringify({ indNavA11y90, indNavFocus90, indNavEnter90, indCrumbA11y90, indCrumbAfter90 }));
+
     const mainSrc90 = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
     const preloadSrc90 = fs.readFileSync(path.join(ROOT, 'desktop', 'preload.js'), 'utf8');
     const indSrc90 = fs.readFileSync(path.join(ROOT, 'app', 'standards', 'gb50878-2013', 'ind-app.js'), 'utf8');
@@ -3110,11 +3387,11 @@ module.exports = async function (ctx) {
       iaBlock90 && iaBlock90.indexOf("!== 'gb50878-2013'") >= 0 && srcHas(iaBlock90, "ind-shenzhen-engine.js") &&
       srcHas(iaBlock90, "docx-engine.js") && srcHas(iaBlock90, "refreshExportToc") &&
       srcHas(iaBlock90, "template-engine.js") && srcHas(iaBlock90, "activeExportTemplate('self'") && srcHas(iaBlock90, "it.semantic || it.data || {}") &&
-      srcRe(preloadSrc90, /exportIndAll:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('export-ind-all'/) &&
+      srcRe(preloadSrc90, /exportIndAll:\s*\(payload\)\s*=>\s*(?:ipcRenderer\.)?invoke\('export-ind-all'/) &&
       fs.existsSync(path.join(ROOT, 'desktop', 'assets', 'gb50878', 'zhuangpian.docx')) &&
       fs.existsSync(path.join(ROOT, 'desktop', 'ind-shenzhen-engine.js')) &&
-      srcRe(preloadSrc90, /exportIndMaterials:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('export-ind-materials'/) &&
-      srcRe(preloadSrc90, /exportIndShenzhen:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('export-ind-shenzhen'/) &&
+      srcRe(preloadSrc90, /exportIndMaterials:\s*\(payload\)\s*=>\s*(?:ipcRenderer\.)?invoke\('export-ind-materials'/) &&
+      srcRe(preloadSrc90, /exportIndShenzhen:\s*\(payload\)\s*=>\s*(?:ipcRenderer\.)?invoke\('export-ind-shenzhen'/) &&
       srcHas(indSrc90, "if (TEST_HOOKS) window.__openUpdateInd = openUpdateInd") && srcHas(indSrc90, "function buildIndHelpHtml") &&
       srcHas(indSrc90, "GBApi.backupList") && srcHas(indSrc90, "data-bak") && srcHas(indMat90, "exportIndMaterials") &&
       srcHas(indSrc90, "exportIndShenzhen") && srcHas(indSrc90, "buildShenzhenData") &&
@@ -3155,12 +3432,14 @@ module.exports = async function (ctx) {
       upSz90 && upSz90.kind === 'shenzhen' && upSz90.aiChoice === 'local');
 
     report('GB/T 50878 配套能力：说明自动备份恢复、更新入口/菜单/标题/版本徽标、工业绿色专篇与一起导出（2 份）、模板库上传切换',
-      !!(staticOk90 && updOk90 && helpOk90 && szOk90 && allOk90 && semOk90 && recOk90),
+      !!(staticOk90 && updOk90 && helpOk90 && szOk90 && allOk90 && partialAllOk90 && semOk90 && recOk90),
       JSON.stringify({ staticOk90, updOk90, base90, updOpen90, updCtrl90, updMenu90, titleAfter90,
         helpOk90, help90: help90 && { open: help90.open, rows: help90.rows, firstBak: help90.firstBak, firstDir: help90.firstDir, text: (help90.text || '').slice(0, 160) },
         openDirPayload90, restored90, restorePayload90: restorePayload90 && { id: restorePayload90.id, openPaths: restorePayload90.openPaths }, routed90,
         szOk90, capSz90: capSz90 && { fileName: capSz90.fileName, data: capSz90.data && { project: capSz90.data.project, summary: capSz90.data.summary, clauses: capSz90.data.clauses } }, expDone90,
         allOk90, allPick90, allDone90, allItems90: allItems90.map(function (x) { return { kind: x.kind, fileName: x.fileName, hasFills: !!(x.fills && x.fills.length), hasData: !!(x.data && x.data.project) }; }), capAll90: capAll90 && { dir: capAll90.dir, conflictMode: capAll90.conflictMode },
+        partialAllOk90, partialFailOk90, partialCancelOk90, allFailOk90, allCancelOk90, legacyPartialOk90,
+        partialFail90, partialCancel90, allFail90, allCancel90, legacyPartial90,
         semOk90, sem90, recOk90, modal90, szTab90, upSelf90, upSz90, modalClosed90 }));
   } catch (e90) {
     report('GB/T 50878 配套能力回归', false, String(e90 && e90.stack || e90));
@@ -3353,7 +3632,7 @@ module.exports = async function (ctx) {
       fills93.some(function (f) { return f && f.t === 'text' && f.v === '○'; }) &&
       fills93.some(function (f) { return f && f.l === loc413_93 && f.v === ''; }) &&
       fills93.some(function (f) { return f && f.l === loc414_93 && f.v === '0'; }) &&
-      fills93.some(function (f) { return f && f.t === 'cellAll' && f.v === '1.1 废水计算书\n2 环评批复'; });
+      fills93.some(function (f) { return f && f.t === 'cellAttRows' && Array.isArray(f.rows) && f.rows.join('\n') === '1.1 废水计算书\n2 环评批复'; });
 
     const tpl93 = path.join(ROOT, 'desktop', 'assets', 'gb50878', 'template.docx');
     const out93 = path.join(tmp93, 'out93.docx');
@@ -3485,9 +3764,9 @@ module.exports = async function (ctx) {
       }) &&
       rowSelf93b[8] === fmt93b(T93b.earned) && rowDesign93b[8] === fmt93b(T93b.designNA) && rowProj93b[8] === fmt93b(T93b.projectNA) &&
       rowConv93b[1] === fmt93b(T93b.converted) && rowConv93b[3] === fmt93b(T93b.tech) &&
-      rowTotal93b[1] === fmt93b(T93b.total) && rowTotal93b[3] === '星级待确认');
+      rowTotal93b[1] === fmt93b(T93b.total) && rowTotal93b[3] === '★★');
     const projOk93b = data93b.project.name === '工业专篇回归项目' && data93b.project.targetRank === 2 &&
-      data93b.project.starText === '星级待确认' && data93b.summary.starText === '星级待确认' &&
+      data93b.project.starText === '★★' && data93b.summary.starText === '★★' &&
       Array.isArray(data93b.clauses['4.1.1'].materials) && data93b.clauses['4.1.1'].materials[0] === '规划管理部门提供的标准地块规划现状图' &&
       /^1\.项目名称：工业专篇回归项目$/.test((ps93b.filter(function (p) { return /^1\.项目名称/.test(E93b._test.segText(p).trim()); })[0] ? E93b._test.segText(ps93b.filter(function (p) { return /^1\.项目名称/.test(E93b._test.segText(p).trim()); })[0]).trim() : ''));
     const fillOk93b = !!(stats93b && stats93b.project === 2 && stats93b.scoreTable === true && stats93b.clausesFilled === 3 &&
@@ -3503,13 +3782,15 @@ module.exports = async function (ctx) {
       text93b.indexOf('技术措施说明：（应说明外门、外窗、幕墙气密性及开启方式）') >= 0 &&
       text93b.indexOf('3.1.1 说明工业企业的建设区位应符合国家批准的区域发展规划和产业发展规划要求。') >= 0 &&
       text93b.indexOf('（一）一般规定') >= 0);
-    /* 未填写星级/得分时不应误勾选建设目标 */
+    /* 未填写星级/得分时不应误勾选建设目标，专篇星级留空 */
     const st2_93b = I93b.emptyState();
     st2_93b.project.name = '空目标项目';
-    const res2_93b = await E93b.fillBuffer(fs.readFileSync(tpl93b), I93b.buildShenzhenData(st2_93b, D93b));
+    const data2_93b = I93b.buildShenzhenData(st2_93b, D93b);
+    const res2_93b = await E93b.fillBuffer(fs.readFileSync(tpl93b), data2_93b);
     const zip2_93b = await Z93b.loadZipSafe(res2_93b.buf, Z93b.LIMITS.REPORT);
     const xml2_93b = await zip2_93b.file('word/document.xml').async('string');
     const emptyOk93b = res2_93b.stats.project === 1 && res2_93b.stats.clausesFilled === 0 && (srcMatch(xml2_93b, /w:char="F0FE"/g) || []).length === 0 &&
+      data2_93b.project.starText === '' && data2_93b.summary.starText === '' &&
       E93b._test.segText(xml2_93b).indexOf('1.项目名称：空目标项目') >= 0;
     report('GB/T 50878 工业绿色专篇：项目名称/星级、得分汇总表、技术措施说明与证明材料按自评估内容填充，模板固定文字保留，导出关闭修订模式',
       !!(projOk93b && scoreOk93b && fillOk93b && emptyOk93b && revOk93b),
@@ -3713,6 +3994,7 @@ module.exports = async function (ctx) {
     })()`);
     const ok90 = !!(rMigr90 && /旧项目已按新版规则迁移/.test(rMigr90.oldToast) &&
       /顶层存档结构/.test(rMigr90.oldToast) && /★/.test(rMigr90.oldToast) && /三星级/.test(rMigr90.oldToast) &&
+      /项目自评等级“★★★”已统一为“三星级”/.test(rMigr90.oldToast) && !/建设目标星级|目标星级/.test(rMigr90.oldToast) &&
       /toast-info/.test(rMigr90.oldCls) && rMigr90.levelAfter === '三星级' &&
       !/迁移/.test(rMigr90.normalToast) && !/toast-info/.test(rMigr90.normalCls) &&
       rMigr90.sharedCalls > 0 && rMigr90.errorHasName && rMigr90.warnHasBuilder && rMigr90.warnHasScene &&
@@ -3724,6 +4006,441 @@ module.exports = async function (ctx) {
     try { ipcMain.removeHandler('open-project'); } catch (e1) { }
     try { if (wMigr90 && !wMigr90.isDestroyed()) wMigr90.destroy(); } catch (e2) { }
     mocks.winContextMock = null;
+  }
+
+  /* 91. 50878 启动更新提示：发现新版自动弹窗，立即更新走工业更新面板并开始下载 */
+  let wUpd91 = null;
+  try {
+    for (const ch of ['update:info', 'update:check', 'update:download', 'update:apply']) { try { ipcMain.removeHandler(ch); } catch (e0) { } }
+    let dl91 = [];
+    const indStd91 = {
+      id: 'gb50878-2013', name: 'GB/T 50878-2013（绿色工业建筑评价标准）· 设计阶段', shortName: 'GB/T 50878', title: '绿色工业建筑评价标准',
+      scripts: ['standards/gb50878-2013/data.js', 'standards/gb50878-2013/report-io-ind.js', 'standards/gb50878-2013/rules.js'],
+      main: 'standards/gb50878-2013/ind-app.js'
+    };
+    mocks.winContextMock = () => ({ stdId: 'gb50878-2013', wid: 9501, persist: false, defaultSession: true, appVersion: '9.9.9', standard: indStd91 });
+    const found91 = { hasUpdate: true, version: '1.2.2', notes: '工业更新说明', size: 150828704, sha256: 'a'.repeat(64), sig: 'sig-mock', url: 'https://github.com/x/a.zip', assetName: 'green-building-report-1.2.2-win32-x64.zip' };
+    ipcMain.handle('update:info', async () => ({ ok: true, version: '1.2.1', packaged: true, cfg: { mode: 'github', owner: 'nqw1995', repo: 'green-building-report' } }));
+    ipcMain.handle('update:check', async () => ({ ok: true, current: '1.2.1', info: found91 }));
+    ipcMain.handle('update:download', async (_e, info) => { dl91.push(info && info.version); return { ok: false, error: 'mock stop' }; });
+    ipcMain.handle('update:apply', async () => ({ ok: false, error: 'mock stop' }));
+    wUpd91 = new BrowserWindow({
+      show: false, width: 1280, height: 900,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-91-indupdprompt' }
+    });
+    await wUpd91.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1900));
+    const ex91 = code => wUpd91.webContents.executeJavaScript(code, true);
+    const shown91 = await ex91(`(function(){
+      var p=document.getElementById('updPrompt'), g=document.getElementById('updPromptGo'), l=document.getElementById('updPromptLater');
+      return { hidden: p && p.hidden, title: (document.getElementById('updPromptTitle')||{}).textContent||'',
+        cur: (document.getElementById('updPromptCur')||{}).textContent||'',
+        notes: (document.getElementById('updPromptNotes')||{}).textContent||'',
+        later: (l&&l.textContent)||'', go: (g&&g.textContent)||'',
+        active: (document.activeElement&&document.activeElement.id)||'',
+        seenKey: window.GBUpdatePrompt.SEEN_KEY || '',
+        btn: (document.getElementById('btnUpdate')||{}).textContent||'',
+        updHidden: document.getElementById('upd').hidden };
+    })()`);
+    const keys91 = await ex91(`(function(){
+      var ev=new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true,cancelable:true});
+      document.dispatchEvent(ev);
+      return { prevented: ev.defaultPrevented, srchHidden: document.getElementById('srch').hidden };
+    })()`);
+    await ex91(`document.getElementById('updPromptGo').click(); true`);
+    await new Promise(r => setTimeout(r, 240));
+    const go91 = await ex91(`({ promptHidden: document.getElementById('updPrompt').hidden, updHidden: document.getElementById('upd').hidden,
+      status: (document.getElementById('updStatus')||{}).textContent||'',
+      cur: (document.getElementById('updCur')||{}).textContent||'',
+      goHidden: document.getElementById('updGoBtn').hidden, goDisabled: document.getElementById('updGoBtn').disabled })`);
+    /* 工业/国标“忽略此版本”按规范隔离：国标已忽略同一版本不压制工业提示，工业忽略也不改写国标记录 */
+    await ex91(`(function(){ var u=document.getElementById('upd'); if(u) u.hidden=true;
+      localStorage.setItem('gbrpt_update_prompted_v1__gb50378-2024','9.9.9');
+      localStorage.removeItem(window.GBUpdatePrompt.SEEN_KEY); return true; })()`);
+    const cross91 = await ex91(`(function(){
+      var ret=window.GBUpdatePrompt.show({version:'1.2.3',notes:'跨规范隔离',size:1},'1.2.1',function(){});
+      return { ret:ret, hidden:document.getElementById('updPrompt').hidden,
+        title:(document.getElementById('updPromptTitle')||{}).textContent||'',
+        notes:(document.getElementById('updPromptNotes')||{}).textContent||'',
+        key:window.GBUpdatePrompt.SEEN_KEY||'' };
+    })()`);
+    await ex91(`document.getElementById('updPromptIgnore').click(); true`);
+    const crossIgnored91 = await ex91(`({
+      hidden: document.getElementById('updPrompt').hidden,
+      seen50878: localStorage.getItem(window.GBUpdatePrompt.SEEN_KEY)||'',
+      seen50378: localStorage.getItem('gbrpt_update_prompted_v1__gb50378-2024')||''
+    })`);
+    /* 工业窗口离线/更新信息读取失败时也靠窗口上下文本地版本号显示官方版标识 */
+    ipcMain.removeHandler('update:info');
+    ipcMain.handle('update:info', async () => { throw new Error('mock offline'); });
+    await wUpd91.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 900));
+    const offlineBadge91 = await ex91(`(function(){
+      var b=document.getElementById('verBadge');
+      return { hidden:!!(b&&b.hidden), text:(b&&b.textContent)||'', title:(b&&b.title)||'' };
+    })()`).catch(e => ({ err: String(e && e.message || e) }));
+    const ok91 = !!shown91 && shown91.hidden === false &&
+      shown91.title === '发现新版本 v1.2.2' && shown91.cur === '当前版本 v1.2.1' &&
+      /工业更新说明/.test(shown91.notes) && shown91.later === '稍后' && shown91.go === '立即更新' &&
+      shown91.active === 'updPromptLater' && /__gb50878-2013$/.test(shown91.seenKey || '') &&
+      keys91.prevented && keys91.srchHidden === true &&
+      /有新版本/.test(shown91.btn) && shown91.updHidden === true &&
+      go91.promptHidden === true && go91.updHidden === false &&
+      go91.cur === '当前版本 v1.2.1' && /下载失败：mock stop/.test(go91.status) &&
+      dl91.length === 1 && dl91[0] === '1.2.2' && go91.goHidden === false && go91.goDisabled === false &&
+      cross91.ret === true && cross91.hidden === false && cross91.title === '发现新版本 v1.2.3' &&
+      cross91.notes === '跨规范隔离' && /__gb50878-2013$/.test(cross91.key || '') &&
+      crossIgnored91.hidden === true && crossIgnored91.seen50878 === '1.2.3' && crossIgnored91.seen50378 === '9.9.9' &&
+      offlineBadge91 && offlineBadge91.hidden === false && offlineBadge91.text === '官方版 v9.9.9' && /非官方/.test(offlineBadge91.title || '');
+    report('50878 启动更新提示：发现新版自动弹窗，默认焦点稍后且弹窗时拦截 Ctrl+F，立即更新复用工业更新面板并开始下载；忽略记录按规范隔离；离线仍显示官方版标识',
+      ok91, JSON.stringify({ ok91, shown91, keys91, go91, dl91, cross91, crossIgnored91, offlineBadge91 }));
+  } catch (e91) { report('50878 启动更新提示回归', false, String(e91 && e91.stack || e91)); }
+  finally {
+    try { if (wUpd91 && !wUpd91.isDestroyed()) wUpd91.destroy(); } catch (e1) { }
+    for (const ch of ['update:info', 'update:check', 'update:download', 'update:apply']) { try { ipcMain.removeHandler(ch); } catch (e2) { } }
+    mocks.winContextMock = null;
+  }
+
+  /* 92b. 同窗重复打开外部已修改的报告：主进程保留原校验基线，只有真正采用磁盘正文（file:adopt）后才刷新 */
+  try {
+    const mainLockSrc = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
+    const lockStart = mainLockSrc.indexOf('const openFileLocks = new Map();');
+    const lockEnd = mainLockSrc.indexOf('/* ===== 窗口清单', lockStart);
+    const lockChunk = lockStart >= 0 && lockEnd > lockStart ? mainLockSrc.slice(lockStart, lockEnd) : '';
+    const lockApi = lockChunk ? new Function('fs', 'path', 'normPathKey', 'assertLocalPath',
+      lockChunk + '\nreturn { claimOpenFile: claimOpenFile, openFileLocks: openFileLocks, windowFileLocks: windowFileLocks };'
+    )(fs, path, (p) => {
+      let s = path.resolve(String(p || ''));
+      if (process.platform === 'win32') s = s.toLowerCase();
+      return s;
+    }, (p) => path.resolve(String(p || ''))) : null;
+    let lockOk = false, lockDetail = {};
+    if (lockApi) {
+      const lockDir = fs.mkdtempSync(path.join(PROFILE, 'stale-lock-'));
+      const lockFile = path.join(lockDir, '外部修改.gbr');
+      fs.writeFileSync(lockFile, '{"app":"gbrpt","v":1,"project":{"name":"旧版"}}');
+      const stA = fs.statSync(lockFile);
+      const key = process.platform === 'win32' ? path.resolve(lockFile).toLowerCase() : path.resolve(lockFile);
+      const c1 = lockApi.claimOpenFile(1, lockFile, { stamp: { mtimeMs: stA.mtimeMs, size: stA.size } });
+      const baseA = lockApi.openFileLocks.get(key) || {};
+      fs.writeFileSync(lockFile, '{"app":"gbrpt","v":1,"project":{"name":"外部新版"},"extra":"外部改动"}');
+      const future = new Date(Date.now() + 5000);
+      fs.utimesSync(lockFile, future, future);
+      const stB = fs.statSync(lockFile);
+      const c2 = lockApi.claimOpenFile(1, lockFile, { stamp: { mtimeMs: stB.mtimeMs, size: stB.size } });
+      const afterDup = lockApi.openFileLocks.get(key) || {};
+      const preserved = !!(c1.ok && c2.ok && afterDup.mtimeMs === baseA.mtimeMs && afterDup.size === baseA.size &&
+        afterDup.mtimeMs !== stB.mtimeMs && afterDup.size !== stB.size);
+      const c3 = lockApi.claimOpenFile(1, lockFile, { refresh: true, expected: { mtimeMs: baseA.mtimeMs, size: baseA.size } });
+      const afterReject = lockApi.openFileLocks.get(key) || {};
+      const rejected = !!(c3 && c3.ok === false && c3.stale === true && afterReject.mtimeMs === baseA.mtimeMs && afterReject.size === baseA.size);
+      const c4 = lockApi.claimOpenFile(1, lockFile, { refresh: true, expected: { mtimeMs: stB.mtimeMs, size: stB.size } });
+      const afterAdopt = lockApi.openFileLocks.get(key) || {};
+      const adopted = !!(c4 && c4.ok && afterAdopt.mtimeMs === stB.mtimeMs && afterAdopt.size === stB.size);
+      const c5 = lockApi.claimOpenFile(2, lockFile, {});
+      const conflict = !!(c5 && c5.conflict === true);
+      const hasAdoptIpc = mainLockSrc.includes("ipcMain.handle('file:adopt'") &&
+        mainLockSrc.includes('claimOpenFile(e.sender.id, abs, { refresh: true, expected: expected })');
+      const stampCalls = (mainLockSrc.match(/claimOpenFile\(e\.sender\.id,\s*abs,\s*\{\s*stamp:/g) || []).length;
+      const hasStamps = stampCalls >= 2 && mainLockSrc.includes('mtimeMs: rt.mtimeMs, size: rt.size') &&
+        mainLockSrc.includes('return { abs, text, info, mtimeMs: st.mtimeMs, size: st.size }');
+      lockOk = !!(preserved && rejected && adopted && conflict && hasAdoptIpc && hasStamps);
+      lockDetail = { c1, c2, c3, c4, c5, baseA, stB, preserved, rejected, adopted, conflict, hasAdoptIpc, stampCalls, hasStamps };
+      try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch (eL) { }
+    }
+    report('同窗重复打开外部已修改报告：保留原校验基线，未采用新正文不能刷新；file:adopt 校验快照后才刷新基线',
+      lockOk, JSON.stringify(lockDetail));
+  } catch (eLockTest) {
+    report('同窗重复打开外部已修改报告：文件锁基线回归', false, String(eLockTest && eLockTest.stack || eLockTest));
+  }
+
+  /* 92c. GB/T 50378 保存冲突闭环：同窗重开外部已改报告后保存提示冲突，可选重新载入磁盘版本（并刷新基线）或另存为 */
+  let wStale503 = null;
+  try {
+    mocks.winContextMock = null;
+    const gbrPath503s = 'C:/tmp/同窗重开覆盖50378.gbr';
+    const gbrA503s = JSON.stringify({ app: 'gbrpt', v: 1, project: { name: '旧内容50378', type: '住宅建筑' }, c: { '4.1.1': { v: 'y' } }, tech: {}, tx: {}, scene: {}, view: { hash: '#/', scroll: 0 } });
+    const gbrB503s = JSON.stringify({ app: 'gbrpt', v: 1, project: { name: '外部新版50378', type: '住宅建筑' }, c: { '4.1.1': { v: 'n' } }, tech: {}, tx: {}, scene: {}, view: { hash: '#/', scroll: 0 } });
+    const stampB503s = { mtimeMs: 1767268800000, size: Buffer.byteLength(gbrB503s, 'utf8') };
+    const saveCalls503s = [], adoptCalls503s = [];
+    let saveMode503s = 'stale';
+    mocks.saveProjectMock = function (payload) {
+      saveCalls503s.push({ path: payload && payload.path, content: payload && payload.content });
+      if (saveMode503s === 'stale') return { ok: false, stale: true, path: gbrPath503s, error: '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新载入磁盘版本，或使用“另存为”保存到新文件名' };
+      if (saveMode503s === 'cancel') return { ok: false, canceled: true };
+      return { ok: true, path: (payload && payload.path) || gbrPath503s };
+    };
+    mocks.adoptOpenFileMock = function (payload) { adoptCalls503s.push(payload || {}); return { ok: true }; };
+    try { ipcMain.removeHandler('file:read'); } catch (e0) { }
+    ipcMain.handle('file:read', async (_e, fp) => ({ ok: true, path: fp, name: '同窗重开覆盖50378.gbr', content: gbrB503s, mtimeMs: stampB503s.mtimeMs, size: stampB503s.size }));
+    wStale503 = new BrowserWindow({
+      show: false, width: 1280, height: 900,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-stale-50378' }
+    });
+    await wStale503.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 900));
+    const ex503s = (code) => wStale503.webContents.executeJavaScript(code, true);
+    const init503s = await ex503s(`(function(){
+      window.__gbTest.openInto(${JSON.stringify(gbrA503s)}, ${JSON.stringify(gbrPath503s)}, '同窗重开覆盖50378.gbr');
+      return { v: window.__gbSt('4.1.1').v, docs: window.__gbTest.docList() };
+    })()`);
+    const dup503s = await ex503s(`(function(){
+      window.__gbTest.openInto(${JSON.stringify(gbrB503s)}, ${JSON.stringify(gbrPath503s)}, '同窗重开覆盖50378.gbr');
+      return { v: window.__gbSt('4.1.1').v, n: window.__gbTest.docList().length,
+        toast: (document.getElementById('toast') || {}).textContent || '' };
+    })()`);
+    await ex503s(`window.__gbTest.docSave(false); true`);
+    await new Promise(r => setTimeout(r, 300));
+    const dlg503s = await ex503s(`(function(){
+      var d = document.getElementById('staleDlg');
+      return { hidden: d.hidden, title: (document.getElementById('staleTitle') || {}).textContent || '',
+        sum: (document.getElementById('staleSum') || {}).textContent || '',
+        msg: (document.getElementById('staleMsg') || {}).textContent || '',
+        reload: (document.getElementById('staleReload') || {}).textContent || '',
+        saveAs: (document.getElementById('staleSaveAs') || {}).textContent || '' };
+    })()`);
+    await ex503s(`document.getElementById('staleReload').click(); true`);
+    await new Promise(r => setTimeout(r, 450));
+    const reload503s = await ex503s(`(function(){
+      var docs = window.__gbTest.docList(), a = docs[0] || {};
+      return { v: window.__gbSt('4.1.1').v, n: docs.length, dirty: a.dirty, file: a.file || '',
+        dlgHidden: document.getElementById('staleDlg').hidden,
+        toast: (document.getElementById('toast') || {}).textContent || '' };
+    })()`);
+    saveMode503s = 'ok';
+    await ex503s(`window.__gbTest.docSave(false); true`);
+    await new Promise(r => setTimeout(r, 300));
+    const saved503s = saveCalls503s[saveCalls503s.length - 1] || {};
+    await new Promise(r => setTimeout(r, 800));
+    saveMode503s = 'stale';
+    await ex503s(`window.__gbTest.docSave(false); true`);
+    await new Promise(r => setTimeout(r, 250));
+    const dlgAgain503s = await ex503s(`!document.getElementById('staleDlg').hidden`);
+    saveMode503s = 'cancel';
+    await ex503s(`document.getElementById('staleSaveAs').click(); true`);
+    await new Promise(r => setTimeout(r, 250));
+    const saveAsCall503s = saveCalls503s[saveCalls503s.length - 1] || {};
+    const saveAsClosed503s = await ex503s(`document.getElementById('staleDlg').hidden`);
+    const ok503s = !!(init503s && init503s.v === 'y' && init503s.docs.length === 1 &&
+      dup503s && dup503s.v === 'y' && dup503s.n === 1 && /已经打开了/.test(dup503s.toast || '') &&
+      dlg503s && dlg503s.hidden === false && dlg503s.title === '文件已被其他程序修改' &&
+      /同窗重开覆盖50378\.gbr/.test(dlg503s.sum || '') && /重新载入/.test(dlg503s.reload || '') && /另存为/.test(dlg503s.saveAs || '') &&
+      reload503s && reload503s.v === 'n' && reload503s.n === 1 && reload503s.dirty === false &&
+      reload503s.dlgHidden === true && /已重新载入磁盘版本/.test(reload503s.toast || '') &&
+      adoptCalls503s.length === 1 && adoptCalls503s[0].path === gbrPath503s &&
+      adoptCalls503s[0].mtimeMs === stampB503s.mtimeMs && adoptCalls503s[0].size === stampB503s.size &&
+      /"外部新版50378"/.test(String(saved503s.content || '')) && saved503s.path === gbrPath503s &&
+      dlgAgain503s === true && saveAsCall503s.path === null && saveAsClosed503s === true);
+    report('GB/T 50378 保存冲突弹层：同窗重开外部已改报告后保存触发冲突；重新载入磁盘版本并 adopt 基线后可再保存；另存为走新文件路径',
+      ok503s, JSON.stringify({ init503s, dup503s, dlg503s, reload503s, adoptCalls503s, savedPath: saved503s.path, dlgAgain503s, saveAsCallPath: saveAsCall503s.path, saveAsClosed503s }));
+  } catch (e503s) {
+    report('GB/T 50378 保存冲突弹层回归', false, String(e503s && e503s.stack || e503s));
+  } finally {
+    mocks.saveProjectMock = null;
+    mocks.adoptOpenFileMock = null;
+    try { ipcMain.removeHandler('file:read'); } catch (e1) { }
+    try { if (wStale503 && !wStale503.isDestroyed()) wStale503.destroy(); } catch (e2) { }
+    mocks.winContextMock = null;
+  }
+
+  /* 92d. GB/T 50878 保存冲突闭环：同窗重开外部已改报告后保存提示冲突，可选重新载入磁盘版本（并刷新基线）或另存为 */
+  let wStale508 = null;
+  try {
+    const indStdStale = {
+      id: 'gb50878-2013', name: 'GB/T 50878-2013（绿色工业建筑评价标准）· 设计阶段', shortName: 'GB/T 50878', title: '绿色工业建筑评价标准',
+      scripts: ['standards/gb50878-2013/data.js', 'standards/gb50878-2013/report-io-ind.js', 'standards/gb50878-2013/rules.js'],
+      main: 'standards/gb50878-2013/ind-app.js'
+    };
+    mocks.winContextMock = () => ({ stdId: 'gb50878-2013', wid: 9502, persist: true, defaultSession: true, standard: indStdStale });
+    const gbrPath508s = 'C:/tmp/同窗重开覆盖50878.gbr';
+    const gbrA508s = JSON.stringify({ app: 'gbrpt', stdId: 'gb50878-2013', v: 1, state: { project: { name: '旧内容50878', level: '二星级' }, basic: { ev: {}, att: {} }, c: {} } });
+    const gbrB508s = JSON.stringify({ app: 'gbrpt', stdId: 'gb50878-2013', v: 1, state: { project: { name: '外部新版50878', level: '二星级' }, basic: { ev: {}, att: {} }, c: {} } });
+    const stampB508s = { mtimeMs: 1767268800000, size: Buffer.byteLength(gbrB508s, 'utf8') };
+    let openSeq508s = 0;
+    const saveCalls508s = [], adoptCalls508s = [];
+    let saveMode508s = 'stale';
+    try { ipcMain.removeHandler('open-project'); } catch (e0) { }
+    ipcMain.handle('open-project', async () => {
+      const first = openSeq508s++ === 0;
+      return { ok: true, path: gbrPath508s, content: first ? gbrA508s : gbrB508s, mtimeMs: first ? 111 : stampB508s.mtimeMs, size: first ? 111 : stampB508s.size };
+    });
+    try { ipcMain.removeHandler('file:read'); } catch (e0b) { }
+    ipcMain.handle('file:read', async (_e, fp) => ({ ok: true, path: fp, name: '同窗重开覆盖50878.gbr', content: gbrB508s, mtimeMs: stampB508s.mtimeMs, size: stampB508s.size }));
+    mocks.saveProjectMock = function (payload) {
+      saveCalls508s.push({ path: payload && payload.path, content: payload && payload.content });
+      if (saveMode508s === 'stale') return { ok: false, stale: true, path: gbrPath508s, error: '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新载入磁盘版本，或使用“另存为”保存到新文件名' };
+      if (saveMode508s === 'cancel') return { ok: false, canceled: true };
+      return { ok: true, path: (payload && payload.path) || gbrPath508s };
+    };
+    mocks.adoptOpenFileMock = function (payload) { adoptCalls508s.push(payload || {}); return { ok: true }; };
+    wStale508 = new BrowserWindow({
+      show: false, width: 1280, height: 900,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-stale-50878' }
+    });
+    await wStale508.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1100));
+    const ex508s = (code) => wStale508.webContents.executeJavaScript(code, true);
+    await ex508s(`document.getElementById('btnOpen').click(); true`);
+    await new Promise(r => setTimeout(r, 400));
+    const first508s = await ex508s(`(function(){ var d=window.GBIndApp.getDocs()[window.GBIndApp.getActive()]; return { name:(d.state.project||{}).name||'', n:window.GBIndApp.getDocs().length }; })()`);
+    await ex508s(`document.getElementById('btnOpen').click(); true`);
+    await new Promise(r => setTimeout(r, 350));
+    const dup508s = await ex508s(`(function(){ var d=window.GBIndApp.getDocs()[window.GBIndApp.getActive()]; return { name:(d.state.project||{}).name||'', n:window.GBIndApp.getDocs().length, toast:(document.getElementById('toast')||{}).textContent||'' }; })()`);
+    await ex508s(`document.getElementById('btnSave').click(); true`);
+    await new Promise(r => setTimeout(r, 300));
+    const dlg508s = await ex508s(`(function(){
+      var d = document.getElementById('staleDlg');
+      return { hidden: d.hidden, title: (document.getElementById('staleTitle') || {}).textContent || '',
+        sum: (document.getElementById('staleSum') || {}).textContent || '',
+        reload: (document.getElementById('staleReload') || {}).textContent || '',
+        saveAs: (document.getElementById('staleSaveAs') || {}).textContent || '' };
+    })()`);
+    await ex508s(`document.getElementById('staleReload').click(); true`);
+    await new Promise(r => setTimeout(r, 450));
+    const reload508s = await ex508s(`(function(){
+      var docs = window.GBIndApp.getDocs(), d = docs[window.GBIndApp.getActive()] || {};
+      return { name:(d.state && d.state.project && d.state.project.name) || '', n: docs.length, dirty: !!d.dirty,
+        dlgHidden: document.getElementById('staleDlg').hidden,
+        toast: (document.getElementById('toast') || {}).textContent || '' };
+    })()`);
+    saveMode508s = 'ok';
+    await ex508s(`document.getElementById('btnSave').click(); true`);
+    await new Promise(r => setTimeout(r, 300));
+    const saved508s = saveCalls508s[saveCalls508s.length - 1] || {};
+    await new Promise(r => setTimeout(r, 300));
+    saveMode508s = 'stale';
+    await ex508s(`document.getElementById('btnSave').click(); true`);
+    await new Promise(r => setTimeout(r, 250));
+    const dlgAgain508s = await ex508s(`!document.getElementById('staleDlg').hidden`);
+    saveMode508s = 'cancel';
+    await ex508s(`document.getElementById('staleSaveAs').click(); true`);
+    await new Promise(r => setTimeout(r, 250));
+    const saveAsCall508s = saveCalls508s[saveCalls508s.length - 1] || {};
+    const saveAsClosed508s = await ex508s(`document.getElementById('staleDlg').hidden`);
+    const ok508s = !!(first508s && first508s.name === '旧内容50878' && first508s.n === 1 &&
+      dup508s && dup508s.name === '旧内容50878' && dup508s.n === 1 && /已经打开了/.test(dup508s.toast || '') &&
+      dlg508s && dlg508s.hidden === false && dlg508s.title === '文件已被其他程序修改' &&
+      /同窗重开覆盖50878\.gbr/.test(dlg508s.sum || '') && /重新载入/.test(dlg508s.reload || '') && /另存为/.test(dlg508s.saveAs || '') &&
+      reload508s && reload508s.name === '外部新版50878' && reload508s.n === 1 && reload508s.dirty === false &&
+      reload508s.dlgHidden === true && /已重新载入磁盘版本/.test(reload508s.toast || '') &&
+      adoptCalls508s.length === 1 && adoptCalls508s[0].path === gbrPath508s &&
+      adoptCalls508s[0].mtimeMs === stampB508s.mtimeMs && adoptCalls508s[0].size === stampB508s.size &&
+      /"外部新版50878"/.test(String(saved508s.content || '')) && saved508s.path === gbrPath508s &&
+      dlgAgain508s === true && saveAsCall508s.path === null && saveAsClosed508s === true);
+    report('GB/T 50878 保存冲突弹层：同窗重开外部已改报告后保存触发冲突；重新载入磁盘版本并 adopt 基线后可再保存；另存为走新文件路径',
+      ok508s, JSON.stringify({ first508s, dup508s, dlg508s, reload508s, adoptCalls508s, savedPath: saved508s.path, dlgAgain508s, saveAsCallPath: saveAsCall508s.path, saveAsClosed508s }));
+  } catch (e508s) {
+    report('GB/T 50878 保存冲突弹层回归', false, String(e508s && e508s.stack || e508s));
+  } finally {
+    mocks.saveProjectMock = null;
+    mocks.adoptOpenFileMock = null;
+    try { ipcMain.removeHandler('open-project'); } catch (e1) { }
+    try { ipcMain.removeHandler('file:read'); } catch (e2) { }
+    try { if (wStale508 && !wStale508.isDestroyed()) wStale508.destroy(); } catch (e3) { }
+    mocks.winContextMock = null;
+  }
+
+  /* 92e. 另存为写盘失败锁回滚：写盘前不得提前释放原文件 A，临时占位 B 失败后撤销；
+     成功后释放 A 并锁定 B；失败后外部修改 A 仍能按原基线检出冲突 */
+  try {
+    const mainLockSrc2 = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
+    const lockStart2 = mainLockSrc2.indexOf('const openFileLocks = new Map();');
+    const lockEnd2 = mainLockSrc2.indexOf('/* ===== 窗口清单', lockStart2);
+    const lockChunk2 = lockStart2 >= 0 && lockEnd2 > lockStart2 ? mainLockSrc2.slice(lockStart2, lockEnd2) : '';
+    const lockApi2 = lockChunk2 ? new Function('fs', 'path', 'normPathKey', 'assertLocalPath',
+      lockChunk2 + '\nreturn { claimOpenFile: claimOpenFile, stageWindowSaveLocks: stageWindowSaveLocks, openFileLocks: openFileLocks, windowFileLocks: windowFileLocks, releaseWindowLocks: releaseWindowLocks };'
+    )(fs, path, (p) => {
+      let s = path.resolve(String(p || ''));
+      if (process.platform === 'win32') s = s.toLowerCase();
+      return s;
+    }, (p) => path.resolve(String(p || ''))) : null;
+    let txOk = false, txDetail = {};
+    if (lockApi2) {
+      const txDir = fs.mkdtempSync(path.join(PROFILE, 'save-lock-tx-'));
+      try {
+        const keyOf = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+        const A = path.join(txDir, 'A.gbr');
+        const B = path.join(txDir, 'B.gbr');
+        fs.writeFileSync(A, 'A-original');
+        fs.writeFileSync(B, 'B-original');
+        const stA = fs.statSync(A);
+        const cA = lockApi2.claimOpenFile(1, A, { stamp: { mtimeMs: stA.mtimeMs, size: stA.size } });
+        const baseA = Object.assign({}, lockApi2.openFileLocks.get(keyOf(A)) || {});
+        const tx1 = lockApi2.stageWindowSaveLocks(1, [], B);
+        const stagedA = lockApi2.openFileLocks.get(keyOf(A)) || {};
+        const stagedB = lockApi2.openFileLocks.get(keyOf(B)) || {};
+        const duringAConflict = lockApi2.claimOpenFile(2, A, {});
+        const duringBConflict = lockApi2.claimOpenFile(2, B, {});
+        tx1.rollback();
+        const afterFailA = lockApi2.openFileLocks.get(keyOf(A)) || {};
+        const afterFailB = lockApi2.openFileLocks.get(keyOf(B)) || null;
+        const winSetAfterFail = Array.from(lockApi2.windowFileLocks.get(1) || []);
+        const afterFailAConflict = lockApi2.claimOpenFile(2, A, {});
+        const afterFailBOpen = lockApi2.claimOpenFile(2, B, {});
+        lockApi2.releaseWindowLocks(2);
+        fs.writeFileSync(A, 'A-external-changed-longer');
+        const futureTx = new Date(Date.now() + 5000);
+        fs.utimesSync(A, futureTx, futureTx);
+        const staleTry = lockApi2.claimOpenFile(1, A, { refresh: true, expected: { mtimeMs: baseA.mtimeMs, size: baseA.size } });
+        const baselineKept = afterFailA.mtimeMs === baseA.mtimeMs && afterFailA.size === baseA.size &&
+          baseA.mtimeMs === stA.mtimeMs && baseA.size === stA.size &&
+          staleTry && staleTry.ok === false && staleTry.stale === true;
+
+        lockApi2.releaseWindowLocks(1);
+        const A2 = path.join(txDir, 'A2.gbr');
+        const B2 = path.join(txDir, 'B2.gbr');
+        fs.writeFileSync(A2, 'A2-old');
+        const stA2 = fs.statSync(A2);
+        const cA2 = lockApi2.claimOpenFile(1, A2, { stamp: { mtimeMs: stA2.mtimeMs, size: stA2.size } });
+        const tx2 = lockApi2.stageWindowSaveLocks(1, [], B2);
+        fs.writeFileSync(B2, 'B2-new-content');
+        const stB2 = fs.statSync(B2);
+        tx2.commit(stB2);
+        const afterOkA = lockApi2.openFileLocks.get(keyOf(A2)) || null;
+        const afterOkB = lockApi2.openFileLocks.get(keyOf(B2)) || {};
+        const winSetOk = Array.from(lockApi2.windowFileLocks.get(1) || []).map(k => path.basename(k));
+        const openA2By2 = lockApi2.claimOpenFile(2, A2, {});
+        const lockB2By2 = lockApi2.claimOpenFile(2, B2, {});
+        lockApi2.releaseWindowLocks(1);
+        lockApi2.releaseWindowLocks(2);
+
+        const A3 = path.join(txDir, 'A3.gbr');
+        fs.writeFileSync(A3, 'A3-base');
+        const stA3 = fs.statSync(A3);
+        const cA3 = lockApi2.claimOpenFile(1, A3, { stamp: { mtimeMs: stA3.mtimeMs, size: stA3.size } });
+        const baseA3 = Object.assign({}, lockApi2.openFileLocks.get(keyOf(A3)) || {});
+        const tx3 = lockApi2.stageWindowSaveLocks(1, [], A3);
+        tx3.rollback();
+        const afterFailA3 = lockApi2.openFileLocks.get(keyOf(A3)) || {};
+        const normalFailKept = afterFailA3.wid === 1 && afterFailA3.mtimeMs === baseA3.mtimeMs && afterFailA3.size === baseA3.size;
+
+        const saveHandlerStart = mainLockSrc2.indexOf("ipcMain.handle('save-project'");
+        const saveHandlerEnd = mainLockSrc2.indexOf("ipcMain.handle('file:release'", saveHandlerStart);
+        const saveHandlerSrc = saveHandlerStart >= 0 && saveHandlerEnd > saveHandlerStart ? mainLockSrc2.slice(saveHandlerStart, saveHandlerEnd) : '';
+        const wireOk = /const stage = stageWindowSaveLocks\(wid, openPaths, target\);/.test(saveHandlerSrc) &&
+          /stage\.rollback\(\)/.test(saveHandlerSrc) && /stage\.commit\(stAfter\)/.test(saveHandlerSrc) &&
+          !/syncWindowFiles\(wid, openPaths, target\)/.test(saveHandlerSrc);
+
+        txOk = !!(cA.ok && baseA.wid === 1 && baseA.mtimeMs === stA.mtimeMs && baseA.size === stA.size &&
+          tx1 && tx1.ok && stagedA.wid === 1 && stagedA.mtimeMs === baseA.mtimeMs && stagedA.size === baseA.size &&
+          stagedB.wid === 1 && duringAConflict.conflict === true && duringBConflict.conflict === true &&
+          !afterFailB && afterFailA.wid === 1 && afterFailA.mtimeMs === baseA.mtimeMs && afterFailA.size === baseA.size &&
+          winSetAfterFail.length === 1 && winSetAfterFail[0] === keyOf(A) &&
+          afterFailAConflict.conflict === true && afterFailBOpen.ok === true && baselineKept &&
+          cA2.ok && tx2 && tx2.ok && !afterOkA && afterOkB.wid === 1 &&
+          afterOkB.mtimeMs === stB2.mtimeMs && afterOkB.size === stB2.size &&
+          winSetOk.length === 1 && String(winSetOk[0]).toLowerCase() === 'b2.gbr' &&
+          openA2By2.ok === true && lockB2By2.conflict === true &&
+          cA3.ok && tx3 && tx3.ok && normalFailKept && wireOk);
+        txDetail = { cA, baseA, stagedA, stagedB, duringAConflict, duringBConflict, afterFailA, afterFailB, afterFailAConflict, afterFailBOpen, winSetAfterFail, baselineKept, afterOkA, afterOkB, openA2By2, lockB2By2, winSetOk, normalFailKept, wireOk };
+      } finally {
+        try { fs.rmSync(txDir, { recursive: true, force: true }); } catch (eTxRm) { }
+      }
+    }
+    report('另存为写盘失败锁回滚：保留原文件 A 的锁与冲突基线、撤销临时占用的 B；成功后释放 A 并锁定 B',
+      txOk, JSON.stringify(txDetail));
+  } catch (eTx) {
+    report('另存为写盘失败锁回滚回归', false, String(eTx && eTx.stack || eTx));
   }
 
 };

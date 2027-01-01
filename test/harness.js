@@ -15,6 +15,31 @@ app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-gpu');
 
 const state = { fails: 0 };
+/* 回归门禁：跨所有测试窗口收集页面未捕获异常与未注册 IPC 调用（不能只看 report() 计数）。 */
+const audit = { pageErrors: [], missingHandlers: [] };
+let auditListenerInstalled = false;
+function installAuditListener() {
+  if (auditListenerInstalled) return;
+  auditListenerInstalled = true;
+  app.on('web-contents-created', (_ev, wc) => {
+    try {
+      wc.on('console-message', (_e, level, msg) => {
+        if (level >= 2 && /Uncaught|unhandled/i.test(String(msg || ''))) {
+          if (audit.pageErrors.length < 200) audit.pageErrors.push(String(msg || '').slice(0, 300));
+        }
+      });
+    } catch (e) { }
+  });
+}
+installAuditListener();
+function auditSummary() {
+  return {
+    pageErrorCount: audit.pageErrors.length,
+    missingHandlerCount: audit.missingHandlers.length,
+    pageErrors: audit.pageErrors.slice(0, 20),
+    missingHandlers: audit.missingHandlers.slice(0, 20)
+  };
+}
 function report(name, ok, detail) {
   if (ok) { console.log('  PASS  ' + name); return; }
   state.fails++;
@@ -43,10 +68,55 @@ const mocks = {
   tplMockRemap: null, tplRemapPayload: null,
   pickReportMock: null,
   releaseFileMock: null,
+  adoptOpenFileMock: null,
   secretHasMock: null
 };
 
+/* 默认 IPC 桩：覆盖页面启动与空闲时会调用的本机接口，避免测试夹具漏注册导致页面未捕获拒绝。
+   每个测试域开始前调用一次；若某用例安装了自定义 handler，这里的注册会安静跳过、不覆盖。 */
+const DEFAULT_IPC = {
+  'snippets:list': async () => ({ ok: true, stdId: 'gb50378-2024', data: { ev: {}, att: {} } }),
+  'snippets:cancel-pick': async () => ({ ok: true, found: false }),
+  'update:info': async () => ({ ok: true, version: '1.2.3', packaged: false, installDir: '', cfg: { mode: 'github', owner: '', repo: '' } }),
+  'prefs:set': async () => ({ ok: true, prefs: {} }),
+  'backup:list': async () => ({ ok: true, dir: '', items: [] })
+};
+function ensureDefaultIpc() {
+  Object.keys(DEFAULT_IPC).forEach(function (ch) {
+    try { ipcMain.handle(ch, DEFAULT_IPC[ch]); } catch (e) { /* 已有自定义 handler 时保留自定义 */ }
+  });
+}
+let auditIpcInstalled = false;
+let removeRestoreHooked = false;
+/* 默认桩被用例清理（removeHandler）后，下一个事件循环自动补回：既不影响用例在本次同步代码里紧接着
+   注册自己的同名 IPC 桩，也避免后续新窗口启动时打到“No handler registered”而污染回归门禁。 */
+function installRemoveRestoreHook() {
+  if (removeRestoreHooked) return;
+  removeRestoreHooked = true;
+  try {
+    const origRemove = ipcMain.removeHandler.bind(ipcMain);
+    ipcMain.removeHandler = function (ch) {
+      try { return origRemove(ch); }
+      finally {
+        if (Object.prototype.hasOwnProperty.call(DEFAULT_IPC, String(ch || ''))) {
+          setImmediate(function () { try { ensureDefaultIpc(); } catch (e) { } });
+        }
+      }
+    };
+  } catch (e) { }
+}
 function installIpc() {
+  ensureDefaultIpc();
+  installRemoveRestoreHook();
+  if (!auditIpcInstalled) {
+    auditIpcInstalled = true;
+    ipcMain.on('test:ipc-audit', (_e, p) => {
+      if (!p || p.type !== 'no-handler') return;
+      if (audit.missingHandlers.length < 200) {
+        audit.missingHandlers.push({ channel: String(p.channel || ''), message: String(p.message || '').slice(0, 200) });
+      }
+    });
+  }
   /* 夹具模拟真实主进程的 win:context 同步上下文监听；缺监听时 preload 的 sendSync 会卡住新窗口加载。
      默认返回 null 让 preload 走 50378 默认上下文；阶段 1 用例可临时用 winContextMock 提供其他规范上下文。 */
   ipcMain.on('win:context', e => {
@@ -143,6 +213,10 @@ function installIpc() {
     if (mocks.releaseFileMock) return mocks.releaseFileMock(filePath);
     return { ok: true };
   });
+  ipcMain.handle('file:adopt', async (_e, payload) => {
+    if (mocks.adoptOpenFileMock) return mocks.adoptOpenFileMock(payload);
+    return { ok: true };
+  });
   ipcMain.handle('secret-has', async (_e, base) => {
     if (mocks.secretHasMock) return mocks.secretHasMock(base);
     return { ok: false, has: false, match: false, error: '测试未配置安全存储桩' };
@@ -182,7 +256,7 @@ async function createContext() {
     add('app.js');
     add('a11y.js');
     /* boot.js 强制 unshift 的辅助脚本（50378 与 50878 通用） */
-    ['snippets-ui.js', 'text-clean.js', 'shared-checks.js', 'migration-report.js', 'clause-fold.js', 'backup-diff.js'].forEach(add);
+    ['snippets-ui.js', 'text-clean.js', 'shared-checks.js', 'migration-report.js', 'clause-fold.js', 'backup-diff.js', 'update-prompt.js', 'file-stale-ui.js'].forEach(add);
     try {
       const man = JSON.parse(fs.readFileSync(path.join(ROOT, 'app', 'standards', 'gb50378-2024', 'manifest.json'), 'utf8'));
       (man.scripts || []).forEach(add);
@@ -204,6 +278,7 @@ async function createContext() {
   return {
     app, BrowserWindow, ipcMain, path, os, fs, crypto,
     ROOT, TEST_DIR: __dirname, PROFILE, w, run, report, mocks,
+    ensureDefaultIpc,
     readAppSource, srcHas, srcRe, srcMatch,
     load50378Data: () => appData.loadData(ROOT),
     load50378DataScript: () => appData.dataScriptText(ROOT),
@@ -211,4 +286,4 @@ async function createContext() {
   };
 }
 
-module.exports = { app, state, report, mocks, installIpc, createContext, ROOT, PROFILE };
+module.exports = { app, state, audit, auditSummary, ensureDefaultIpc, report, mocks, installIpc, createContext, ROOT, PROFILE };

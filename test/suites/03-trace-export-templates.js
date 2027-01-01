@@ -1448,6 +1448,7 @@ module.exports = async function (ctx) {
   /* 53. 首次使用说明与免责声明 + 自动备份恢复入口（顶栏按钮、弹层文案、每文件只列最近一份、打开文件夹、恢复为副本） */
   try {
     let bakItems = null, restorePayload = null, openDirPayload = null;
+    try { ipcMain.removeHandler('backup:list'); } catch (e0) { }
     ipcMain.handle('backup:list', async () => ({ ok: true, dir: 'C:/tmp/bak', items: bakItems || [] }));
     ipcMain.handle('backup:restore', async (e, payload) => {
       restorePayload = payload;
@@ -1805,8 +1806,8 @@ module.exports = async function (ctx) {
       srcHas(mainSrc56, "文件夹里已有的 Word 文档") &&
       srcHas(mainSrc56, "EXPORT_UTIL.uniquePathFor(dir, p.name, usedLower)") &&
       srcHas(mainSrc56, "rememberExportDir(dir)") &&
-      srcRe(preloadSrc56, /exportListDir:\s*\(payload\) => ipcRenderer\.invoke\('export:list-dir'/) &&
-      srcRe(preloadSrc56, /exportMkdir:\s*\(payload\) => ipcRenderer\.invoke\('export:mkdir'/) &&
+      srcRe(preloadSrc56, /exportListDir:\s*\(payload\) => (?:ipcRenderer\.)?invoke\('export:list-dir'/) &&
+      srcRe(preloadSrc56, /exportMkdir:\s*\(payload\) => (?:ipcRenderer\.)?invoke\('export:mkdir'/) &&
       srcHas(htmlSrc56, "id=\"expPick\"") && srcHas(htmlSrc56, "id=\"expFiles\"") && srcHas(htmlSrc56, "id=\"expFolders\"") &&
       srcHas(appSrc56, "function expConflictMap()") && srcHas(appSrc56, "function expConfirmExport()") &&
       srcRe(appSrc56, /r\.overwritten[\s\S]{0,220}已覆盖[\s\S]{0,220}r\.renamed[\s\S]{0,120}自动改名/);
@@ -2570,7 +2571,8 @@ module.exports = async function (ctx) {
     const pdfr61 = await run(`(function(){
       var r = window.__gbParsePdf(${JSON.stringify(pdf61)});
       function v(id){ return (r.c[id] || {}).v; }
-      return { a: v('4.1.1'), b: v('4.1.2'), c: v('4.1.3'), d: v('4.1.4'), e: v('4.1.5') };
+      function vc(id){ return !!(r.c[id] || {}).vc; }
+      return { a: v('4.1.1'), b: v('4.1.2'), c: v('4.1.3'), d: v('4.1.4'), e: v('4.1.5'), ec: vc('4.1.5') };
     })()`);
 
     mocks.autoGetMock = async () => ({ ok: false, local: true });
@@ -2610,7 +2612,7 @@ module.exports = async function (ctx) {
     mocks.saveProjectMock = null; mocks.autoGetMock = null; mocks.autoPatchMock = null; mocks.autoSetMock = null;
 
     const ok61 = !!(pdfr61 && pdfr61.a === '' && pdfr61.b === '' && pdfr61.c === 'y' &&
-      pdfr61.d === 'n' && pdfr61.e === 'y' &&
+      pdfr61.d === 'n' && pdfr61.e === '' && pdfr61.ec === true &&
       tagBefore61 && tagBefore61.text === '临时窗口·关闭即丢' &&
       tagAfter61 && tagAfter61.text === '已保存到项目文件' &&
       /已保存到 \.gbr 项目文件/.test(tagAfter61.title || '') &&
@@ -2618,7 +2620,7 @@ module.exports = async function (ctx) {
       /副窗口显式保存\.gbr$/.test(tagAfter61.file || '') && tagAfter61.dirty === false &&
       tagDirty61 && tagDirty61.text === '尚未保存到文件' && tagDirty61.dirty === true &&
       !/关闭即丢|不会恢复/.test(tagDirty61.title || ''));
-    report('副窗口显式保存成功后状态恢复已保存到项目文件、再修改不显示关闭即丢；PDF 导入两格都空保持待确认、仅第二格勾选才判不达标',
+    report('副窗口显式保存成功后状态恢复已保存到项目文件、再修改不显示关闭即丢；PDF 导入两格都空保持待确认、仅第二格勾选才判不达标、两格同时勾选按待确认并标记冲突',
       ok61, JSON.stringify({ pdfr61, tagBefore61, tagAfter61, tagDirty61 }));
   } catch (e) { report('副窗口保存状态与 PDF 控制项判定回归', false, String(e && e.stack || e)); }
 

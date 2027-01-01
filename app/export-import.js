@@ -146,7 +146,8 @@
       ['导入项目名称', impP || '（未识别）'],
       ['识别基本信息', sum.fields + ' 项'],
       ['识别条文', sum.clauses + ' 条'],
-      ['控制项', '达标 ' + sum.ctlY + ' 条 / 不达标 ' + sum.ctlN + ' 条'],
+      ['控制项', '达标 ' + sum.ctlY + ' 条 / 不达标 ' + sum.ctlN + ' 条' +
+        (sum.ctlConflicts && sum.ctlConflicts.length ? ' / 冲突待确认 ' + sum.ctlConflicts.length + ' 条' : '')],
       ['勾选项', sum.ev + ' 处']
     ];
     if (full) rows.push(['得分项', sum.score + ' 项'], ['证明材料', sum.mt + ' 项'], ['附件记录', sum.att + ' 条'], ['效果图', sum.scene ? ('还原 ' + sum.scene + ' 张') : '无（报告中未带有效效果图）'], ['多栋楼分表', '7.2.4 带回 ' + (sum.tb724 || 0) + ' 张 / 7.2.8 带回 ' + (sum.tb728 || 0) + ' 张'], ['界面新增行', (sum.ins || 0) + ' 行']);
@@ -165,8 +166,11 @@
     var readWarn = readWarns.length
       ? '<div class="hint ipv-warn ipv-read-warn"><b>文件读取提醒：</b>' + readWarns.map(function (w) { return __app.esc(w); }).join('；') + '</div>'
       : '';
+    var conflictWarn = (sum.ctlConflicts && sum.ctlConflicts.length)
+      ? '<div class="hint ipv-warn ipv-ctl-conflict-warn"><b>控制项冲突提醒：</b>以下控制项的“达标”和“不达标”同时勾选，无法判定结论，已按待确认处理，请导入后人工核对：' + __app.esc(sum.ctlConflicts.join('、')) + '</div>'
+      : '';
     var body = document.getElementById('ipvBody');
-    if (body) body.innerHTML = th + importDiffHTML(diff, full) + readWarn + warn;
+    if (body) body.innerHTML = th + importDiffHTML(diff, full) + readWarn + conflictWarn + warn;
     document.getElementById('ipvSum').textContent = hasContent
       ? (full ? '完整覆盖 · 请确认' : '部分合并 · 请确认')
       : (full ? '无有效内容 · 禁止覆盖' : '无有效内容 · 禁止合并');

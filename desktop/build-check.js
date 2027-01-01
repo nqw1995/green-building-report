@@ -57,6 +57,7 @@ const REQUIRED_ASAR = [
   'app/export-import.js',
   'app/sz-export.js',
   'app/files-tabs.js',
+  'app/file-stale-ui.js',
   'app/help-template.js',
   'app/backup-diff.js',
   'app/exit-ui.js',
@@ -78,6 +79,7 @@ const REQUIRED_ASAR = [
   'ind-shenzhen-engine.js',
   'lib/read-docx-pages.ps1',
   'path-caps.js',
+  'export-browse.js',
   'licenses/THIRD_PARTY_NOTICES.txt',
   'licenses/THIRD_PARTY_BOM.json',
   'licenses/GPL-3.0.txt'

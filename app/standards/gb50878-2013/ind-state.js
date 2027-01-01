@@ -5,6 +5,13 @@
   if (!SC) throw new Error('GBIndState 需要先加载 ind-score.js');
   var STD_ID = 'gb50878-2013';
   var num = SC.num, canonicalLevel = SC.canonicalLevel;
+  /* 手填自由文本单字段上限（与国标一致）：防误贴大段文本撑大 .gbr/自动存档；
+     项目效果图 data URL 不属于手填文本，不在此截断。 */
+  var FREE_TEXT_MAX = 50000;
+  function clipFreeText(v) {
+    var s = String(v == null ? '' : v);
+    return s.length > FREE_TEXT_MAX ? s.slice(0, FREE_TEXT_MAX) : s;
+  }
   function clauseMapOf(data) {
     var d = data || root.GB_DATA;
     if (!d || !Array.isArray(d.clauses)) return null;
@@ -43,11 +50,12 @@
       ['name', 'builder', 'partner', 'level', 'sceneImg'].forEach(function (k) {
         if (raw.project[k] != null) s.project[k] = String(raw.project[k]);
       });
+      ['name', 'builder', 'partner', 'level'].forEach(function (k) { s.project[k] = clipFreeText(s.project[k]); });
       s.project.level = canonicalLevel(s.project.level);
     }
     if (raw.basic && typeof raw.basic === 'object') {
-      s.basic.ev = raw.basic.ev != null ? String(raw.basic.ev) : '';
-      s.basic.att = raw.basic.att != null ? String(raw.basic.att) : '';
+      s.basic.ev = clipFreeText(raw.basic.ev != null ? raw.basic.ev : '');
+      s.basic.att = clipFreeText(raw.basic.att != null ? raw.basic.att : '');
       copyAttExtras(raw.basic, s.basic);
       padAttExtras(s.basic);
     }
@@ -56,11 +64,11 @@
         var x = raw.c[id] || {}, o = {};
         if (x.na) o.na = true;
         if (x.score != null && x.score !== '') o.score = num(x.score);
-        if (x.ev != null) o.ev = String(x.ev);
-        if (x.att != null) o.att = String(x.att);
+        if (x.ev != null) o.ev = clipFreeText(x.ev);
+        if (x.att != null) o.att = clipFreeText(x.att);
         copyAttExtras(x, o);
         padAttExtras(o);
-        if (x.src != null) o.src = String(x.src);
+        if (x.src != null) o.src = clipFreeText(x.src);
         if (x.__autoEv) o.__autoEv = true;
         if (x.__autoScore) o.__autoScore = true;
         var cdef = cmap && cmap[id];
@@ -95,7 +103,7 @@
     var p = raw.project || (raw.state && raw.state.project) || {};
     var lv = String(p.level == null ? '' : p.level).trim();
     if (lv && canonicalLevel(lv) !== lv) {
-      out.push('建设目标星级“' + lv + '”已统一为“' + canonicalLevel(lv) + '”');
+      out.push('项目自评等级“' + lv + '”已统一为“' + canonicalLevel(lv) + '”');
     }
     var cmap = clauseMapOf(data);
     var rc = (raw.state && raw.state.c) || raw.c || {};
@@ -124,7 +132,8 @@
   }
 
   var api = {
-    STD_ID: STD_ID, emptyState: emptyState, normalizeState: normalizeState, csOf: csOf,
+    STD_ID: STD_ID, FREE_TEXT_MAX: FREE_TEXT_MAX, clipFreeText: clipFreeText,
+    emptyState: emptyState, normalizeState: normalizeState, csOf: csOf,
     serializeState: serializeState, parseGbr: parseGbr, migrationLines: migrationLines,
     copyAttExtras: copyAttExtras, padAttExtras: padAttExtras
   };

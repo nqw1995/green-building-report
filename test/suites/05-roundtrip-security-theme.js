@@ -124,11 +124,12 @@ module.exports = async function (ctx) {
       srcHas(mainSrc25, "w.__stdId") && srcHas(mainSrc25, "w.__persist") &&
       srcHas(mainSrc25, "ipcMain.handle('autosave:clear'") &&
       srcHas(mainSrc25, "fs.rmSync(autosaveV2Dir(sid), { recursive: true, force: true })") &&
-      srcHas(preloadSrc25, "autosaveClear: () => ipcRenderer.invoke('autosave:clear')") &&
+      srcHas(preloadSrc25, "autosaveClear: () => invoke('autosave:clear')") &&
       srcHas(appSrc25, "GBApi.autosaveClear") &&
       srcHas(appSrc25, "if (FRESH || AUTO.localOnly) { settleSave(seq, null); return true; }") &&
-      srcRe(appSrc25, /if \(AUTO\.localOnly\) \{[\s\S]{0,200}?refreshSaveTag\(\);\s*return Promise\.resolve\(true\);/) &&
-      srcRe(appSrc25, /Promise\.resolve\(flush\(\)\)[\s\S]{0,200}?closeApp\(\{ remember: true, state: snap \}\)/);
+      srcRe(appSrc25, /if \(AUTO\.localOnly\) \{[\s\S]{0,200}?refreshSaveTag\(\);\s*return Promise\.resolve\(\{ ok: true \}\);/) &&
+      srcRe(appSrc25, /Promise\.resolve\(flush\(\)\)[\s\S]{0,700}?closeApp\(\{ remember: true, state: snap \}\)/) &&
+      srcHas(appSrc25, 'GBApi.cancelClose');
 
     /* 原子写：覆盖成功不留 .tmp/.bak；备份按内容去重，Windows 大小写不同视为同一文件 */
     const STAB = require('../../desktop/stability.js');
@@ -554,6 +555,7 @@ module.exports = async function (ctx) {
       srcRe(app71, /themeApply\(themeRead\(\),\s*false\)/) &&
       srcRe(app71, /b\.addEventListener\('click',\s*function \(\) \{ themeToggle\(\); \}\)/) &&
       darkStart71 > 0 && css71.indexOf('@media print', darkStart71) < 0 &&
+      srcHas(css71, "html{color-scheme:light}") &&
       srcHas(css71, "html[data-theme=\"dark\"] body{") &&
       srcHas(css71, "html[data-theme=\"dark\"] .card{") &&
       srcHas(css71, "html[data-theme=\"dark\"] .tbl th,html[data-theme=\"dark\"] .tbl td{") &&
@@ -610,10 +612,12 @@ module.exports = async function (ctx) {
       var h = document.documentElement;
       return { t: h.getAttribute('data-theme'), stored: localStorage.getItem('gbrpt_theme'),
         pressed: b.getAttribute('aria-pressed'), txt: b.textContent, title: b.title, aria: b.getAttribute('aria-label'),
-        bgVar: getComputedStyle(h).getPropertyValue('--bg').trim() };
+        bgVar: getComputedStyle(h).getPropertyValue('--bg').trim(),
+        cssColor: getComputedStyle(h).colorScheme };
     })()`);
     const lightOk71 = light71 && light71.t === 'light' && light71.stored === 'light' &&
       light71.pressed === 'false' && light71.txt === '🌙' && light71.title === '切换到夜间模式' && light71.aria === '切换到夜间模式' && light71.bgVar !== '#0d1512' &&
+      light71.cssColor === 'light' &&
       init71 && init71.t === 'light' && init71.pressed === 'false' && init71.txt === '🌙' && init71.title === '切换到夜间模式' && init71.aria === '切换到夜间模式' &&
       persisted71 && persisted71.t === 'dark' && persisted71.stored === 'dark' &&
       persisted71.pressed === 'true' && persisted71.txt === '☀' && persisted71.title === '切换到日间模式' && persisted71.aria === '切换到日间模式';
@@ -654,6 +658,7 @@ module.exports = async function (ctx) {
       srcHas(css73, "ver-badge") && srcHas(readme73, "官方发布与校验") &&
       srcHas(upd73, "assetName + '.sha256'") && srcHas(upd73, "assetName + '.sig'") &&
       srcHas(upd73, "const assetName = `green-building-report-${opt.version}-win32-x64.zip`;");
+    try { ipcMain.removeHandler('update:info'); } catch (e0) { }
     ipcMain.handle('update:info', async () => ({
       ok: true, version: '1.0.0', packaged: true, cfg: { mode: 'github', owner: '', repo: '' }
     }));
@@ -668,14 +673,45 @@ module.exports = async function (ctx) {
       return { hidden: !!(b && b.hidden), text: (b && b.textContent) || '', title: (b && b.title) || '' };
     })()`, true).catch(e => ({ err: String(e && e.message || e) }));
     w73.destroy();
+    /* 离线/更新源读取失败时，官方版标识仍由主进程随窗口上下文同步带来的本地版本号立即显示 */
+    let w73b = null;
+    let badge73b = null;
+    try {
+      mocks.winContextMock = () => ({
+        stdId: 'gb50378-2024', wid: 7391, loadGen: 0, persist: false, appVersion: '9.9.9',
+        standard: {
+          id: 'gb50378-2024', name: 'GB/T 50378-2019（2024年版）· 预评价', shortName: 'GB/T 50378',
+          title: '绿色建筑评价标准', scripts: ['data.js', 'rules.js', 'report-io.js', 'sz-measures.js']
+        }
+      });
+      ipcMain.removeHandler('update:info');
+      ipcMain.handle('update:info', async () => { throw new Error('mock offline'); });
+      w73b = new BrowserWindow({
+        show: false,
+        webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'temp:gb-regress-73b' }
+      });
+      await w73b.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+      await new Promise(r => setTimeout(r, 900));
+      badge73b = await w73b.webContents.executeJavaScript(`(function(){
+        var b = document.getElementById('verBadge');
+        return { hidden: !!(b && b.hidden), text: (b && b.textContent) || '', title: (b && b.title) || '' };
+      })()`, true).catch(e => ({ err: String(e && e.message || e) }));
+    } finally {
+      try { if (w73b && !w73b.isDestroyed()) w73b.destroy(); } catch (e73b) { }
+      mocks.winContextMock = null;
+      ipcMain.removeHandler('update:info');
+      ipcMain.handle('update:info', async () => ({ ok: true, version: '1.0.0', packaged: true, cfg: { mode: 'github', owner: '', repo: '' } }));
+    }
     const ok73b = ok73 && badge73 && badge73.hidden === false &&
-      badge73.text === '官方版 v1.0.0' && /非官方/.test(badge73.title || '');
-    report('发布署名与官方标识：exe 元数据/package.json 改为作者署名，顶栏显示官方版本号，发布保留 sha256 与数字签名',
-      ok73b, JSON.stringify({ author: pkg73.author, license: pkg73.license, ok73, badge73 }));
+      badge73.text === '官方版 v1.0.0' && /非官方/.test(badge73.title || '') &&
+      badge73b && badge73b.hidden === false && badge73b.text === '官方版 v9.9.9' && /非官方/.test(badge73b.title || '');
+    report('发布署名与官方标识：exe 元数据/package.json 改为作者署名，顶栏显示官方版本号（离线/更新源异常也有本地版本兜底），发布保留 sha256 与数字签名',
+      ok73b, JSON.stringify({ author: pkg73.author, license: pkg73.license, ok73, badge73, badge73b }));
   } catch (e) { report('发布署名与官方标识回归', false, String(e && e.stack || e)); }
 
   /* 74. 自动存档等待队列按序号结算、无改动关窗先回执、.doc 转换清理不自递归 */
   let ackOn74 = null;
+  let cancelOn74 = null;
   try {
     const appSrc74 = readAppSource();
     const extSrc74 = fs.readFileSync(path.join(ROOT, 'desktop', 'extract.js'), 'utf8');
@@ -784,10 +820,114 @@ module.exports = async function (ctx) {
     } finally {
       try { if (!w74b.isDestroyed()) w74b.destroy(); } catch (e) { }
     }
+
+    /* 74c. 自动存档 3 秒超时不能当成成功：flush 明确返回失败；关窗取消且不关窗；切换规范不继续 */
+    const patchRes74c = [];
+    mocks.autoGetMock = async () => ({ ok: true, format: 1, content: '' });
+    mocks.autoPatchMock = (e, patch) => new Promise(res => { patchRes74c.push(res); });
+    let close74c = 0, cancel74c = 0;
+    cancelOn74 = () => { cancel74c++; };
+    ipcMain.on('app:close-cancel', cancelOn74);
+    try { ipcMain.removeHandler('app:close'); } catch (e) { }
+    ipcMain.handle('app:close', async () => { close74c++; return { ok: true }; });
+    const sw74c = [];
+    try { ipcMain.removeHandler('standard:list'); } catch (e) { }
+    try { ipcMain.removeHandler('standard:switch'); } catch (e) { }
+    ipcMain.handle('standard:list', async () => ({
+      ok: true, current: 'gb50378-2024',
+      standards: [
+        { id: 'gb50378-2024', name: 'GB/T 50378-2024', current: true, open: true },
+        { id: 'gb50878-2013', name: 'GB/T 50878-2013', current: false, open: true }
+      ]
+    }));
+    ipcMain.handle('standard:switch', async (e, payload) => { sw74c.push(payload || null); return { ok: true }; });
+    const w74c = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        partition: 'temp:gb-regress-74c', preload: path.join(ROOT, 'desktop', 'preload.js'),
+        contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true
+      }
+    });
+    try {
+      await w74c.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+      await new Promise(r => setTimeout(r, 1300));
+      const run74c = code => w74c.webContents.executeJavaScript(code, true).catch(e => ({ __err: String(e && e.message || e) }));
+      await run74c(`window.__T74c = { t0: performance.now() };
+        window.__T74c.p = window.__gbTest.flush().then(function (r) {
+          window.__T74c.ms = performance.now() - window.__T74c.t0; window.__T74c.r = r;
+        }); true`);
+      let timeoutRes74c = null;
+      for (let i = 0; i < 90; i++) {
+        await new Promise(r => setTimeout(r, 50));
+        timeoutRes74c = await run74c(`window.__T74c && window.__T74c.r ? { ms: window.__T74c.ms, r: window.__T74c.r } : null`);
+        if (timeoutRes74c) break;
+      }
+      const snapTimeout74c = await run74c(`window.__gbTest.autoSnap()`);
+      if (patchRes74c[0]) patchRes74c[0]({ ok: true });
+      await new Promise(r => setTimeout(r, 120));
+      const snapLate74c = await run74c(`window.__gbTest.autoSnap()`);
+      const flushTimeoutOk74c = !!(timeoutRes74c && timeoutRes74c.r && timeoutRes74c.r.ok === false &&
+        timeoutRes74c.r.timeout === true && /超时/.test(timeoutRes74c.r.error || '') &&
+        timeoutRes74c.ms >= 2900 && timeoutRes74c.ms < 3800 &&
+        snapTimeout74c && snapTimeout74c.saving === true && snapTimeout74c.waiting === 0 &&
+        snapLate74c && snapLate74c.saving === false);
+
+      /* 关窗：flush 超时后必须 cancelClose 并保留窗口，不能调用 app:close */
+      const ackBefore74c = close74c;
+      w74c.webContents.send('app:ask-close', { primary: true });
+      await new Promise(r => setTimeout(r, 3300));
+      const closeView74c = await run74c(`(function () {
+        return {
+          toast: (document.getElementById('toast') || {}).textContent || '',
+          clsHidden: (document.getElementById('cls') || {}).hidden
+        };
+      })()`);
+      const closeVals74c = { close: close74c - ackBefore74c, cancel: cancel74c };
+      if (patchRes74c[1]) patchRes74c[1]({ ok: true });
+      await new Promise(r => setTimeout(r, 120));
+      const closeTimeoutOk74c = !!(closeVals74c.close === 0 && closeVals74c.cancel >= 1 &&
+        closeView74c && closeView74c.clsHidden === true &&
+        /自动存档写入超时/.test(closeView74c.toast || '') && /已取消关窗/.test(closeView74c.toast || ''));
+
+      /* 切换规范：flush 超时后不能调用 standard:switch */
+      await run74c(`document.getElementById('stdName').click(); true`);
+      await new Promise(r => setTimeout(r, 220));
+      const picked74c = await run74c(`(function () {
+        var b = document.querySelector('#stdMenu [data-std="gb50878-2013"]');
+        if (!b) return false; b.click(); return true;
+      })()`);
+      await new Promise(r => setTimeout(r, 3300));
+      const switchView74c = await run74c(`(function () {
+        return { toast: (document.getElementById('toast') || {}).textContent || '' };
+      })()`);
+      const switchTimeoutOk74c = !!(picked74c === true && sw74c.length === 0 &&
+        switchView74c && /自动存档写入超时/.test(switchView74c.toast || '') && /已取消切换规范/.test(switchView74c.toast || ''));
+      if (patchRes74c[2]) patchRes74c[2]({ ok: true });
+      await new Promise(r => setTimeout(r, 100));
+
+      const tabsSrc74c = fs.readFileSync(path.join(ROOT, 'app', 'files-tabs.js'), 'utf8');
+      const updSrc74c = fs.readFileSync(path.join(ROOT, 'app', 'update-ui.js'), 'utf8');
+      const exitSrc74c = fs.readFileSync(path.join(ROOT, 'app', 'exit-ui.js'), 'utf8');
+      const callersOk74c = srcHas(tabsSrc74c, "waitFlushForAction('切换规范')") &&
+        srcHas(tabsSrc74c, "waitFlushForAction('新开窗口')") &&
+        srcHas(tabsSrc74c, "waitFlushForAction('新建报告')") &&
+        srcHas(updSrc74c, '已取消安装并保留当前窗口') &&
+        srcHas(exitSrc74c, '已取消关窗') && srcHas(exitSrc74c, '已取消切换') &&
+        srcHas(exitSrc74c, 'function flushOk(r)');
+      report('自动存档 3 秒超时明确返回失败：关窗取消并提示重试、切换规范/新开窗口/新建/更新安装均不继续',
+        flushTimeoutOk74c && closeTimeoutOk74c && switchTimeoutOk74c && callersOk74c,
+        JSON.stringify({ timeoutRes74c, snapTimeout74c, snapLate74c, closeVals74c, closeView74c,
+          picked74c, swCalls: sw74c.length, switchView74c, callersOk74c }));
+    } finally {
+      try { if (!w74c.isDestroyed()) w74c.destroy(); } catch (e) { }
+    }
   } catch (e) { report('自动存档等待与关窗回执回归', false, String(e && e.stack || e)); }
   finally {
     if (ackOn74) ipcMain.removeListener('app:close-ack', ackOn74);
+    if (cancelOn74) ipcMain.removeListener('app:close-cancel', cancelOn74);
     try { ipcMain.removeHandler('app:close'); } catch (e) { }
+    try { ipcMain.removeHandler('standard:list'); } catch (e) { }
+    try { ipcMain.removeHandler('standard:switch'); } catch (e) { }
     mocks.autoGetMock = null; mocks.autoPatchMock = null;
   }
 
@@ -1279,5 +1419,178 @@ module.exports = async function (ctx) {
       ok81, JSON.stringify({ ok81, ui81: ui81 && { okA: ui81.okA, okB: ui81.okB, f13: ui81.f13, f14: ui81.f14, err: ui81.__err },
         c13: c13.slice(0, 220), c14: c14.slice(0, 220) }));
   } catch (e) { report('3.2.8 表1导出对齐', false, String(e && e.stack || e)); }
+
+  /* 82. 启动更新提示：静默检查发现新版时自动弹窗；默认焦点在安全的“稍后”；“稍后”下次再提醒，“忽略此版本”才不再提示；
+     有任何模态或正在输入时延后弹出；弹窗期间拦截后台快捷键；立即更新进入更新面板 */
+  let wUpd82 = null;
+  try {
+    for (const ch of ['update:info', 'update:check', 'update:download', 'update:apply']) { try { ipcMain.removeHandler(ch); } catch (e0) { } }
+    let dl82 = [];
+    const found82 = {
+      hasUpdate: true, version: '1.2.2', notes: 'v1.2.2 更新说明\n分页与表格修复', size: 150828704,
+      sha256: 'a'.repeat(64), sig: 'sig-mock', url: 'https://github.com/nqw1995/green-building-report/releases/download/v1.2.2/x.zip',
+      assetName: 'green-building-report-1.2.2-win32-x64.zip'
+    };
+    ipcMain.handle('update:info', async () => ({ ok: true, version: '1.2.1', packaged: true, cfg: { mode: 'github', owner: 'nqw1995', repo: 'green-building-report' } }));
+    ipcMain.handle('update:check', async () => ({ ok: true, current: '1.2.1', info: found82 }));
+    ipcMain.handle('update:download', async (_e, info) => { dl82.push(info && info.version); return { ok: false, error: 'mock stop' }; });
+    ipcMain.handle('update:apply', async () => ({ ok: false, error: 'mock stop' }));
+    wUpd82 = new BrowserWindow({
+      show: false, width: 1280, height: 900,
+      webPreferences: { preload: path.join(ROOT, 'desktop', 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, offscreen: true, partition: 'gb-regress-82-updprompt' }
+    });
+    await wUpd82.loadFile(path.join(ROOT, 'app', 'index.html'), { query: { __test: '1' } });
+    await new Promise(r => setTimeout(r, 1900));
+    const ex82 = code => wUpd82.webContents.executeJavaScript(code, true);
+    const shown82 = await ex82(`(function(){
+      var p=document.getElementById('updPrompt'), g=document.getElementById('updPromptGo'), l=document.getElementById('updPromptLater'), ig=document.getElementById('updPromptIgnore');
+      return { hidden: p && p.hidden, title: (document.getElementById('updPromptTitle')||{}).textContent||'',
+        cur: (document.getElementById('updPromptCur')||{}).textContent||'',
+        meta: (document.getElementById('updPromptMeta')||{}).textContent||'',
+        notes: (document.getElementById('updPromptNotes')||{}).textContent||'',
+        later: (l&&l.textContent)||'', ignore: (ig&&ig.textContent)||'', go: (g&&g.textContent)||'',
+        active: (document.activeElement&&document.activeElement.id)||'',
+        seen: localStorage.getItem(window.GBUpdatePrompt.SEEN_KEY)||'',
+        seenKey: window.GBUpdatePrompt.SEEN_KEY || '',
+        btn: (document.getElementById('btnUpdate')||{}).textContent||'',
+        updHidden: document.getElementById('upd').hidden };
+    })()`);
+    await ex82(`document.getElementById('updPromptLater').click(); true`);
+    await new Promise(r => setTimeout(r, 50));
+    const later82 = await ex82(`({ promptHidden: document.getElementById('updPrompt').hidden, updHidden: document.getElementById('upd').hidden,
+      seen: localStorage.getItem(window.GBUpdatePrompt.SEEN_KEY)||'' })`);
+    const dlLater82 = dl82.slice();
+    const again82 = await ex82(`window.GBUpdatePrompt.show({version:'1.2.2',notes:'x',size:1},'1.2.1',function(){})`);
+    await new Promise(r => setTimeout(r, 40));
+    const againVisible82 = await ex82(`({ promptHidden: document.getElementById('updPrompt').hidden,
+      active: (document.activeElement&&document.activeElement.id)||'' })`);
+    await ex82(`document.getElementById('updPromptIgnore').click(); true`);
+    const ignored82 = await ex82(`({ promptHidden: document.getElementById('updPrompt').hidden,
+      seen: localStorage.getItem(window.GBUpdatePrompt.SEEN_KEY)||'',
+      ret: window.GBUpdatePrompt.show({version:'1.2.2',notes:'x',size:1},'1.2.1',function(){}) })`);
+    await ex82(`localStorage.removeItem(window.GBUpdatePrompt.SEEN_KEY); window.GBUpdatePrompt.show(${JSON.stringify(found82)}, '1.2.1', function(info,current){ window.__openUpdateFound(info,current,true); }); true`);
+    await new Promise(r => setTimeout(r, 40));
+    const shownAgain82 = await ex82(`(function(){
+      var p=document.getElementById('updPrompt');
+      var evF=new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true,cancelable:true});
+      var evU=new KeyboardEvent('keydown',{key:'u',ctrlKey:true,bubbles:true,cancelable:true});
+      document.dispatchEvent(evF); document.dispatchEvent(evU);
+      return { promptHidden: p.hidden, fPrevented: evF.defaultPrevented, uPrevented: evU.defaultPrevented,
+        srchHidden: document.getElementById('srch').hidden, updHidden: document.getElementById('upd').hidden };
+    })()`);
+    await ex82(`document.getElementById('updPromptGo').click(); true`);
+    await new Promise(r => setTimeout(r, 220));
+    const go82 = await ex82(`({ promptHidden: document.getElementById('updPrompt').hidden, updHidden: document.getElementById('upd').hidden,
+      status: (document.getElementById('updStatus')||{}).textContent||'',
+      goHidden: document.getElementById('updGoBtn').hidden, goDisabled: document.getElementById('updGoBtn').disabled })`);
+    /* 已有其它模态（导出前检查 #pre）时延后，关闭后再弹；默认焦点仍在“稍后” */
+    await ex82(`(function(){ var u=document.getElementById('upd'); if(u) u.hidden=true; localStorage.removeItem(window.GBUpdatePrompt.SEEN_KEY); return true; })()`);
+    const blockedByModal82 = await ex82(`(function(){
+      var pre=document.getElementById('pre'); pre.hidden=false;
+      var ret=window.GBUpdatePrompt.show({version:'1.2.2',notes:'x',size:1},'1.2.1',function(){});
+      var out={ ret:ret, promptHidden:document.getElementById('updPrompt').hidden };
+      pre.hidden=true; return out;
+    })()`);
+    await new Promise(r => setTimeout(r, 900));
+    const deferred82 = await ex82(`({ promptHidden: document.getElementById('updPrompt').hidden,
+      active: (document.activeElement&&document.activeElement.id)||'' })`);
+    await ex82(`document.getElementById('updPromptLater').click(); true`);
+    await new Promise(r => setTimeout(r, 40));
+    /* 光标停在输入框里（正在填写）时同样延后，blur 后再弹 */
+    const typingBlocked82 = await ex82(`(function(){
+      var i=document.createElement('input'); i.id='__upd82inp'; document.body.appendChild(i); i.focus();
+      var ret=window.GBUpdatePrompt.show({version:'1.2.2',notes:'x',size:1},'1.2.1',function(){});
+      return { ret:ret, promptHidden:document.getElementById('updPrompt').hidden };
+    })()`);
+    await ex82(`document.getElementById('__upd82inp').blur(); true`);
+    await new Promise(r => setTimeout(r, 900));
+    const typingDeferred82 = await ex82(`({ promptHidden: document.getElementById('updPrompt').hidden,
+      active: (document.activeElement&&document.activeElement.id)||'' })`);
+    await ex82(`document.getElementById('updPromptLater').click(); var z=document.getElementById('__upd82inp'); if(z) z.remove(); true`);
+    await new Promise(r => setTimeout(r, 40));
+    /* 弹窗已打开时又收到另一版本：不丢请求，先保持当前提示，关闭后立即展示排队的新版本 */
+    const queueFirst82 = await ex82(`(function(){
+      var ret=window.GBUpdatePrompt.show({version:'1.2.2',notes:'先弹',size:1},'1.2.1',function(){});
+      return { ret:ret, hidden:document.getElementById('updPrompt').hidden,
+        title:(document.getElementById('updPromptTitle')||{}).textContent||'' };
+    })()`);
+    const queueSecond82 = await ex82(`(function(){
+      var ret=window.GBUpdatePrompt.show({version:'1.2.3',notes:'排队后弹',size:2},'1.2.1',function(){});
+      return { ret:ret, hidden:document.getElementById('updPrompt').hidden,
+        title:(document.getElementById('updPromptTitle')||{}).textContent||'',
+        notes:(document.getElementById('updPromptNotes')||{}).textContent||'' };
+    })()`);
+    await ex82(`document.getElementById('updPromptLater').click(); true`);
+    await new Promise(r => setTimeout(r, 80));
+    const queuedShown82 = await ex82(`({ hidden: document.getElementById('updPrompt').hidden,
+      title: (document.getElementById('updPromptTitle')||{}).textContent||'',
+      notes: (document.getElementById('updPromptNotes')||{}).textContent||'',
+      active: (document.activeElement&&document.activeElement.id)||'' })`);
+    await ex82(`document.getElementById('updPromptIgnore').click(); true`);
+    const queuedSeen82 = await ex82(`({ hidden: document.getElementById('updPrompt').hidden,
+      seen: localStorage.getItem(window.GBUpdatePrompt.SEEN_KEY)||'' })`);
+    await ex82(`localStorage.removeItem(window.GBUpdatePrompt.SEEN_KEY); true`);
+    /* 更新 IPC 异常（Promise reject）时不能停在“正在检查更新…”或产生未处理的 rejection */
+    await ex82(`window.__rej82 = []; window.addEventListener('unhandledrejection', function (e) {
+      window.__rej82.push(String((e.reason && e.reason.message) || e.reason));
+    }); window.__openUpdate('check'); true`);
+    await new Promise(r => setTimeout(r, 200));
+    const panelInfo82 = await ex82(`({ cur: (document.getElementById('updCur')||{}).textContent||'', updHidden: document.getElementById('upd').hidden })`);
+    ipcMain.removeHandler('update:check');
+    ipcMain.handle('update:check', async () => { throw new Error('mock check crash'); });
+    await ex82(`document.getElementById('updCheckBtn').click(); true`);
+    await new Promise(r => setTimeout(r, 220));
+    const checkReject82 = await ex82(`({ status: (document.getElementById('updStatus')||{}).textContent||'',
+      cls: (document.getElementById('updStatus')||{}).className||'',
+      goHidden: document.getElementById('updGoBtn').hidden, rej: (window.__rej82 || []).slice() })`);
+    ipcMain.removeHandler('update:info');
+    ipcMain.handle('update:info', async () => { throw new Error('mock info crash'); });
+    await ex82(`window.__openUpdate('check'); true`);
+    await new Promise(r => setTimeout(r, 220));
+    const infoReject82 = await ex82(`({ status: (document.getElementById('updStatus')||{}).textContent||'',
+      cls: (document.getElementById('updStatus')||{}).className||'',
+      goHidden: document.getElementById('updGoBtn').hidden, rej: (window.__rej82 || []).slice() })`);
+    const ok82 = !!shown82 && shown82.hidden === false &&
+      shown82.title === '发现新版本 v1.2.2' && shown82.cur === '当前版本 v1.2.1' &&
+      /143\.8 MB/.test(shown82.meta) && /当前报告会先自动保存/.test(shown82.meta) &&
+      /分页与表格修复/.test(shown82.notes) && shown82.later === '稍后' && shown82.ignore === '忽略此版本' && shown82.go === '立即更新' &&
+      shown82.active === 'updPromptLater' && shown82.seen === '' &&
+      shown82.btn === '⟳ 有新版' && shown82.updHidden === true &&
+      /__gb50378-2024$/.test(shown82.seenKey || '') &&
+      later82.promptHidden === true && later82.updHidden === true && later82.seen === '' && dlLater82.length === 0 &&
+      again82 === true && againVisible82.promptHidden === false && againVisible82.active === 'updPromptLater' &&
+      ignored82.promptHidden === true && ignored82.seen === '1.2.2' && ignored82.ret === false &&
+      shownAgain82.promptHidden === false && shownAgain82.fPrevented && shownAgain82.uPrevented &&
+      shownAgain82.srchHidden === true && shownAgain82.updHidden === true &&
+      go82.promptHidden === true && go82.updHidden === false &&
+      dl82.length === 1 && dl82[0] === '1.2.2' && /下载失败：mock stop/.test(go82.status) &&
+      go82.goHidden === false && go82.goDisabled === false &&
+      blockedByModal82.ret === false && blockedByModal82.promptHidden === true &&
+      deferred82.promptHidden === false && deferred82.active === 'updPromptLater' &&
+      typingBlocked82.ret === false && typingBlocked82.promptHidden === true &&
+      typingDeferred82.promptHidden === false && typingDeferred82.active === 'updPromptLater' &&
+      queueFirst82.ret === true && queueFirst82.hidden === false && queueFirst82.title === '发现新版本 v1.2.2' &&
+      queueSecond82.ret === true && queueSecond82.hidden === false &&
+      queueSecond82.title === '发现新版本 v1.2.2' && queueSecond82.notes === '先弹' &&
+      queuedShown82.hidden === false && queuedShown82.title === '发现新版本 v1.2.3' &&
+      queuedShown82.notes === '排队后弹' && queuedShown82.active === 'updPromptLater' &&
+      queuedSeen82.hidden === true && queuedSeen82.seen === '1.2.3' &&
+      panelInfo82.updHidden === false && /v1\.2\.1/.test(panelInfo82.cur) &&
+      /^检查失败：.*mock check crash/.test(checkReject82.status) && /更新源设置/.test(checkReject82.status) &&
+      /err/.test(checkReject82.cls) && checkReject82.goHidden === true && checkReject82.rej.length === 0 &&
+      /^读取更新信息失败：.*mock info crash/.test(infoReject82.status) && /检查更新/.test(infoReject82.status) &&
+      /err/.test(infoReject82.cls) && infoReject82.goHidden === true && infoReject82.rej.length === 0;
+    report('启动更新提示：默认焦点稍后/忽略此版本才不再提示/按规范隔离不互相压制/模态或输入中延后/弹窗期间拦截快捷键/排队新版本/立即更新进入面板/更新面板异常兜底',
+      ok82, JSON.stringify({ ok82, shown82, later82, again82, againVisible82, ignored82, shownAgain82, go82,
+        blockedByModal82, deferred82, typingBlocked82, typingDeferred82, queueFirst82, queueSecond82, queuedShown82, queuedSeen82, dl82,
+        panelInfo82, checkReject82, infoReject82 }));
+  } catch (e82) { report('启动更新提示回归', false, String(e82 && e82.stack || e82)); }
+  finally {
+    try { if (wUpd82 && !wUpd82.isDestroyed()) wUpd82.destroy(); } catch (e1) { }
+    for (const ch of ['update:info', 'update:check', 'update:download', 'update:apply']) { try { ipcMain.removeHandler(ch); } catch (e2) { } }
+    /* 后续用例（如 50878 配套能力）沿用前面注册的 update:info 桩：版本 1.0.0 / 已打包 */
+    try { ipcMain.handle('update:info', async () => ({ ok: true, version: '1.0.0', packaged: true, cfg: { mode: 'github', owner: '', repo: '' } })); } catch (e3) { }
+    mocks.winContextMock = null;
+  }
 
 };

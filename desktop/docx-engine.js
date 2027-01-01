@@ -63,7 +63,8 @@ function setTInner(open, inner, close) {
 /* 收尾兜底：模板里没有任何数据映射的占位格（如重复的合计格、被建筑类型过滤掉的整行、
    某些下拉占位），导出时不能把「点击填写 / 输入 / 选择一项」原样留在报告里，统一清成空白。
    段落内嵌的输入位（如「（原因____）」「数量____个」）清空占位后保留等宽空白和模板下划线；
-   表格单元格内的空白格仍按原来的清爽空白处理，避免非适用行/空分格出现多余下划线。
+   表格单元格内的空白格仍按原来的清爽空白处理，避免非适用行/空分格出现多余下划线，
+   旧式 FORMTEXT 窗体域的域代码与下划线也一并清掉。
    同时处理：
    1) 同一段落由多个 run 拼成的占位（50878 的「单击此处输入名称」「单击此处粘贴图片。」）；
    2) FF 窗体域 w:default 默认值，否则 Word/WPS 打开时可能用默认值把「点击填写」再显示出来。 */
@@ -125,6 +126,11 @@ function clearResidualPlaceholders(xml) {
         });
       } else {
         seg = seg.replace(/(<w:t(?:\s[^>]*)?>)[^<]*(<\/w:t>)/g, '$1$2');
+        /* 表格单元格里的占位是旧式 FORMTEXT 窗体域时，只清文字会留下域代码和
+           模板下划线（空白格出现一条短下划线），这里一并清掉。 */
+        if (/<w:(?:fldChar|instrText)\b/.test(seg)) {
+          seg = stripFormFieldCodes(seg).replace(RE_RUN, stripRunUnderline);
+        }
       }
     }
     out += src.slice(last, pos) + seg;
@@ -295,6 +301,62 @@ function runPlainText(run) {
   return hits.map(function (x) {
     return unescXml(x.replace(/^<w:t(?:\s[^>]*)?>/, '').replace(/<\/w:t>$/, ''));
   }).join('');
+}
+
+/* 只有 ActiveX 控件、没有文字的段落（如控制项「达标自评」下一行）：取控件所在 run 的 rPr
+   ——模板里是加粗 12pt 黑色（pPr 的 rPr 反而缺 sz），整段重写文字时必须沿用它，
+   不能另写字号/不加粗的 rPr 覆盖，否则输出行和模板对不上。 */
+function firstCtlRunRpr(seg) {
+  const runs = String(seg || '').match(new RegExp(RE_RUN.source, 'g')) || [];
+  for (let i = 0; i < runs.length; i++) {
+    if (!/<w:control\b/.test(runs[i])) continue;
+    const rm = runs[i].match(/<w:rPr>[\s\S]*?<\/w:rPr>/);
+    if (rm) return rm[0];
+  }
+  return '';
+}
+
+/* 达标自评复选框：用 Word/WPS 原生「复选框内容控件」（w14:checkbox）代替静态文字。
+   - 已勾/未勾都用 MS Gothic 的 ☑(U+2611) / ☐(U+2610)，二者同字号同方框大小，
+     不会出现 WPS/Word 下未勾选的 □ 比 ☑ 小一圈；
+   - 点击方框即可在原文件里切换达标/不达标，回导时按 w14:checked 状态读取；
+   - 字形 run 只换符号字体，其余（加粗/12pt/黑色等）与标签 run 一样沿用模板控件 run 的完整 rPr，
+     段落 pPr（行距 288 auto）原样保留。 */
+const CTL_SDT_FONT = 'MS Gothic';
+function rprWithFont(rpr, font) {
+  let s = (rpr && /<w:rPr>[\s\S]*?<\/w:rPr>/.test(rpr)) ? rpr : '<w:rPr></w:rPr>';
+  s = s.replace(/<w:rFonts\b[^>]*\/>/g, '').replace(/<w:rFonts\b[^>]*>[\s\S]*?<\/w:rFonts>/g, '');
+  const rf = '<w:rFonts w:ascii="' + font + '" w:hAnsi="' + font + '" w:eastAsia="' + font + '" w:cs="' + font + '"/>';
+  return s.replace('<w:rPr>', '<w:rPr>' + rf);
+}
+function ctlCheckSdt(on, id, rpr) {
+  const symRpr = rprWithFont(rpr, CTL_SDT_FONT);
+  const glyph = on ? '☑' : '☐';
+  return '<w:sdt><w:sdtPr>' + symRpr + '<w:id w:val="' + id + '"/><w14:checkbox>' +
+    '<w14:checked w14:val="' + (on ? '1' : '0') + '"/>' +
+    '<w14:checkedState w14:val="2611" w14:font="' + CTL_SDT_FONT + '"/>' +
+    '<w14:uncheckedState w14:val="2610" w14:font="' + CTL_SDT_FONT + '"/>' +
+    '</w14:checkbox></w:sdtPr><w:sdtContent><w:r>' + symRpr + '<w:t>' + glyph + '</w:t></w:r></w:sdtContent></w:sdt>';
+}
+/* 用内容控件重建「达标自评」下一行；cv: y=达标 / n=不达标 / u=待确认（两框都不勾）。
+   prefix 只在模板缺失独立复选框行、退回改写标题段时使用。 */
+function buildCtlPara(seg, cv, idBase, prefix) {
+  const pm = /<w:p(?=[\s>])[^>]*>/.exec(seg);
+  const open = pm ? pm[0].replace(/\s*\/>$/, '>') : '<w:p>';
+  const pprM = seg.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
+  const ppr = pprM ? pprM[0] : '';
+  let rpr = firstCtlRunRpr(seg) || firstTextRunRpr(seg) || '';
+  if (!rpr) {
+    const pr = ppr.match(/<w:rPr>[\s\S]*?<\/w:rPr>/);
+    if (pr) rpr = pr[0];
+  }
+  if (!rpr) rpr = '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>';
+  const pre = prefix ? '<w:r>' + rpr + '<w:t xml:space="preserve">' + escXml(prefix) + '</w:t></w:r>' : '';
+  return open + ppr + pre +
+    ctlCheckSdt(cv === 'y', idBase, rpr) +
+    '<w:r>' + rpr + '<w:t xml:space="preserve"> 达标　</w:t></w:r>' +
+    ctlCheckSdt(cv === 'n', idBase + 1, rpr) +
+    '<w:r>' + rpr + '<w:t xml:space="preserve"> 不达标</w:t></w:r></w:p>';
 }
 
 function firstTextRunRpr(seg) {
@@ -984,9 +1046,22 @@ function fillRowFields(seg, vals, alls, keepPPr, fallbackPPr) {
         out.push(cell);
       }
     } else if (alls && alls[k]) {
-      out.push(cellAllText(cell, vals[k] == null ? '' : vals[k], keepPPr, false, false, fallbackPPr));
+      const val = vals[k] == null ? '' : vals[k];
+      /* 多选项/单选格优先按模板控件原位勾选，保留每个选项原有的分段与格式；
+         控件数量对不上时再退回整格重写（同样按模板分段拆行）。 */
+      const marks = [];
+      String(val).replace(/[☑□]/g, function (ch) { marks.push(ch); return ch; });
+      const nCtl = (cell.match(/<w:control\b/g) || []).length;
+      if (nCtl > 0 && marks.length === nCtl) out.push(setCellChecks(cell, marks, val));
+      else out.push(cellChecksFallbackText(cell, val));
     } else {
-      out.push(fillParaFields(cell, [vals[k]]));
+      /* 新增行是从模板行克隆出来的，模板里的「点击填写」多为带下划线的旧式
+         FORMTEXT 窗体域；回填后必须像普通格一样把域代码和下划线一并清掉。 */
+      let filledCell = fillParaFields(cell, [vals[k]]);
+      if (/<w:(?:fldChar|instrText)\b/.test(cell)) {
+        filledCell = stripFormFieldCodes(filledCell).replace(RE_RUN, stripRunUnderline);
+      }
+      out.push(filledCell);
     }
     prev = r[1];
   });
@@ -1085,6 +1160,59 @@ function cellAllText(seg, value, keepPPr, firstLine, splitLines, fallbackPPr) {
     runsXml += checkRunsForLine(line, rpr, ctlSz);
   });
   return head + '<w:p>' + ppr + runsXml + '</w:p></w:tc>';
+}
+
+/* 保留模板单元格里预留的多段行结构，逐段填内容，而不是整格压成“1 段 + 软换行”：
+   工业模板「实际提交材料」框是一个 1×1 单元格内预先排好的多段（每段“序号 + 占位符”），
+   模板有几段就保留几段（行高/边框/段落格式原样），软件行数少于模板时补空序号行，
+   多于模板时克隆最后一段继续填（与国标实际提交材料表超行克隆模板行一致）。 */
+function cellAttRows(seg, rows, mark) {
+  const m = seg.match(/^<w:tc(?:\s[^>]*)?>\s*<w:tcPr>[\s\S]*?<\/w:tcPr>/);
+  const head = m ? m[0] : (seg.match(/^<w:tc(?:\s[^>]*)?>/) || ['<w:tc>'])[0];
+  const close = seg.lastIndexOf('</w:tc>');
+  const body = seg.slice(head.length, close >= 0 ? close : seg.length);
+  const paras = [];
+  const re = /<w:p(?=[\s>])|<\/w:p>/g;
+  let mm, depth = 0, start = -1;
+  while ((mm = re.exec(body))) {
+    if (mm[0].charAt(1) !== '/') {
+      if (depth === 0) start = mm.index;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0) paras.push(body.slice(start, mm.index + mm[0].length));
+    }
+  }
+  const lines = Array.isArray(rows)
+    ? rows.map(function (x) { return String(x == null ? '' : x); })
+    : String(rows == null ? '' : rows).replace(/\r\n?/g, '\n').split('\n');
+  if (!paras.length) return cellAllText(seg, lines.join('\n'), true, false, true);
+  /* 数据行不足模板预留行时，空行沿用模板该段自带的序号（如“4 单击此处输入文字。”→“4”） */
+  function tmplNo(p) {
+    const txt = p.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const n = /^(\S+)\s+(?:单击此处输入文字|单击此处粘贴图片|单击此处输入名称|点击填写)/.exec(txt);
+    return n ? n[1] : '';
+  }
+  /* 模板首段没有 pPr 时，按旧版 cellAllText 规则补左对齐，避免表格样式把材料框回落到居中 */
+  function keepLeft(p) {
+    if (/<w:pPr(?:\s[^>]*)?>/.test(p)) return p;
+    return p.replace(/^(<w:p(?=[\s>])[^>]*>)/, '$1<w:pPr><w:jc w:val="left"/></w:pPr>');
+  }
+  const out = paras.map(function (p, i) {
+    const v = i < lines.length ? lines[i] : tmplNo(p);
+    return keepLeft(paraAllText(p, v));
+  });
+  /* 超出模板预留行的数据：只有真的填了材料才克隆模板末段，空白序号行不追加，
+     避免把软件里多出来的空白占位行（如基本规定 attCount=15 vs 模板 13 行）带进报告 */
+  const noOnlyRe = /^(?:[A-Za-z][.．\-]?\d{1,3}(?:[.．\-]\d{1,2})*|\d{1,3}(?:[.．\-]\d{1,2})*|[一二三四五六七八九十]{1,3})[.、．]?$/;
+  for (let i = paras.length; i < lines.length; i++) {
+    const extra = String(lines[i] == null ? '' : lines[i]).trim();
+    if (!extra || noOnlyRe.test(extra)) continue;
+    out.push(keepLeft(paraAllText(paras[paras.length - 1], lines[i])));
+  }
+  /* 临时标记本次真正填过的材料框，供 fixTablePageFlow 判断“多段小框整框同页”，
+     不会写进最终文档（fixTablePageFlow 收口时全部去掉） */
+  return head + (mark ? '<!--gbratt-->' : '') + out.join('') + '</w:tc>';
 }
 
 /* 多选项格兜底重写：模板里选项是分段或段内换行的（如 6.2.3 公共建筑 5 项、5.2.1 的 10%/20%），
@@ -1260,6 +1388,7 @@ function replaceParaText(seg, value, cleanAll, rprFix) {
     const fast = rewriteCheckboxPara(seg, value);
     if (fast) return fast;
   }
+  const ctlRpr = firstCtlRunRpr(seg);
   const ctlSz = ctlBoxHeightSz(seg);
   /* 模板选项段落里的复选框是 ActiveX 控件（w:object>w:control，渲染成方框图片）。
      整段重写时必须先清掉，否则文字换了、方框还在，末尾会残留一串 □ */
@@ -1275,7 +1404,8 @@ function replaceParaText(seg, value, cleanAll, rprFix) {
   /* 段落里一个 w:t 都没有（模板把「☐达标 ☐不达标」做成图片）：直接在 pPr 后补一个 run */
   const ppr = out2.match(/<w:pPr>[\s\S]*?<\/w:pPr>/);
   const rprM = ppr ? ppr[0].match(/<w:rPr>[\s\S]*?<\/w:rPr>/) : null;
-  const rpr = rprFix || (rprM ? rprM[0] : '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>');
+  /* 无文字的控件段优先沿用模板控件 run 的完整 rPr（加粗/字号/颜色），其次 pPr rPr，最后默认正文 */
+  const rpr = rprFix || ctlRpr || (rprM ? rprM[0] : '<w:rPr><w:rFonts w:hint="eastAsia"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>');
   const run = '<w:r>' + rpr + '<w:t xml:space="preserve">' + v + '</w:t></w:r>';
   let out = out2;
   if (ppr) {
@@ -1513,12 +1643,14 @@ function findParaByText(xml, paras, old, opt, pc) {
 }
 
 /* 把内容控件（sdt）外壳整层剥掉，只留里面的内容（run / 段落 / 表格）。
-   从最内层开始剥（内容里不能再含 <w:sdt>），循环到没有为止，避免嵌套时配对错位。 */
+   从最内层开始剥（内容里不能再含 <w:sdt>），循环到没有为止，避免嵌套时配对错位。
+   例外：带 w14:checkbox 的复选框内容控件必须原样保留，否则「达标自评」导出后不可点击。 */
 function unwrapSdt(xml) {
   let out = xml;
   for (let guard = 0; guard < 30; guard++) {
     let changed = false;
     out = out.replace(/<w:sdt(?:\s[^>]*)?>((?:(?!<w:sdt(?=[\s>]))[\s\S])*?)<\/w:sdt>/g, function (all, inner) {
+      if (/<w14:checkbox\b/.test(inner)) return all;
       changed = true;
       let x = inner.replace(/<w:sdtPr(?:\s[^>]*)?>[\s\S]*?<\/w:sdtPr>|<w:sdtPr(?:\s[^>]*)?\/>/g, '');
       /* sdtEndPr 也要一起删：只删 sdtPr/sdtContent 会留下孤立的 sdtEndPr，
@@ -1531,6 +1663,23 @@ function unwrapSdt(xml) {
     if (!changed) break;
   }
   return out;
+}
+/* 校验/收口共用：只允许保留带 w14:checkbox 的复选框内容控件，其余 sdt 都算残留 */
+function hasResidualSdt(xml) {
+  let s = String(xml || '');
+  for (let guard = 0; guard < 30; guard++) {
+    const prev = s;
+    s = s.replace(/<w:sdt(?:\s[^>]*)?>((?:(?!<w:sdt(?=[\s>]))[\s\S])*?)<\/w:sdt>/g, function (all, inner) {
+      return /<w14:checkbox\b/.test(inner) ? '' : all;
+    });
+    if (s === prev) break;
+  }
+  return /<w:sdt(?=[\s>\/])/.test(s);
+}
+/* 少数自定义模板（旧版 Word/转换器生成）根节点没声明 w14 命名空间，注入复选框控件前补上 */
+function ensureW14Ns(xml) {
+  if (!/<w14:checkbox\b/.test(xml) || /<w:document\b[^>]*\bxmlns:w14=/.test(xml)) return xml;
+  return xml.replace(/<w:document\b/, '<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"');
 }
 
 /* ================= 版式收口 ================= */
@@ -1613,11 +1762,38 @@ function fitCover(xmlOrig, xml) {
   };
   const lines = rowLines(tblNew);       /* 只看前 3 行（项目名称 / 建设单位 / 参与单位）：表是被这三行撑高的 */
   let extra = 0;                       /* 比模板多出来的行数 */
-  let units = 1;                       /* 一行里最多几家单位 */
   for (let i = 0; i < COVER_ROWS; i++) {
     extra += Math.max(0, (lines[i] || 1) - 1);
-    units = Math.max(units, lines[i] || 1);
   }
+  /* 统计真正的「参与单位」家数：只数参与单位字段里的显式换行（一行一家），
+     不能把同一格里的「建设单位 1 行 + 参与单位 2 行」合计 3 行误当成 3 家单位。
+     旧式/自定义封面若没有「参与单位名称：」标签，则退回按格内最大行数估算。 */
+  const countUnits = function (tblSeg) {
+    const rows = tblSeg.match(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g) || [];
+    let maxUnits = 1;
+    for (let ri = 0; ri < Math.min(rows.length, COVER_ROWS); ri++) {
+      let found = false, labeled = 0, fallback = 1;
+      (rows[ri].match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) || []).forEach(function (cell) {
+        let cellLn = 0, inPart = false;
+        (cell.match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || []).forEach(function (p) {
+          const txt = cellPlain(p);
+          cellLn += estLines(txt, 6462);
+          if (/参与单位(?:名称)?[：:]/.test(txt)) {
+            found = true;
+            inPart = true;
+            const val = txt.replace(/^[\s\S]*?参与单位(?:名称)?[：:][\s\u3000]*/, '');
+            labeled += Math.max(1, val ? val.split('\n').length : 0);
+          } else if (inPart) {
+            labeled += Math.max(1, txt.split('\n').length);
+          }
+        });
+        if (cellLn > fallback) fallback = cellLn;
+      });
+      maxUnits = Math.max(maxUnits, found ? labeled : fallback);
+    }
+    return maxUnits;
+  };
+  const units = countUnits(tblNew);
   /* 不管有没有换行，协会行一律钉死：参与单位 1 家还是 6 家，它都停在同一高度 */
   if (extra <= 0) return pinAssoc(xml);
 
@@ -1670,12 +1846,35 @@ function pinAssoc(xml) {
   jobs.sort(function (x, y) { return y.s - x.s; });
   let out = xml;
   jobs.forEach(function (j) { out = out.slice(0, j.s) + j.xml + out.slice(j.e); });
-  return out;
+  return fixCoverVAlign(out);
 }
 
-/* 二、效果图 / 总平面图：图注与图片各占一页，图注孤零零留在上一页。
-   两件事：① 图片所在的表格行高按图片实际高度收口（模板固定留了 10cm 空框，图小就一大片空白）；
-   ② 给图注段落加 keepNext，使它和下面的图片表格永远同页。 */
+/* 封面字段（如「参与单位名称：」）：值为多行时标签单元格不能再垂直居中，
+   否则标签夹在单位列表中间；多行时整行单元格改为顶端对齐，与第一行单位齐平。 */
+function fixCoverVAlign(xml) {
+  /* 封面表始终是正文第一张表；不依赖“协会 编制”锚点（工业标准模板封面没有协会行） */
+  const tbls = scan(xml, /<w:tbl(?=[\s>])|<\/w:tbl>/g);
+  if (!tbls.length) return xml;
+  const p = { tbl: tbls[0] };
+  const tblSeg = xml.slice(p.tbl[0], p.tbl[1]);
+  let changed = false;
+  const tblNew = tblSeg.replace(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g, function (row) {
+    if (!/<w:vAlign w:val="center"\s*\/>/.test(row)) return row;
+    let multi = false;
+    (row.match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) || []).forEach(function (cell) {
+      let ln = 0;
+      (cell.match(/<w:p(?=[\s>])[\s\S]*?<\/w:p>/g) || []).forEach(function (par) {
+        const tx = cellPlain(par);
+        if (tx.trim()) ln += tx.split('\n').length;
+      });
+      if (ln > 1) multi = true;
+    });
+    if (!multi) return row;
+    changed = true;
+    return row.replace(/<w:vAlign w:val="center"\s*\/>/g, '<w:vAlign w:val="top"/>');
+  });
+  return changed ? xml.slice(0, p.tbl[0]) + tblNew + xml.slice(p.tbl[1]) : xml;
+}
 function fixImageBlocks(xml) {
   const tbls = scan(xml, /<w:tbl(?=[\s>])|<\/w:tbl>/g);
   const rows = scan(xml, /<w:tr(?=[\s>])|<\/w:tr>/g);
@@ -1695,9 +1894,15 @@ function fixImageBlocks(xml) {
       const ext = rs.match(/<wp:extent cx="\d+" cy="(\d+)"\/>/);
       if (!ext) return;
       const tw = Math.round(+ext[1] / EMU_CM * 567) + 180;
+      /* 模板已经给效果图框预留了固定行高（如 6333 twips≈11.17cm）时必须保持模板框高，
+         不能为了贴合图片把它压扁；只有图片本身比模板框还高时才把行高撑到装得下图片。 */
+      const hm = /<w:trHeight\b[^>]*\bw:val="(\d+)"/.exec(rs);
+      const tplTw = hm ? parseInt(hm[1], 10) : 0;
+      if (tplTw >= tw) return;
+      const needTw = Math.max(tplTw || 0, tw);
       const rs2 = /<w:trHeight[^>]*\/>/.test(rs)
-        ? rs.replace(/<w:trHeight[^>]*\/>/, '<w:trHeight w:val="' + tw + '" w:hRule="atLeast"/>')
-        : rs.replace(/<w:trPr>/, '<w:trPr><w:trHeight w:val="' + tw + '" w:hRule="atLeast"/>');
+        ? rs.replace(/<w:trHeight[^>]*\/>/, '<w:trHeight w:val="' + needTw + '" w:hRule="atLeast"/>')
+        : rs.replace(/<w:trPr>/, '<w:trPr><w:trHeight w:val="' + needTw + '" w:hRule="atLeast"/>');
       if (rs2 !== rs) jobs.push({ s: r[0], e: r[1], xml: rs2 });
     });
     /* 图注和图片表格之间可能隔着空段：往前跳过空段找图注，图注和这些空段一起加 keepNext，
@@ -1748,6 +1953,23 @@ function fixImageBlocks(xml) {
 function addPageBreakBefore(seg) {
   if (!seg || /<w:pageBreakBefore\b/.test(seg)) return seg;
   return pprEnsureInPara(seg, ['<w:pageBreakBefore/>']);
+}
+
+/* 模板里的独立分页空段（只含 <w:br w:type="page"/>）被并入下一段的 pageBreakBefore 后，
+   手动分页符原本会吃掉的“继承自段落样式的段前距”会重新生效（如 GB 的 heading1
+   before=340，会把标题和后面的效果图/总平面图整体下移，挤成两页）。合并分页时，
+   若下一段没有直接写 w:before，就把段前距显式归零，保持模板手动分页后的页顶位置。 */
+function clearInheritedBeforeSpacing(seg) {
+  if (!seg) return seg;
+  const pprM = /<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>/.exec(seg);
+  if (!pprM) return pprEnsureInPara(seg, ['<w:spacing w:before="0"/>']);
+  const ppr = pprM[0];
+  const spM = /<w:spacing\b[^>]*\/>/.exec(ppr);
+  if (!spM) return pprEnsureInPara(seg, ['<w:spacing w:before="0"/>']);
+  const sp = spM[0];
+  if (/\bw:before="/.test(sp)) return seg;
+  const nsp = sp.replace(/<w:spacing\b/, '<w:spacing w:before="0"');
+  return seg.slice(0, pprM.index) + ppr.replace(sp, nsp) + seg.slice(pprM.index + pprM[0].length);
 }
 
 /* 仅含一个分页符/空白的「过渡段」：模板常在表格与下一条文之间放空段 + 独立分页段，
@@ -1927,8 +2149,8 @@ function fixClausePageFlow(xml, headingStyleIds) {
 /* 表格分页收口（不改文字、行高、边框、列宽，只补 Word 分页属性）：
    1) 所有行禁跨页拆行（cantSplit）；
    2) 跨页时重复表头（tblHeader）；
-   3) 中小表格整表同页（除末行外 keepNext），避免表尾几行空框/合计行单独掉到下一页；
-   4) 超出一页的大表格允许跨页，但表首 3 行与表尾 2 行分别绑定，避免页底/页顶孤立一行；
+   3) 小表格整表同页（仅限少行且高度不超过约 1/3 页；较高表允许跨页，避免留大片空白）；
+   4) 超出一页/较高的表格允许跨页，但表首 3 行与表尾 2 行分别绑定，避免页底/页顶孤立一行；
    5) 单元格短段落 keepLines，表格前标题/导语 keepNext；
    6) 不改模板文件本身，只在导出结果上处理；实际提交材料表的预留空行、行高、边框保持原样。 */
 const TRPR_ORDER = {
@@ -2027,7 +2249,28 @@ function fixTablePageFlow(xml) {
     if (curStart < body.length) blocks.push({ tag: 'raw', xml: body.slice(curStart) });
   }
 
-  /* 版心可用高度（A4 模板约 13958 twips），整表同页保守取 80% 以内 */
+  /* 1) 分节符段落去重分页（Word 专项）：段内 <w:sectPr>（默认 nextPage）本身就会在分节处
+     另起一页；模板常在同一个空段落里再带一个 <w:br w:type="page"/>，Word 会连续分两次页，
+     在 8.2.9 材料表与第 9 章之间生成整页只有页眉页脚的纯空白页（WPS 会折叠其中一次分页，
+     所以只在 WPS 看容易漏掉）。这里把非连续/非分栏分节符段落里的显式分页符和
+     pageBreakBefore 去掉，保留 sectPr、文字和 TOC 书签；continuous/nextColumn 分节符的
+     显式分页仍可能是必要的，保持不动。 */
+  blocks.forEach(function (b) {
+    if (!b || b.tag !== 'p' || !/<w:sectPr\b/.test(b.xml)) return;
+    const sm = /<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/.exec(b.xml);
+    if (!sm) return;
+    const tm = /<w:type\b[^>]*\bw:val="([^"]+)"/.exec(sm[0]);
+    const sectType = tm ? tm[1] : 'nextPage';
+    if (sectType === 'continuous' || sectType === 'nextColumn') return;
+    b.xml = stripInlinePageBreaks(b.xml)
+      .replace(/<w:pageBreakBefore\b[^>]*\/>/g, '')
+      .replace(/<w:pageBreakBefore\b[^>]*>[\s\S]*?<\/w:pageBreakBefore>/g, '');
+  });
+
+  /* 版心可用高度（A4 模板约 13958 twips）。
+     只有“行数少且高度不超过版心约 1/3”的小表才整表同页；超过这个体量的表格
+     允许跨页（行仍不拆、表头重复、表首/表尾各绑定 2 行），避免整表下移后
+     上一页留下半页空白。 */
   let pageAvailH = 13958;
   const pgSzM = /<w:pgSz\b[^>]*\bw:h="(\d+)"/.exec(xml);
   const pgMarM = /<w:pgMar\b[^>]*>/.exec(xml);
@@ -2037,8 +2280,8 @@ function fixTablePageFlow(xml) {
     const v = (+pgSzM[1]) - (mt ? +mt[1] : 0) - (mb ? +mb[1] : 0);
     if (v > 4000) pageAvailH = v;
   }
-  const wholeMaxH = Math.floor(pageAvailH * 0.80);
-  const wholeMaxRows = 18;
+  const wholeMaxH = Math.floor(pageAvailH * 0.35);
+  const wholeMaxRows = 10;
 
   const getRows = function (tblXml) {
     return tblXml.match(/<w:tr(?=[\s>])[^>]*>[\s\S]*?<\/w:tr>/g) || [];
@@ -2087,11 +2330,44 @@ function fixTablePageFlow(xml) {
     if (/序号|名称|编号|条文|材料|技术要求|是否|评价内容|评价分值|自评得分|分值范围|项目情况|功能或类型|数量|作用|共享|房间类型|指标|设备|参数|类型|星级|自评情况|证明路径|控制项|评分项/.test(joined)) return true;
     return nonEmpty.every(function (t) { return t.length <= 15; }) && !/^\d/.test(nonEmpty[0]);
   };
+  /* 多级表头第二行及后续子表头：模板里常见第一行是跨列/纵向合并的组表头
+     （如“照明功率密度（W/m2）”跨 4 列），下一行是“实际值｜标准值｜实际值｜目标值”
+     的子列名；这一行若没标 tblHeader，跨页续表就只剩第一行表头。识别这类
+     连续子表头行：上一级表头有纵向合并 restart + 横向 gridSpan，当前行承接
+     纵向合并 continue，且内容全是短的列名标签（不是数字/勾选/长句）。 */
+  const looksSubHeaderRow = function (rowXml, groupRowXml) {
+    if (!rowXml || !groupRowXml) return false;
+    const groupHasRestart = /<w:vMerge\b[^>]*\bw:val="restart"/.test(groupRowXml);
+    const groupHasSpan = /<w:gridSpan\b[^>]*\bw:val="(?:[2-9]|\d{2,})"/.test(groupRowXml);
+    if (!groupHasRestart || !groupHasSpan) return false;
+    /* 纵向合并续格：Word 常写 <w:vMerge/>，也有的模板写 w:val="continue" */
+    const curHasContinue = /<w:vMerge\b[^>]*\bw:val="continue"/.test(rowXml) || /<w:vMerge\s*\/>/.test(rowXml);
+    if (!curHasContinue) return false;
+    const nonEmpty = rowCellTexts(rowXml).filter(Boolean);
+    if (nonEmpty.length < 2) return false;
+    if (nonEmpty.some(function (t) { return t.length > 32 || /[。；]/.test(t); })) return false;
+    if (nonEmpty.some(function (t) { return /^[\d.～~\/\-—%]+$/.test(t) || /^[☑□√]/.test(t); })) return false;
+    return true;
+  };
   const processTable = function (tblXml) {
     let rows = getRows(tblXml);
     if (!rows.length) return tblXml;
     const n = rows.length;
-    rows = rows.map(function (r) { return trprAddFlag(r, 'cantSplit'); });
+    /* 单行单格内容框（评价要点/实际提交材料等）按模板原状保留行分页设置：
+       模板未禁止行跨页时不要强加 cantSplit，否则超长评价框会被整体推到下一页，
+       前页只剩“1 评价要点：”标题造成近空白页。改为允许内容框自然跨页延续。
+       多行表格仍逐行加 cantSplit（行不拆、仅在行间跨页）。 */
+    const isOneCellBox = n === 1 && getCells(rows[0]).length === 1;
+    /* 小体量的多段内容框（工业「实际提交材料」按模板预留段展开后的 4~13 行）整框同页，
+       避免只溢出一行到下一页、下一段条文又强制分页造成近空白页；超长单格内容框仍允许自然跨页。 */
+    let smallMultiParaBox = false;
+    if (isOneCellBox && /<!--gbratt-->/.test(rows[0])) {
+      const pN = (rows[0].match(/<w:p(?=[\s>])/g) || []).length;
+      if (pN >= 2 && pN <= 20 && estimateTableH(rows[0]) <= Math.floor(pageAvailH * 0.5)) smallMultiParaBox = true;
+    }
+    rows = rows.map(function (r) {
+      return isOneCellBox ? (smallMultiParaBox ? trprAddFlag(r, 'cantSplit') : r) : trprAddFlag(r, 'cantSplit');
+    });
 
     /* 识别真正表头：模板已有 tblHeader 的行全部保留；没有的按列名行补首行 */
     let headerIdx = [];
@@ -2105,6 +2381,18 @@ function fixTablePageFlow(xml) {
       rows[0] = trprAddFlag(rows[0], 'tblHeader');
       headerIdx = [0];
     }
+    /* 表头不是只有首行时，把紧跟的连续子表头行一并标成 tblHeader，跨页续表才能整段重复 */
+    if (headerIdx.length && headerIdx[0] === 0) {
+      let hk = 0;
+      while (headerIdx.indexOf(hk) >= 0) hk++;
+      for (; hk < n && hk <= 4; hk++) {
+        if (headerIdx.indexOf(hk) >= 0) continue;
+        if (!looksSubHeaderRow(rows[hk], rows[0])) break;
+        rows[hk] = trprAddFlag(rows[hk], 'tblHeader');
+        headerIdx.push(hk);
+      }
+    }
+    headerIdx.sort(function (a, b) { return a - b; });
 
     const estH = estimateTableH(rows.join(''));
     const whole = n > 1 && n <= wholeMaxRows && estH <= wholeMaxH;
@@ -2118,6 +2406,8 @@ function fixTablePageFlow(xml) {
       if (n >= 3) keepNextRows.add(1);
       keepNextRows.add(n - 2);
     }
+    /* 多级表头的每一行都和下一行同页，避免表头残行单独留在页底 */
+    headerIdx.forEach(function (idx) { if (idx < n - 1) keepNextRows.add(idx); });
     rows = rows.map(function (r, i) {
       let out = r;
       if (keepNextRows.has(i)) out = addRowParaFlag(out, '<w:keepNext/>');
@@ -2168,20 +2458,43 @@ function fixTablePageFlow(xml) {
     }
     let nx = stripInlinePageBreaks(nb.xml);
     nx = addPageBreakBefore(nx);
+    nx = clearInheritedBeforeSpacing(nx);
     if (bm) nx = prependParaContent(nx, bm);
     blocks[ni].xml = nx;
     blocks.splice(bi, ni - bi);
   }
 
-  /* 表格前的标题/导语与表格同页：往前跨过空段找紧邻的说明段，加 keepNext */
+  /* 表格前的标题/导语与表格同页：往前跨过空段找紧邻的说明段，加 keepNext。
+     模板里表格前常有一组连续标题：条文要点小标题（如「2、评价要点」「空气污染物浓度：」）
+     + 表前导语（如「建议提交材料及技术要求：」），旧逻辑只给紧邻表格的一段加 keepNext，
+     前面的小标题仍会被单独甩在页底。这里把连续的小标题/导语按逻辑组一起链到表格：
+     紧邻的一段保持原有行为；若它是短小标题/导语（冒号结尾、编号小标题、模板小标题样式），
+     再最多向前带上 2 段同类短标题，遇到正文、长段或另一张表格即停。 */
   const canKeepPrevPara = function (p) {
     return !!p && p.tag === 'p' && !/<w:sectPr\b|<w:drawing\b|<w:pict\b|<w:object\b|<w:br\b[^>]*w:type="page"|<w:pageBreakBefore\b/.test(p.xml);
+  };
+  const paraStyleId = function (p) {
+    const mm = /<w:pStyle\b[^>]*\bw:val="([^"]+)"/.exec(p.xml || '');
+    return mm ? mm[1] : '';
+  };
+  const isCaptionLead = function (p) {
+    if (!canKeepPrevPara(p)) return false;
+    const t = cellPlain(p.xml).trim();
+    if (!t || t.length > 60) return false;
+    if (/[：:]$/.test(t)) return true;
+    if (/^\s*\d+[、.．]\s*\S/.test(t) && t.length <= 24) return true;
+    /* 模板里「证明材料」「评价要点」「达标自评」等小标题没有冒号、也没有独立样式，
+       在 WPS 里同样会被甩在页底，必须和后面的导语/表格算作同一组 */
+    if (/^(?:达标自评|得分自评|评价要点|证明材料|实际提交材料|建议提交材料.*|关键技术指标)$/.test(t)) return true;
+    const sid = paraStyleId(p);
+    return (sid === '61' || sid === '62') && t.length <= 40;
   };
   for (let bi = 0; bi < blocks.length; bi++) {
     if (blocks[bi].tag !== 'tbl') continue;
     blocks[bi].xml = processTable(blocks[bi].xml);
     let j = bi - 1;
     const chain = [];
+    let textCount = 0;
     while (j >= 0) {
       const b = blocks[j];
       if (b.tag === 'raw') {
@@ -2189,18 +2502,60 @@ function fixTablePageFlow(xml) {
         break;
       }
       if (b.tag !== 'p') break;
-      if (!cellPlain(b.xml).trim()) {
+      const bt = cellPlain(b.xml).trim();
+      if (!bt) {
         if (canKeepPrevPara(b)) { chain.push(j); j--; continue; }
         break;
       }
-      if (canKeepPrevPara(b)) chain.push(j);
-      break;
+      if (!canKeepPrevPara(b)) break;
+      if (textCount === 0) {
+        /* 紧邻表格的段落维持原行为：无论长短都与表格同页 */
+        chain.push(j); textCount++; j--;
+        if (!isCaptionLead(b)) break;
+        continue;
+      }
+      if (textCount >= 3 || !isCaptionLead(b)) break;
+      chain.push(j); textCount++; j--;
     }
     chain.forEach(function (idx) {
       blocks[idx].xml = pprEnsureInPara(blocks[idx].xml, ['<w:keepNext/>']);
     });
   }
-  return pre + blocks.map(function (b) { return b.xml; }).join('') + post;
+
+  /* 不接表格的小标题/字段名（如「住区人均居住用地指标：」「容积率：」「2、评价要点」）
+     与紧随其后的正文/表格同页。只处理顶层段落，且只在下一块是正文段落或表格时生效；
+     遇到新条文标题、pageBreakBefore、分节符或图片等硬边界立刻停止，不跨条文/跨页绑定。
+     连续的小标题会自然形成 keepNext 链（字段名 → 内容），避免字段名单独留在页底。 */
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const b = blocks[bi];
+    if (!b || b.tag !== 'p' || !isCaptionLead(b)) continue;
+    let j = bi + 1;
+    const blanks = [];
+    let target = null;
+    while (j < blocks.length) {
+      const nb = blocks[j];
+      if (nb.tag === 'raw') {
+        if (!nb.xml.trim() || /^(?:\s*<w:bookmark(?:Start|End)\b[^>]*\/>\s*)+$/.test(nb.xml)) { j++; continue; }
+        break;
+      }
+      if (nb.tag === 'tbl') { target = nb; break; }
+      if (nb.tag !== 'p') break;
+      const nt = cellPlain(nb.xml).trim();
+      if (!nt) {
+        if (canKeepPrevPara(nb)) { blanks.push(j); j++; continue; }
+        break;
+      }
+      if (/^\d+\.\d+\.\d+(?!\d)/.test(nt) || /<w:pageBreakBefore\b|<w:sectPr\b/.test(nb.xml)) break;
+      target = nb;
+      break;
+    }
+    if (!target) continue;
+    blocks[bi].xml = pprEnsureInPara(blocks[bi].xml, ['<w:keepNext/>']);
+    blanks.forEach(function (idx) {
+      blocks[idx].xml = pprEnsureInPara(blocks[idx].xml, ['<w:keepNext/>']);
+    });
+  }
+  return (pre + blocks.map(function (b) { return b.xml; }).join('') + post).replace(/<!--gbratt-->/g, '');
 }
 
 /* 9.2.6 / 9.2.7 的得分自评表模板宽度 8381 twips，比 A4 版心（11906 - 1800×2 = 8306）宽 75，
@@ -2400,6 +2755,9 @@ function applyOpSegment(seg, op, fullXml) {
     out = replaceParaText(out, op.f.v, op.f.cleanAll, op.f.rpr);
     return op.breakBefore ? addPageBreakBefore(out) : out;
   }
+  if (op.kind === 'paraCtl') {
+    return buildCtlPara(out, op.cv, op.idBase, op.prefix || '');
+  }
   if (op.kind === 'paraAll') {
     out = paraAllText(out, op.v, op.segs);
     return op.breakBefore ? addPageBreakBefore(out) : out;
@@ -2413,6 +2771,10 @@ function applyOpSegment(seg, op, fullXml) {
   }
   if (op.kind === 'cellAll') {
     out = cellAllText(out, op.v || '', op.keepPPr, op.firstLine, op.splitLines);
+    return op.breakBefore ? addPageBreakBefore(out) : out;
+  }
+  if (op.kind === 'cellAttRows') {
+    out = cellAttRows(out, op.rows || [], true);
     return op.breakBefore ? addPageBreakBefore(out) : out;
   }
   if (op.kind === 'cellChecks') {
@@ -2484,7 +2846,7 @@ async function verifyDocx(buf, opts) {
   if (docFile) {
     try {
       const xml = await docFile.async('string');
-      if (/<w:sdt(?=[\s>\/])/.test(xml)) errors.push('正文仍残留内容控件 w:sdt');
+      if (hasResidualSdt(xml)) errors.push('正文仍残留内容控件 w:sdt');
     } catch (e2) { errors.push('word/document.xml 无法读取'); }
   }
   const stFile = zip.file('word/settings.xml');
@@ -2661,6 +3023,7 @@ async function fillTemplate(templatePath, fills, outPath) {
   const pc = buildParaCache(xml, paras);
   const missPara = [];
   const usedParas = new Set();   /* paraByText 已占用的段落 */
+  let nextCtlSdtId = 910001;     /* 复选框内容控件 w:id 需全篇唯一 */
   /* 段落类填充只用顶层段落界定条文范围：旧 scopeRange 会把表格里的「1.0≤R＜1.5」等数字误认成条文号，
      导致 7.2.1 / 8.2.3 等条文范围被提前截断，段落匹配退化成全局找第一段（只填公建时会写到住宅段）。
      topScopeOf 在下方定义（fills 循环执行时已初始化）。 */
@@ -2856,6 +3219,10 @@ async function fillTemplate(templatePath, fills, outPath) {
       if (f.l == null || !cells[f.l]) return;
       ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellAll', v: f.v, keepPPr: !!f.keepPPr, firstLine: !!f.firstLine, splitLines: !!f.splitLines });
     }
+    if (kind === 'cellAttRows') {
+      if (f.l == null || !cells[f.l]) return;
+      ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellAttRows', rows: f.rows || [] });
+    }
     if (kind === 'cellChecks') {
       if (f.l == null || !cells[f.l]) return;
       ops.push({ s: cells[f.l][0], e: cells[f.l][1], kind: 'cellChecks', marks: f.marks || [], fallback: f.fallback || '' });
@@ -2874,7 +3241,9 @@ async function fillTemplate(templatePath, fills, outPath) {
       if (idxC < 0) { missPara.push({ scope: f.scope || '', old: String(f.old).slice(0, 40) }); return; }
       usedParas.add(idxC);
       /* 模板结构是：「1、达标自评」标题（保留不动）+ 下一行「☐ 达标　☐ 不达标」的图片段。
-         只改写下一行，格式沿用模板正文，与原始模板一致。 */
+         只改写下一行，格式沿用模板正文，与原始模板一致。
+         新版：带 cv(y/n/u) 的填充生成原生复选框内容控件（可点击切换，☑/☐ 同尺寸）；
+         旧调用方只给静态文字 v 时仍按原文字重写，保持向后兼容。 */
       const nxt = idxC + 1;
       let tgt = -1;
       if (nxt < paras.length && !usedParas.has(nxt)) {
@@ -2882,14 +3251,29 @@ async function fillTemplate(templatePath, fills, outPath) {
         const txtN = (segN.match(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g) || [])
           .map(function (x) { return x.replace(/<[^>]+>/g, ''); }).join('').replace(/[\s\u3000]/g, '');
         const hasPic = /<w:object[\s>]|<w:pict[\s>]|<w:drawing[\s>]|v:imagedata/.test(segN);
-        if (!txtN && hasPic) tgt = nxt;
+        /* 自定义模板可能来自旧版导出报告（静态 ☑ 达标　☐ 不达标）或新版导出报告（复选框内容控件），
+           也要认成复选框行，避免改写标题段后留下原来那一行 */
+        const isCtlLine = /<w14:checkbox\b/.test(segN) ||
+          /^[☑√✓□☐☒]?达标[☑√✓□☐☒]?不达标$/.test(txtN) || /^达标不达标$/.test(txtN);
+        if ((!txtN && hasPic) || isCtlLine) tgt = nxt;
       }
+      const hasCv = f.cv === 'y' || f.cv === 'n' || f.cv === 'u';
       if (tgt >= 0) {
         usedParas.add(tgt);
-        ops.push({ s: paras[tgt][0], e: paras[tgt][1], kind: 'paraText', f: { v: f.v, cleanAll: true, rpr: f.rpr } });
+        if (hasCv) {
+          ops.push({ s: paras[tgt][0], e: paras[tgt][1], kind: 'paraCtl', cv: f.cv, idBase: nextCtlSdtId });
+          nextCtlSdtId += 2;
+        } else {
+          ops.push({ s: paras[tgt][0], e: paras[tgt][1], kind: 'paraText', f: { v: f.v, cleanAll: true, rpr: f.rpr } });
+        }
       } else {
         /* 兜底：模板没有单独一行时，写回本段（带前缀，避免只剩「√达标」看不懂） */
-        ops.push({ s: paras[idxC][0], e: paras[idxC][1], kind: 'paraText', f: { v: '达标自评：' + f.v, cleanAll: true, rpr: f.rpr } });
+        if (hasCv) {
+          ops.push({ s: paras[idxC][0], e: paras[idxC][1], kind: 'paraCtl', cv: f.cv, idBase: nextCtlSdtId, prefix: '达标自评：' });
+          nextCtlSdtId += 2;
+        } else {
+          ops.push({ s: paras[idxC][0], e: paras[idxC][1], kind: 'paraText', f: { v: '达标自评：' + f.v, cleanAll: true, rpr: f.rpr } });
+        }
       }
       return;
     }
@@ -2994,7 +3378,7 @@ async function fillTemplate(templatePath, fills, outPath) {
     }
     if (!host) { ops.push(b); return; }                       /* 单独分页，作为普通操作处理 */
     if (host.kind === 'text') { ops.push(b); return; }        /* 交给下面的嵌套规则挂进单元格填充 */
-    if (host.kind === 'cellAll' || host.kind === 'cellChecks' || host.kind === 'img') { host.breakBefore = true; return; }
+    if (host.kind === 'cellAll' || host.kind === 'cellAttRows' || host.kind === 'cellChecks' || host.kind === 'img') { host.breakBefore = true; return; }
     if (host.s === b.s && host.e === b.e && /^(paraText|paraAll|paraFill)$/.test(host.kind)) {
       host.breakBefore = true;
       return;
@@ -3022,7 +3406,7 @@ async function fillTemplate(templatePath, fills, outPath) {
     if (host.kind === 'text') {
       (host.innerOps = host.innerOps || []).push(o);
       hosted.add(o);
-    } else if (host.kind === 'cellAll' || host.kind === 'cellChecks' || host.kind === 'img') {
+    } else if (host.kind === 'cellAll' || host.kind === 'cellAttRows' || host.kind === 'cellChecks' || host.kind === 'img') {
       conflicts.push({ kind: o.kind, why: '被整格改写覆盖', at: o.s });
       hosted.add(o);
     } else {
@@ -3073,6 +3457,7 @@ async function fillTemplate(templatePath, fills, outPath) {
   });
   parts.push(xml.slice(prev));
   xml = parts.join('');
+  xml = ensureW14Ns(xml);
 
   if (newRels.length) {
     rels = rels.replace('</Relationships>', newRels.join('') + '</Relationships>');
@@ -3100,8 +3485,9 @@ async function fillTemplate(templatePath, fills, outPath) {
   /* 全量收口残留 ActiveX：未勾选选项不再以可点击控件/灰色占位图留在报告里 */
   xml = normalizeResidualActiveX(xml);
 
-  /* 版式收口：封面「协会 编制」行固定在首页、效果图/总平面图与图注同页 */
+  /* 版式收口：封面「协会 编制」行固定在首页、多行单位标签顶对齐、效果图/总平面图与图注同页 */
   xml = fitCover(xmlOrig, xml);
+  xml = fixCoverVAlign(xml);
   xml = fixImageBlocks(xml);
   xml = fixClausePageFlow(xml, headingStyleIds);
   xml = fitClauseTableWidths(xml);
@@ -3130,4 +3516,4 @@ async function fillTemplate(templatePath, fills, outPath) {
 }
 
 module.exports = { fillTemplate, verifyDocx, extractReportImages, indexCells, indexParas, setCellText, normalizeResidualActiveX, _imageSize: imageSize, _pprEnsureInPara: pprEnsureInPara, _pprAddInParaBlocks: pprAddInParaBlocks,
-  _fixImageBlocks: fixImageBlocks, _fitCover: fitCover, _fixTablePageFlow: fixTablePageFlow, _replaceParaText: replaceParaText, _paraAllText: paraAllText };
+  _fixImageBlocks: fixImageBlocks, _fitCover: fitCover, _fixCoverVAlign: fixCoverVAlign, _fixTablePageFlow: fixTablePageFlow, _replaceParaText: replaceParaText, _paraAllText: paraAllText, _cellAttRows: cellAttRows };

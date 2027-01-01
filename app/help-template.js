@@ -644,8 +644,10 @@
   }
   if (window.GBApi && window.GBApi.onMenu) {
     window.GBApi.onMenu(function (k) {
-      if ((k === 'new' || k === 'open' || k === 'importReport') && importPreviewVisible()) {
-        __app.toast('请先确认或取消导入预览');
+      if (window.GBModal && window.GBModal.anyOpen()) {
+        if ((k === 'new' || k === 'open' || k === 'importReport') && importPreviewVisible()) {
+          __app.toast('请先确认或取消导入预览');
+        }
         return;
       }
       if (k === 'new') __app.fileNew();
@@ -702,7 +704,17 @@
     });
     document.addEventListener('keydown', function (e) {
       var k = (e.key || '').toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && k === 'f') { e.preventDefault(); __app.openSearch(); }
+      if ((e.ctrlKey || e.metaKey) && k === 'f') {
+        var srch = document.getElementById('srch');
+        if (srch && !srch.hidden) {
+          e.preventDefault();
+          var inp2 = document.getElementById('srchInput');
+          if (inp2) { try { inp2.focus(); inp2.select(); } catch (eF) { } }
+          return;
+        }
+        if (window.GBModal && window.GBModal.anyOpen()) { e.preventDefault(); return; }
+        e.preventDefault(); __app.openSearch();
+      }
     });
   })();
 

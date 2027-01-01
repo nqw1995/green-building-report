@@ -1,9 +1,15 @@
 /* GB/T 50878-2013 工业自评估：纯计分、星级与分数校验（浏览器/Node 共用） */
 (function (root) {
   'use strict';
+  function normNumText(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\uFF10-\uFF19]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+      .replace(/\uFF0E/g, '.')
+      .replace(/\uFF0D/g, '-');
+  }
   function num(v) {
     if (typeof v === 'number') return isFinite(v) ? v : 0;
-    var m = String(v == null ? '' : v).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+    var m = normNumText(v).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
     return m ? parseFloat(m[0]) : 0;
   }
   function round(n, d) {

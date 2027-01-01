@@ -14,9 +14,10 @@ module.exports = async function (ctx) {
     const rootPkg = lockPkgs[''] || {};
     const rootDepsMatch = JSON.stringify(rootPkg.dependencies || {}) === JSON.stringify(pkgNow.dependencies || {}) &&
       JSON.stringify(rootPkg.devDependencies || {}) === JSON.stringify(pkgNow.devDependencies || {});
-    report('package-lock 与 package.json 一致，所有注册表依赖都有 resolved/integrity，移除 pdfjs-dist/canvas 残留',
-      rootDepsMatch && lockEntries.length > 50 && lockBadRes.length === 0 && lockBadInt.length === 0 && lockStale.length === 0,
-      JSON.stringify({ entries: lockEntries.length, lockBadRes: lockBadRes.slice(0, 3), lockBadInt: lockBadInt.slice(0, 3), lockStale, rootDepsMatch }));
+    const rootVersionMatch = lockNow.version === pkgNow.version && rootPkg.version === pkgNow.version;
+    report('package-lock 与 package.json 一致（含根版本号），所有注册表依赖都有 resolved/integrity，移除 pdfjs-dist/canvas 残留',
+      rootDepsMatch && rootVersionMatch && lockEntries.length > 50 && lockBadRes.length === 0 && lockBadInt.length === 0 && lockStale.length === 0,
+      JSON.stringify({ entries: lockEntries.length, lockBadRes: lockBadRes.slice(0, 3), lockBadInt: lockBadInt.slice(0, 3), lockStale, rootDepsMatch, rootVersionMatch, pkgVersion: pkgNow.version, lockVersion: lockNow.version, rootPkgVersion: rootPkg.version }));
 
     const updExportsNow = require('../../desktop/update.js');
     const updSrcNow = fs.readFileSync(path.join(ROOT, 'desktop', 'update.js'), 'utf8');
@@ -50,6 +51,8 @@ module.exports = async function (ctx) {
     const mainNow = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
     const preloadNow = fs.readFileSync(path.join(ROOT, 'desktop', 'preload.js'), 'utf8');
     const pcMod = require('../../desktop/path-caps.js');
+    const ebMod = require('../../desktop/export-browse.js');
+    const bcNow = require('../../desktop/build-check.js');
     const pc = pcMod.createPathCaps();
     const capFileA = path.join(os.tmpdir(), 'gb-cap-a.gbr');
     const capFileB = path.join(os.tmpdir(), 'gb-cap-b.gbr');
@@ -67,12 +70,36 @@ module.exports = async function (ctx) {
       !/ipcMain\.on\('path:grant'[\s\S]{0,400}statSync/.test(mainNow) &&
       srcHas(mainNow, "PATH_CAP.hasFile(target)") &&
       srcHas(mainNow, "requireDirCap(chosenDir.trim()") &&
-      srcHas(mainNow, "knownPlaces.indexOf(normPathKey(abs))") &&
+      srcHas(mainNow, "EXPORT_BROWSE.canEnter(sid, abs)") &&
       srcHas(mainNow, "requireFileCap(filePath, 'PDF')") &&
       srcHas(mainNow, "requireFileCap(String(file || ''), '图片')") &&
       srcHas(mainNow, "requireFileCap(file, '文件')");
     report('主进程文件/目录 capability：对话框与真实拖拽登记路径，readDoc/readImage/export:list-dir/save-project 拒绝未授权任意路径',
       capOk && ipcCapStatic, JSON.stringify({ capOk, ipcCapStatic }));
+
+    const eb = ebMod.createExportBrowse();
+    const ebRoot = path.join(os.tmpdir(), 'gb-eb-root');
+    const ebChild = path.join(ebRoot, 'child');
+    const ebOther = path.join(os.tmpdir(), 'gb-eb-other');
+    eb.allow(101, ebChild);
+    const ebOk = eb.canEnter(101, ebChild) && !eb.canEnter(202, ebChild) && !eb.canEnter(101, ebOther) &&
+      eb.count(101) === 1;
+    eb.clear(101);
+    const ebClearOk = !eb.canEnter(101, ebChild) && eb.count(101) === 0;
+    const openFileBlk = (mainNow.match(/ipcMain\.handle\('export:open-file'[\s\S]*?\n\}\);/) || [''])[0];
+    const openDirBlk = (mainNow.match(/ipcMain\.handle\('export:open-dir'[\s\S]*?\n\}\);/) || [''])[0];
+    const listDirBlk = (mainNow.match(/ipcMain\.handle\('export:list-dir'[\s\S]*?\n\}\);/) || [''])[0];
+    const openCapOk = srcHas(openFileBlk, "requireFileCap(String(fp || ''), '文档')") &&
+      srcHas(openDirBlk, "requireDirCap(String(dir || ''), '文件夹')") &&
+      srcHas(listDirBlk, 'EXPORT_BROWSE.canEnter(sid, abs)') &&
+      !srcHas(listDirBlk, 'PATH_CAP.grantDir(x.path)') &&
+      !srcHas(listDirBlk, 'PATH_CAP.grantDir(parent)') &&
+      srcHas(listDirBlk, 'EXPORT_BROWSE.allow(sid, x.path)') &&
+      srcHas(mainNow, 'grantExportOutputs(dir, out)') &&
+      srcHas(mainNow, 'grantFileCap(picked.path)') &&
+      bcNow.REQUIRED_ASAR.indexOf('export-browse.js') >= 0;
+    report('导出目录浏览与打开能力收窄：列目录仅登记当前窗口导航候选，export:open-file/open-dir 校验文件/目录 capability，导出成功登记产物路径',
+      ebOk && ebClearOk && openCapOk, JSON.stringify({ ebOk, ebClearOk, openCapOk }));
     const readImgBlkNow = (mainNow.match(/ipcMain\.handle\('read-image'[\s\S]*?\n\}\);/) || [''])[0];
     const readImgAsyncOk = srcHas(readImgBlkNow, 'await fs.promises.stat(p)') &&
       srcHas(readImgBlkNow, 'await fs.promises.readFile(p)') &&
@@ -89,7 +116,6 @@ module.exports = async function (ctx) {
     const bomNow = JSON.parse(fs.readFileSync(path.join(licDirNow, 'THIRD_PARTY_BOM.json'), 'utf8'));
     const bomLib = (bomNow.components || []).find(c => c.name === '@mlightcad/libredwg-web');
     const buildNow = fs.readFileSync(path.join(ROOT, 'desktop', 'build.js'), 'utf8');
-    const bcNow = require('../../desktop/build-check.js');
     const licCheckOk = licMissing.length === 0 && srcHas(gplTxt, "GNU GENERAL PUBLIC LICENSE") && srcHas(gplTxt, "Version 3, 29 June 2007") &&
       noticeTxt.indexOf('@mlightcad/libredwg-web') >= 0 && noticeTxt.indexOf('GPL-3.0') >= 0 &&
       srcHas(noticeTxt, "registry.npmjs.org/@mlightcad/libredwg-web") && srcHas(noticeTxt, "github.com/mlightcad/libredwg-web") &&
@@ -205,6 +231,7 @@ module.exports = async function (ctx) {
     let modalA11y = null;
     let wA11y = null;
     let layoutA11y = null, kbA11y = null, dragA11y = null;
+    let navListA11y = null, navFocusA11y = null, navEnterA11y = null, backFocusA11y = null, backEnterA11y = null, crumbFallbackA11y = null, crumbAfterA11y = null;
     try {
       wA11y = new BrowserWindow({
         show: false, useContentSize: true, width: 1080, height: 680,
@@ -321,6 +348,63 @@ module.exports = async function (ctx) {
           }, 80);
         });
       })()`);
+      await exA11y(`location.hash='#/'; true`);
+      await new Promise(r => setTimeout(r, 320));
+      navListA11y = await exA11y(`(function(){
+        var nav=document.getElementById('nav');
+        var links=Array.prototype.slice.call(nav.querySelectorAll('a'));
+        var active=nav.querySelector('a.on');
+        return {
+          n: links.length,
+          allHref: links.length > 0 && links.every(function(a){ return !!a.getAttribute('href') && a.getAttribute('href') === a.getAttribute('data-go'); }),
+          allFocusable: links.every(function(a){ return a.tabIndex >= 0; }),
+          activeCurrent: active ? active.getAttribute('aria-current') : '',
+          activeGo: active ? active.getAttribute('data-go') : ''
+        };
+      })()`);
+      navFocusA11y = await exA11y(`(function(){
+        var a=document.querySelector('#nav a[data-go="#/c/5"]');
+        if(!a) return { ok: false };
+        a.focus();
+        return { ok: document.activeElement === a, href: a.getAttribute('href'), ti: a.tabIndex };
+      })()`);
+      wA11y.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+      wA11y.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+      await new Promise(r => setTimeout(r, 320));
+      navEnterA11y = await exA11y(`(function(){
+        var on=document.querySelector('#nav a.on');
+        return { hash: location.hash, head: (document.querySelector('.ch-head h2') || {}).textContent || '',
+          activeGo: on ? on.getAttribute('data-go') : '', activeCurrent: on ? on.getAttribute('aria-current') : '' };
+      })()`);
+      backFocusA11y = await exA11y(`(function(){
+        var a=document.querySelector('.ch-head a[data-go="#/"]');
+        if(!a) return { ok: false };
+        a.focus();
+        return { ok: document.activeElement === a, href: a.getAttribute('href'), ti: a.tabIndex };
+      })()`);
+      wA11y.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+      wA11y.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+      await new Promise(r => setTimeout(r, 320));
+      backEnterA11y = await exA11y(`(function(){
+        var on=document.querySelector('#nav a.on');
+        return { hash: location.hash, activeGo: on ? on.getAttribute('data-go') : '', activeCurrent: on ? on.getAttribute('aria-current') : '' };
+      })()`);
+      await exA11y(`location.hash='#/c/5'; true`);
+      await new Promise(r => setTimeout(r, 280));
+      crumbFallbackA11y = await exA11y(`(function(){
+        var a=document.querySelector('.crumb a[data-go="#/"]');
+        if(!a) return { ok: false };
+        a.focus();
+        var ev=new KeyboardEvent('keydown',{ key:'Enter', bubbles:true, cancelable:true });
+        a.dispatchEvent(ev);
+        return { ok: true, href: a.getAttribute('href'), ti: a.getAttribute('tabindex'), role: a.getAttribute('role'),
+          focused: document.activeElement === a, prevented: ev.defaultPrevented };
+      })()`);
+      await new Promise(r => setTimeout(r, 280));
+      crumbAfterA11y = await exA11y(`(function(){
+        var on=document.querySelector('#nav a.on');
+        return { hash: location.hash, activeGo: on ? on.getAttribute('data-go') : '' };
+      })()`);
     } finally { if (wA11y) { try { wA11y.destroy(); } catch (eW) { } } }
     const layoutOk = !!layoutA11y && layoutA11y.sw <= layoutA11y.cw && layoutA11y.maxRight <= layoutA11y.cw + 1;
     const kbOk = !!kbA11y && kbA11y.before && kbA11y.before.ti === '0' && kbA11y.before.role === 'radio' &&
@@ -348,6 +432,18 @@ module.exports = async function (ctx) {
       modalA11y.closed === true && modalA11y.restored === true);
     report('模态弹窗可访问性：统一 dialog/aria-modal/标题，打开聚焦与 Tab 循环陷阱，Esc 兜底关闭并恢复触发焦点，焦点环可见',
       modalA11yOk, JSON.stringify(modalA11y));
+    const navA11yOk = !!(navListA11y && navListA11y.n > 0 && navListA11y.allHref === true && navListA11y.allFocusable === true &&
+      navListA11y.activeCurrent === 'page' && navListA11y.activeGo === '#/' &&
+      navFocusA11y && navFocusA11y.ok === true && navFocusA11y.href === '#/c/5' && navFocusA11y.ti >= 0 &&
+      navEnterA11y && navEnterA11y.hash === '#/c/5' && /^5/.test(navEnterA11y.head || '') &&
+      navEnterA11y.activeGo === '#/c/5' && navEnterA11y.activeCurrent === 'page' &&
+      backFocusA11y && backFocusA11y.ok === true && backFocusA11y.href === '#/' && backFocusA11y.ti >= 0 &&
+      backEnterA11y && backEnterA11y.hash === '#/' && backEnterA11y.activeGo === '#/' && backEnterA11y.activeCurrent === 'page' &&
+      crumbFallbackA11y && crumbFallbackA11y.ok === true && crumbFallbackA11y.ti === '0' && crumbFallbackA11y.role === 'link' &&
+      crumbFallbackA11y.focused === true && crumbFallbackA11y.prevented === true &&
+      crumbAfterA11y && crumbAfterA11y.hash === '#/' && crumbAfterA11y.activeGo === '#/');
+    report('主导航与返回总览支持纯键盘操作：全部可聚焦、Enter 切换章节/回总览并同步 aria-current，无 href 面包屑也补 tabindex/链接语义/Enter 触发',
+      navA11yOk, JSON.stringify({ navListA11y, navFocusA11y, navEnterA11y, backFocusA11y, backEnterA11y, crumbFallbackA11y, crumbAfterA11y }));
     const appManFull = JSON.parse(fs.readFileSync(path.join(ROOT, 'app', 'standards', 'gb50378-2024', 'manifest.json'), 'utf8'));
     const probeRels = Array.from(new Set(['app.js', 'a11y.js', 'snippets-ui.js', 'text-clean.js', 'shared-checks.js', 'migration-report.js', 'clause-fold.js', 'backup-diff.js']
       .concat(appManFull.scripts || [], appManFull.dataParts || [], appManFull.ruleParts || [], appManFull.appParts || [])));
@@ -443,6 +539,21 @@ module.exports = async function (ctx) {
       policyOk && srcCloseOk, JSON.stringify({ policyOk, srcCloseOk, closeStart, promptStart }));
   } catch (eCloseAudit) {
     report('关窗兜底回归', false, String(eCloseAudit && eCloseAudit.stack || eCloseAudit));
+  }
+
+  /* 测试入口健壮性：终端若带 ELECTRON_RUN_AS_NODE，electron 会按纯 Node 执行并拒绝 Electron 参数，
+     run.cmd 必须先清掉该变量；回归临时目录允许用 GB_TEST_TMP 覆盖，默认仍落到 E 盘绿建临时目录 */
+  try {
+    const runCmdSrc = fs.readFileSync(path.join(ROOT, 'test', 'run.cmd'), 'utf8');
+    const regressSrc = fs.readFileSync(path.join(ROOT, 'test', 'regress.js'), 'utf8');
+    const cmdClearOk = runCmdSrc.indexOf('set "ELECTRON_RUN_AS_NODE="') >= 0;
+    const tmpEnvOk = regressSrc.indexOf('process.env.GB_TEST_TMP') >= 0 &&
+      regressSrc.indexOf('if (fs.existsSync(path.parse(TEST_TMP_ROOT).root))') >= 0 &&
+      regressSrc.indexOf('process.env.TEMP = TEST_TMP_ROOT') >= 0;
+    report('测试入口清理 ELECTRON_RUN_AS_NODE，回归临时目录支持 GB_TEST_TMP 环境变量覆盖并保留 E 盘默认值',
+      cmdClearOk && tmpEnvOk, JSON.stringify({ cmdClearOk, tmpEnvOk }));
+  } catch (eEntryAudit) {
+    report('测试入口健壮性回归', false, String(eEntryAudit && eEntryAudit.stack || eEntryAudit));
   }
 
 };

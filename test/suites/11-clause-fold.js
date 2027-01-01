@@ -81,7 +81,9 @@ module.exports = async function (ctx) {
       compactTitle: compact ? compact.textContent : '',
       btns: btns,
       state: window.GBClauseFold ? window.GBClauseFold.getState() : null,
-      lsMode: localStorage.getItem('gbrpt_clause_small_mode')
+      stdId: (window.GBWindowContext && window.GBWindowContext.stdId) || 'gb50378-2024',
+      lsMode: localStorage.getItem('gbrpt_clause_small_mode:' + ((window.GBWindowContext && window.GBWindowContext.stdId) || 'gb50378-2024')),
+      lsLegacyMode: localStorage.getItem('gbrpt_clause_small_mode')
     };
   }
   const snap = (win) => win.webContents.executeJavaScript('(' + snapJs.toString() + ')()', true);
@@ -266,6 +268,42 @@ module.exports = async function (ctx) {
     report('小窗口条文折叠（50378）：与工业版共用控件和默认滚动折叠行为，打开展开、下滑折叠、回顶展开且按钮保留',
       ok503, JSON.stringify({ o503: { h: o503.cardH, folded: o503.folded, mode: o503.modeText },
         f503: { h: f503.cardH, folded: f503.folded, btns: f503.btns }, t503: { folded: t503.folded } }));
+
+    /* 4. 共享同一 session 分区（模拟多个默认分区持久窗口）时，不同规范的折叠偏好命名空间互不影响 */
+    const sharedPart = 'gb-regress-11-shared-fold';
+    const shareA = await openSmall({
+      stdId: 'gb50878-2013', wid: 9921, persist: true, defaultSession: true, standard: indStd
+    }, sharedPart, 1081, 681);
+    const shareB = await openSmall({
+      stdId: 'gb50378-2024', wid: 9922, persist: true, defaultSession: true, standard: std50378
+    }, sharedPart, 1081, 681);
+    await exec(shareA, "location.hash='#/c/5/5.1.2'; true");
+    await exec(shareB, "location.hash='#/c/5/5.1.1'; true");
+    await wait(360);
+    const isoStartA = await snap(shareA), isoStartB = await snap(shareB);
+    await exec(shareA, "document.querySelector('[data-clause-fold-mode]').click(); true");
+    await wait(120);
+    const isoA3 = await snap(shareA), isoA3B = await snap(shareB);
+    await exec(shareB, "document.querySelector('[data-clause-fold-mode]').click(); true");
+    await wait(100);
+    await exec(shareB, "document.querySelector('[data-clause-fold-mode]').click(); true");
+    await wait(100);
+    const isoB1 = await snap(shareB), isoB1A = await snap(shareA);
+    const isoOk = isoStartA.stdId === 'gb50878-2013' && isoStartB.stdId === 'gb50378-2024' &&
+      isoStartA.state && isoStartA.state.mode === '2' && isoStartB.state && isoStartB.state.mode === '2' &&
+      isoA3.state.mode === '3' && isoA3.lsMode === '3' && isoA3.lsLegacyMode === null &&
+      isoA3B.state.mode === '2' && isoA3B.modeText === '小窗：滚动折叠' && isoA3B.lsMode === null &&
+      isoB1.state.mode === '1' && isoB1.lsMode === '1' &&
+      isoB1A.state.mode === '3' && isoB1A.lsMode === '3' && isoB1A.lsLegacyMode === null;
+    report('小窗口条文折叠偏好按规范命名空间隔离：共享同一 session 分区的两个窗口互不覆盖模式',
+      isoOk, JSON.stringify({
+        isoStartA: { std: isoStartA.stdId, mode: isoStartA.state && isoStartA.state.mode, ls: isoStartA.lsMode },
+        isoStartB: { std: isoStartB.stdId, mode: isoStartB.state && isoStartB.state.mode, ls: isoStartB.lsMode },
+        isoA3: { mode: isoA3.state && isoA3.state.mode, ls: isoA3.lsMode },
+        isoA3B: { mode: isoA3B.state && isoA3B.state.mode, text: isoA3B.modeText, ls: isoA3B.lsMode },
+        isoB1: { mode: isoB1.state && isoB1.state.mode, ls: isoB1.lsMode },
+        isoB1A: { mode: isoB1A.state && isoB1A.state.mode, ls: isoB1A.lsMode }
+      }));
 
     /* 3. 普通窗口/更窄窗口下，50378/50878 全部条文表格均不得横向截断（5.1.1 七列、5.1.6 十二列必须完整显示） */
     const auditFit = async (win, width) => {

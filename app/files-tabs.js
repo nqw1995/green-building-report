@@ -80,6 +80,7 @@
   function docDirty(i) {
     var d = __app.DOCS[i];
     if (!d || !d.S) return false;
+    if (d.forcedDirty) return true;
     if (i === __app.ACTIVE) return __app.hasUnsaved();
     if (!d.S.file) {
       if (stateTouched(d.S)) return true;
@@ -347,6 +348,89 @@
     document.getElementById('fileImport').click();
   }
 
+  function showStaleConflict(myDoc, r) {
+    var filePath = (myDoc && myDoc.S && myDoc.S.file) || (r && r.path) || '';
+    var fileName = baseName(filePath) || '当前报告';
+    function activate() {
+      if (!myDoc || __app.DOCS.indexOf(myDoc) < 0) { __app.toast('该报告标签已关闭，无法继续保存'); return false; }
+      if (__app.DOCS[__app.ACTIVE] !== myDoc) switchDoc(__app.DOCS.indexOf(myDoc));
+      return true;
+    }
+    if (!window.GBFileStale || typeof window.GBFileStale.show !== 'function') {
+      __app.toast((r && r.error) || '文件已被其他程序或窗口修改，为避免覆盖他人改动已取消保存；请重新载入磁盘版本，或使用“另存为”保存到新文件名');
+      return;
+    }
+    window.GBFileStale.show({
+      fileName: fileName,
+      onReload: function () { reloadDocFromDisk(myDoc); },
+      onSaveAs: function () {
+        if (!activate()) return;
+        var fk = myDoc && myDoc.id ? myDoc.id : '_active';
+        saveGuard[fk] = 0;
+        fileSave(true);
+      }
+    });
+  }
+  /* 只有用户明确选择重新载入并成功解析磁盘正文后，才刷新主进程文件锁基线 */
+  function reloadDocFromDisk(myDoc) {
+    var di = __app.DOCS.indexOf(myDoc);
+    if (di < 0) { __app.toast('该报告标签已关闭，无法重新载入'); return Promise.resolve(false); }
+    var d = __app.DOCS[di];
+    var filePath = d && d.S && d.S.file;
+    if (!filePath) { __app.toast('当前报告还没有对应的项目文件'); return Promise.resolve(false); }
+    if (!(window.GBApi && window.GBApi.readTextFile)) { __app.toast('桌面版才支持重新载入文件'); return Promise.resolve(false); }
+    if (__app.DOCS[__app.ACTIVE] !== d) switchDoc(di);
+    return window.GBApi.readTextFile(filePath).then(function (r) {
+      if (r && r.routed) { __app.toast('该文件所属规范已变化，无法在当前窗口重新载入'); return false; }
+      if (!r || !r.ok || typeof r.content !== 'string') {
+        __app.toast('重新载入失败：' + ((r && r.error) || '读取不到文件'));
+        return false;
+      }
+      var st, migrations;
+      try {
+        var raw = parseReport(r.content);
+        var snap = snapMigration50378(raw);
+        st = __app.sanitizeState(raw);
+        __app.normScores(st);
+        migrations = diffMigration50378(snap, st);
+      } catch (eParse) {
+        __app.toast('重新载入失败：' + ((eParse && eParse.message) || eParse));
+        return false;
+      }
+      var diskPath = r.path || filePath;
+      var adopt = (window.GBFileStale && typeof window.GBFileStale.adoptBaseline === 'function')
+        ? window.GBFileStale.adoptBaseline(filePath, r)
+        : Promise.resolve({ ok: true });
+      return Promise.resolve(adopt).then(function (ar) {
+        if (!ar || ar.ok === false) {
+          __app.toast('重新载入失败：' + ((ar && ar.error) || '文件校验失败'));
+          return false;
+        }
+        var curDi = __app.DOCS.indexOf(d);
+        if (curDi < 0) { __app.toast('该报告标签已关闭，无法重新载入'); return false; }
+        if (__app.ACTIVE !== curDi) switchDoc(curDi);
+        var oldName = (d.S && d.S.__name) || '';
+        var v = st.__view; delete st.__view;
+        st.file = diskPath;
+        st.__name = oldName;
+        __app.S = st;
+        d.S = st;
+        __app.markActiveDirty();
+        bindDesktopPath(diskPath);
+        __app.markSaved();
+        __app.flush();
+        refreshSaveTag();
+        restoreDocView(v);
+        __app.toast('已重新载入磁盘版本：' + baseName(diskPath));
+        showMigrationNotice(migrations);
+        return true;
+      });
+    }).catch(function (e) {
+      __app.toast('重新载入失败：' + String((e && e.message) || e));
+      return false;
+    });
+  }
+
   function fileSave(as) {
     var myDoc = __app.DOCS[__app.ACTIVE] || null;
     var freezeKey = myDoc && myDoc.id ? myDoc.id : '_active';
@@ -364,6 +448,11 @@
     if (window.GBApi && window.GBApi.saveProject) {
       var p = (as || !__app.S.file) ? null : __app.S.file;
       window.GBApi.saveProject({ path: p, content: content, openPaths: openPaths, projectName: String((myDoc && myDoc.S && myDoc.S.project && myDoc.S.project.name) || '') }).then(function (r) {
+        if (r && r.stale) {
+          saveGuard[freezeKey] = 0;
+          showStaleConflict(myDoc, r);
+          return;
+        }
         if (r && r.conflict) {
           __app.toast(r.error || '该文件已在另一个标签打开，请换一个文件名或先关闭那个标签');
           return;
@@ -384,6 +473,7 @@
             if (myDoc && __app.DOCS.indexOf(myDoc) >= 0) {
               myDoc.S.file = r.path || '';
               myDoc.sig = sigAtSave;
+              myDoc.forcedDirty = false;
               myDoc._bodyDirty = true;
               /* 保存期间该标签可能又发生 A1→A2 修改：不能用 sigAtSave 覆盖签名缓存，
                  否则切回该标签时 dataSig() 会拿缓存的 A1 误判为“已保存” */
@@ -398,6 +488,7 @@
           }
           bindDesktopPath(r.path);
           __app.sigSaved = sigAtSave;
+          if (myDoc) myDoc.forcedDirty = false;
           __app.flush(); __app.toast('已保存：' + r.path + saveWarnSuffix(r));
         }
         else if (r && r.error) {
@@ -504,6 +595,18 @@
       if (cur) return '当前规范';
       return '在当前窗口切换';
     }
+    /* 切换规范/新开窗口前必须等本机自动存档确认写入；超时或失败不能继续重载/新开。 */
+    function waitFlushForAction(label) {
+      return Promise.resolve().then(function () { return __app.flush(); }).then(function (r) {
+        if (r === true || (r && r.ok === true)) return true;
+        var why = (r && r.timeout) ? '本机自动存档写入超时' : ('本机自动存档失败：' + ((r && r.error) || '写盘未确认'));
+        __app.toast(why + '，已取消' + label + '；请稍后重试');
+        return false;
+      }, function (e) {
+        __app.toast('本机自动存档失败：' + String((e && e.message) || e) + '，已取消' + label + '；请稍后重试');
+        return false;
+      });
+    }
     function openMenu(menu, btn, isNew) {
       if (!menu) return;
       var wasHidden = menu.hidden;
@@ -538,7 +641,8 @@
         if (!(window.GBApi && typeof window.GBApi.standardSwitch === 'function')) { __app.toast('切换规范需在桌面版中使用'); return; }
         function doSwitch() {
           /* 先等本机自动存档落盘，再让主进程在当前窗口重载到目标规范 */
-          return Promise.resolve().then(function () { return __app.flush(); }).catch(function () { }).then(function () {
+          return waitFlushForAction('切换规范').then(function (ok) {
+            if (!ok) return;
             return window.GBApi.standardSwitch(id, isWindowBlank());
           }).then(function (r) {
             if (r && !r.ok) __app.toast('切换规范失败：' + ((r && r.error) || '未知错误'));
@@ -546,7 +650,8 @@
         }
         function doNewWindow() {
           /* 保留本窗口和当前未保存内容，目标规范另开独立窗口 */
-          return Promise.resolve().then(function () { return __app.flush(); }).catch(function () { }).then(function () {
+          return waitFlushForAction('新开窗口').then(function (ok) {
+            if (!ok) return;
             return window.GBApi.standardNew(id, isWindowBlank());
           }).then(function (r) {
             if (r && !r.ok) __app.toast('新开窗口失败：' + ((r && r.error) || '未知错误'));
@@ -568,7 +673,8 @@
         closeStdMenus();
         if (!id) return;
         if (id === __app.STD_ID || !(window.GBApi && typeof window.GBApi.standardNew === 'function')) { fileNew(); return; }
-        Promise.resolve().then(function () { return __app.flush(); }).catch(function () { }).then(function () {
+        Promise.resolve().then(function () { return waitFlushForAction('新建报告'); }).then(function (ok) {
+          if (!ok) return;
           return window.GBApi.standardNew(id, isWindowBlank());
         }).then(function (r) {
           if (r && !r.ok) __app.toast('新建报告失败：' + ((r && r.error) || '未知错误'));
@@ -1052,6 +1158,10 @@
   document.addEventListener('keydown', function (e) {
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     var k = String(e.key || '').toLowerCase();
+    if (window.GBModal && window.GBModal.anyOpen()) {
+      if (k === 's' || k === 'o' || k === 'w' || k === 'u') { e.preventDefault(); e.stopPropagation(); }
+      return;
+    }
     if (k === 's') { e.preventDefault(); e.stopPropagation(); fileSave(e.shiftKey); }
     else if (k === 'o' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); fileOpen(); }
     else if (k === 'w' && !e.shiftKey) {

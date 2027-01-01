@@ -1,5 +1,27 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+/* 测试页（?__test=1）审计：未注册 handler 的 invoke 仍按原样拒绝，同时把通道计数上报给回归框架，
+   避免测试窗口里的页面未捕获拒绝被 console 日志淹没后漏算失败。正式窗口不带 __test 参数，不启用审计。 */
+const TEST_IPC_AUDIT = (function () {
+  try { return typeof location !== 'undefined' && /[?&]__test=1(?:&|$)/.test(String(location.search || '')); }
+  catch (e) { return false; }
+})();
+const rawInvoke = ipcRenderer.invoke.bind(ipcRenderer);
+function invoke(channel) {
+  const args = Array.prototype.slice.call(arguments, 1);
+  const p = rawInvoke.apply(null, [channel].concat(args));
+  if (!TEST_IPC_AUDIT) return p;
+  return p.catch(function (err) {
+    try {
+      const msg = String((err && err.message) || err);
+      if (/No handler registered/i.test(msg)) {
+        ipcRenderer.send('test:ipc-audit', { type: 'no-handler', channel: String(channel || ''), message: msg.slice(0, 300) });
+      }
+    } catch (eAudit) { }
+    throw err;
+  });
+}
+
 /* 所有事件订阅都返回取消函数，页面重新绑定/关闭时可移除监听，避免 ipcRenderer 监听器累积。 */
 function sub(channel, fn) {
   const h = (e, ...args) => { try { fn(...args); } catch (_) { } };
@@ -89,16 +111,16 @@ contextBridge.exposeInMainWorld('GBApi', {
   isDesktop: true,
   platform: process.platform,
   version: process.versions.electron,
-  saveFile: (payload) => ipcRenderer.invoke('save-file', payload),
-  saveProject: (payload) => ipcRenderer.invoke('save-project', payload),
+  saveFile: (payload) => invoke('save-file', payload),
+  saveProject: (payload) => invoke('save-project', payload),
   /* 本机自动存档：主窗口写主进程文件（不受 localStorage 5MB 配额限制） */
-  autosaveGet: () => ipcRenderer.invoke('autosave:get'),
-  autosaveSet: (content) => ipcRenderer.invoke('autosave:set', Object.assign({ content: String(content == null ? '' : content) }, autosaveMeta())),
-  autosavePatch: (patch) => ipcRenderer.invoke('autosave:patch', Object.assign({}, patch || {}, autosaveMeta())),
+  autosaveGet: () => invoke('autosave:get'),
+  autosaveSet: (content) => invoke('autosave:set', Object.assign({ content: String(content == null ? '' : content) }, autosaveMeta())),
+  autosavePatch: (patch) => invoke('autosave:patch', Object.assign({}, patch || {}, autosaveMeta())),
   /* 标签正文解析失败时上报给主进程，把对应自动存档文件加入保护清单，避免后续清理误删 */
-  autosaveProtect: (ids) => ipcRenderer.invoke('autosave:protect', Array.isArray(ids) ? ids.map(String) : []),
+  autosaveProtect: (ids) => invoke('autosave:protect', Array.isArray(ids) ? ids.map(String) : []),
   /* 数据异常页「重置本机存档」：主进程的 v2 存档也要一起清，否则重载又把坏数据读回来 */
-  autosaveClear: () => ipcRenderer.invoke('autosave:clear'),
+  autosaveClear: () => invoke('autosave:clear'),
   prefs: {
     get: (key) => {
       try {
@@ -108,73 +130,73 @@ contextBridge.exposeInMainWorld('GBApi', {
       } catch (e) { }
       return null;
     },
-    set: (key, value) => ipcRenderer.invoke('prefs:set', { key: String(key || ''), value: value }).then(function (r) {
+    set: (key, value) => invoke('prefs:set', { key: String(key || ''), value: value }).then(function (r) {
       if (r && r.ok && r.prefs) applySharedPrefsPatch(r.prefs);
       return r || { ok: false };
     }).catch(function () { return { ok: false }; }),
     onChange: (cb) => sub('prefs:changed', (patch) => { try { cb(patch || {}); } catch (e) { } })
   },
-  openProject: () => ipcRenderer.invoke('open-project'),
-  backupList: () => ipcRenderer.invoke('backup:list'),
-  readBackup: (payload) => ipcRenderer.invoke('backup:read', payload),
-  restoreBackup: (payload) => ipcRenderer.invoke('backup:restore', payload),
-  openBackupDir: (id) => ipcRenderer.invoke('backup:open-dir', { id: id || '' }),
-  exportDocx: (payload) => ipcRenderer.invoke('export-docx', payload),
-  exportInd: (payload) => ipcRenderer.invoke('export-ind', payload),
-  exportIndMaterials: (payload) => ipcRenderer.invoke('export-ind-materials', payload),
-  exportIndShenzhen: (payload) => ipcRenderer.invoke('export-ind-shenzhen', payload),
-  exportIndAll: (payload) => ipcRenderer.invoke('export-ind-all', payload),
-  exportShenzhen: (payload) => ipcRenderer.invoke('export-shenzhen', payload),
-  exportReview: (payload) => ipcRenderer.invoke('export-review', payload),
-  exportChecklist: (payload) => ipcRenderer.invoke('export-checklist', payload),
-  exportMaterials: (payload) => ipcRenderer.invoke('export-materials', payload),
-  exportAll: (payload) => ipcRenderer.invoke('export-all', payload),
+  openProject: () => invoke('open-project'),
+  backupList: () => invoke('backup:list'),
+  readBackup: (payload) => invoke('backup:read', payload),
+  restoreBackup: (payload) => invoke('backup:restore', payload),
+  openBackupDir: (id) => invoke('backup:open-dir', { id: id || '' }),
+  exportDocx: (payload) => invoke('export-docx', payload),
+  exportInd: (payload) => invoke('export-ind', payload),
+  exportIndMaterials: (payload) => invoke('export-ind-materials', payload),
+  exportIndShenzhen: (payload) => invoke('export-ind-shenzhen', payload),
+  exportIndAll: (payload) => invoke('export-ind-all', payload),
+  exportShenzhen: (payload) => invoke('export-shenzhen', payload),
+  exportReview: (payload) => invoke('export-review', payload),
+  exportChecklist: (payload) => invoke('export-checklist', payload),
+  exportMaterials: (payload) => invoke('export-materials', payload),
+  exportAll: (payload) => invoke('export-all', payload),
   onExportProgress: (cb) => sub('export:progress', cb),
   templates: {
-    list: () => ipcRenderer.invoke('tpl:list'),
-    upload: (kind, cfg, aiChoice) => ipcRenderer.invoke('tpl:upload', {
+    list: () => invoke('tpl:list'),
+    upload: (kind, cfg, aiChoice) => invoke('tpl:upload', {
       kind: kind || '', cfg: cfg || null, aiChoice: aiChoice === 'model' ? 'model' : 'local'
     }),
-    remap: (kind, id, cfg, aiChoice) => ipcRenderer.invoke('tpl:remap', {
+    remap: (kind, id, cfg, aiChoice) => invoke('tpl:remap', {
       kind: kind || '', id: id || '', cfg: cfg || null, aiChoice: aiChoice === 'model' ? 'model' : ''
     }),
-    setActive: (kind, id) => ipcRenderer.invoke('tpl:set-active', { kind: kind || '', id: id || '' }),
-    remove: (kind, id) => ipcRenderer.invoke('tpl:remove', { kind: kind || '', id: id || '' })
+    setActive: (kind, id) => invoke('tpl:set-active', { kind: kind || '', id: id || '' }),
+    remove: (kind, id) => invoke('tpl:remove', { kind: kind || '', id: id || '' })
   },
   snippets: {
-    list: () => ipcRenderer.invoke('snippets:list'),
-    add: (items) => ipcRenderer.invoke('snippets:add', { items: Array.isArray(items) ? items : [] }),
-    renameProject: (title, newTitle) => ipcRenderer.invoke('snippets:rename-project', { title: String(title || ''), newTitle: String(newTitle || '') }),
-    update: (kind, clauseId, id, patch) => ipcRenderer.invoke('snippets:update', Object.assign({ kind, clauseId, id }, patch || {})),
-    setBt: (kind, clauseId, id, bt) => ipcRenderer.invoke('snippets:set-bt', { kind, clauseId, id, bt: bt || '' }),
-    remove: (kind, clauseId, id) => ipcRenderer.invoke('snippets:delete', { kind, clauseId, id }),
-    deleteProject: (title) => ipcRenderer.invoke('snippets:delete-project', { title: String(title || '') }),
-    clear: () => ipcRenderer.invoke('snippets:clear'),
-    exportPack: () => ipcRenderer.invoke('snippets:export'),
-    importPack: (clauseId) => ipcRenderer.invoke('snippets:import-pack', { clauseId: clauseId || '' }),
-    pickSources: (jobId) => ipcRenderer.invoke('snippets:pick-sources', { jobId: String(jobId || '') }),
-    cancelPickSources: (jobId) => ipcRenderer.invoke('snippets:cancel-pick', { jobId: String(jobId || '') }),
+    list: () => invoke('snippets:list'),
+    add: (items) => invoke('snippets:add', { items: Array.isArray(items) ? items : [] }),
+    renameProject: (title, newTitle) => invoke('snippets:rename-project', { title: String(title || ''), newTitle: String(newTitle || '') }),
+    update: (kind, clauseId, id, patch) => invoke('snippets:update', Object.assign({ kind, clauseId, id }, patch || {})),
+    setBt: (kind, clauseId, id, bt) => invoke('snippets:set-bt', { kind, clauseId, id, bt: bt || '' }),
+    remove: (kind, clauseId, id) => invoke('snippets:delete', { kind, clauseId, id }),
+    deleteProject: (title) => invoke('snippets:delete-project', { title: String(title || '') }),
+    clear: () => invoke('snippets:clear'),
+    exportPack: () => invoke('snippets:export'),
+    importPack: (clauseId) => invoke('snippets:import-pack', { clauseId: clauseId || '' }),
+    pickSources: (jobId) => invoke('snippets:pick-sources', { jobId: String(jobId || '') }),
+    cancelPickSources: (jobId) => invoke('snippets:cancel-pick', { jobId: String(jobId || '') }),
     onPickProgress: (cb) => sub('snippets:pick-progress', cb)
   },
-  exportListDir: (payload) => ipcRenderer.invoke('export:list-dir', payload),
-  exportMkdir: (payload) => ipcRenderer.invoke('export:mkdir', payload),
-  exportOpenFile: (payload) => ipcRenderer.invoke('export:open-file', payload),
-  exportOpenDir: (payload) => ipcRenderer.invoke('export:open-dir', payload),
-  openPdf: (filePath, page) => ipcRenderer.invoke('open-pdf', { filePath, page }),
-  pickDoc: (opts) => ipcRenderer.invoke('pick-doc', opts),
-  importReport: (filePath) => ipcRenderer.invoke('pick-report', filePath),
-  readDoc: (filePath, opts) => ipcRenderer.invoke('read-doc', filePath, opts),
-  pickDocs: () => ipcRenderer.invoke('pick-docs'),
-  readDocs: (paths, opts) => ipcRenderer.invoke('read-docs', paths, opts),
-  cancelReadDocs: (id) => ipcRenderer.invoke('read-docs-cancel', id),
+  exportListDir: (payload) => invoke('export:list-dir', payload),
+  exportMkdir: (payload) => invoke('export:mkdir', payload),
+  exportOpenFile: (payload) => invoke('export:open-file', payload),
+  exportOpenDir: (payload) => invoke('export:open-dir', payload),
+  openPdf: (filePath, page) => invoke('open-pdf', { filePath, page }),
+  pickDoc: (opts) => invoke('pick-doc', opts),
+  importReport: (filePath) => invoke('pick-report', filePath),
+  readDoc: (filePath, opts) => invoke('read-doc', filePath, opts),
+  pickDocs: () => invoke('pick-docs'),
+  readDocs: (paths, opts) => invoke('read-docs', paths, opts),
+  cancelReadDocs: (id) => invoke('read-docs-cancel', id),
   onReadProgress: (cb) => sub('read-docs:progress', cb),
-  readImage: (filePath) => ipcRenderer.invoke('read-image', filePath),
-  readPdfImages: (filePath, pages) => ipcRenderer.invoke('read-pdf-images', filePath, pages),
-  aiTest: (cfg) => ipcRenderer.invoke('ai-test', cfg),
-  aiChat: (payload) => ipcRenderer.invoke('ai-chat', payload),
-  saveSecret: (value) => ipcRenderer.invoke('secret-save', value),
-  hasSecret: (base) => ipcRenderer.invoke('secret-has', base),
-  clearSecret: () => ipcRenderer.invoke('secret-clear'),
+  readImage: (filePath) => invoke('read-image', filePath),
+  readPdfImages: (filePath, pages) => invoke('read-pdf-images', filePath, pages),
+  aiTest: (cfg) => invoke('ai-test', cfg),
+  aiChat: (payload) => invoke('ai-chat', payload),
+  saveSecret: (value) => invoke('secret-save', value),
+  hasSecret: (base) => invoke('secret-has', base),
+  clearSecret: () => invoke('secret-clear'),
   /* 取真实拖拽文件的本机路径。登记能力用异步 send，绝不在 drop 事件里 sendSync：
      同步 IPC 会卡住渲染线程，主进程正忙或拖入路径在慢盘/网络盘上时整个窗口假死。
      同一渲染进程的 send 会先于随后发起的 invoke（file:read/read-doc 等）到达主进程。 */
@@ -197,12 +219,12 @@ contextBridge.exposeInMainWorld('GBApi', {
     return out;
   },
   update: {
-    info: () => ipcRenderer.invoke('update:info'),
-    config: (patch) => ipcRenderer.invoke('update:config', patch),
-    check: () => ipcRenderer.invoke('update:check'),
-    download: (info) => ipcRenderer.invoke('update:download', info),
-    apply: (payload) => ipcRenderer.invoke('update:apply', payload),
-    publish: (payload) => ipcRenderer.invoke('update:publish', payload),
+    info: () => invoke('update:info'),
+    config: (patch) => invoke('update:config', patch),
+    check: () => invoke('update:check'),
+    download: (info) => invoke('update:download', info),
+    apply: (payload) => invoke('update:apply', payload),
+    publish: (payload) => invoke('update:publish', payload),
     onProgress: (fn) => sub('update:progress', fn),
     onLog: (fn) => sub('update:log', fn)
   },
@@ -216,24 +238,25 @@ contextBridge.exposeInMainWorld('GBApi', {
   /* 退出确认 + 界面记忆 */
   onAskClose: (fn) => subBuffered('app:ask-close', (info) => fn(info || {})),
   ackClose: () => ipcRenderer.send('app:close-ack'),
-  closeApp: (payload) => ipcRenderer.invoke('app:close', payload),
+  closeApp: (payload) => invoke('app:close', payload),
   cancelClose: () => ipcRenderer.send('app:close-cancel'),
   requestCloseWindow: () => ipcRenderer.send('win:request-close'),
-  readTextFile: (filePath) => ipcRenderer.invoke('file:read', filePath),
-  releaseFile: (filePath) => ipcRenderer.invoke('file:release', filePath),
+  readTextFile: (filePath) => invoke('file:read', filePath),
+  adoptOpenFile: (payload) => invoke('file:adopt', payload),
+  releaseFile: (filePath) => invoke('file:release', filePath),
   uiState: {
-    get: () => ipcRenderer.invoke('ui-state:get'),
-    set: (patch) => ipcRenderer.invoke('ui-state:set', patch)
+    get: () => invoke('ui-state:get'),
+    set: (patch) => invoke('ui-state:set', patch)
   },
   /* 多窗口：清单与窗口聚焦 */
-  winList: () => ipcRenderer.invoke('win:query'),
+  winList: () => invoke('win:query'),
   onWinList: (fn) => sub('win:list', (d) => fn(d || {})),
   winLabel: (payload) => ipcRenderer.send('win:label', payload || {}),
-  winFocus: (id) => ipcRenderer.invoke('win:focus', id),
+  winFocus: (id) => invoke('win:focus', id),
   /* 多规范：左上角切换、新建指定规范、跨规范窗口事件 */
-  standardList: () => ipcRenderer.invoke('standard:list'),
-  standardSwitch: (stdId, blank) => ipcRenderer.invoke('standard:switch', { stdId: stdId || '', blank: !!blank }),
-  standardNew: (stdId, blank) => ipcRenderer.invoke('standard:new', { stdId: stdId || '', blank: !!blank }),
+  standardList: () => invoke('standard:list'),
+  standardSwitch: (stdId, blank) => invoke('standard:switch', { stdId: stdId || '', blank: !!blank }),
+  standardNew: (stdId, blank) => invoke('standard:new', { stdId: stdId || '', blank: !!blank }),
   onNewTab: (fn) => subBuffered('win:new-tab', () => fn()),
   onOpenFile: (fn) => subBuffered('win:open-file', (p) => fn(String(p || '')))
 });

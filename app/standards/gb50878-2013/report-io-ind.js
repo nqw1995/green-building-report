@@ -27,10 +27,11 @@
     data = data || root.GB_DATA;
     state = normalizeState(state, data);
     var T = totals(state, data);
-    /* 自评星级（封面/表 1/专篇汇总表）一律按当前数据核算，手填值只是建设目标，不覆盖自评结论 */
-    var starLabel = T.starLabel || '';
-    var starText = levelStars(starLabel);
-    var targetRank = levelRank(canonicalLevel(state.project.level || '')) || T.star || 0;
+    /* 导出等级一律以软件里「项目自评等级」（project.level）为准；
+       按当前数据算出的等级只用于界面/导出前检查提示，不自动覆盖用户选择。 */
+    var declaredLevel = canonicalLevel(state.project.level || '');
+    var starText = levelStars(declaredLevel);
+    var targetRank = levelRank(declaredLevel);
     var chapters = {};
     ['4', '5', '6', '7', '8', '9', '10'].forEach(function (ch) {
       chapters[ch] = {
@@ -69,7 +70,8 @@
     state = normalizeState(state, data);
     var loc = (data.meta && data.meta.loc) || {};
     var T = totals(state, data);
-    var starText = levelStars(T.starLabel);
+    /* 封面、表 1 星级取软件里的项目自评等级 project.level，与 GB/T 50378 导出口径一致 */
+    var starText = levelStars(canonicalLevel(state.project.level || ''));
     var fills = [];
     function txt(l, v) { if (l != null) fills.push({ t: 'text', l: l, v: String(v == null ? '' : v) }); }
     /* 长文本/占位格整体重写：模板里“单击此处输入…”常被拆成多个 run 或带 sdt 编号段，
@@ -81,20 +83,28 @@
       if (opts && opts.splitLines) item.splitLines = true;
       fills.push(item);
     }
-    /* 实际提交材料：序号可编辑（attNos 与行对齐，缺省按行号 1、2、3…），非空行导出为“序号 内容” */
+    /* 实际提交材料：序号可编辑（attNos 与行对齐，缺省按行号 1、2、3…）。
+       按模板单元格内原有预留段逐行导出（空行也保留模板序号），不再跳过空行或整格压成一段；
+       行数取 att 行数 / attCount / attNos 的最大值，超出模板预留行时由引擎克隆模板段继续填。 */
     function attSerial(nos, i) {
       var v = Array.isArray(nos) ? nos[i] : '';
       v = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
       return v || String(i + 1);
     }
-    function numberedAtt(v, nos) {
-      var lines = String(v == null ? '' : v).replace(/\r/g, '').split('\n'), out = [];
-      for (var i = 0; i < lines.length; i++) {
-        var s = String(lines[i] || '').trim();
-        if (!s) continue;
-        out.push(attSerial(nos, i) + ' ' + s);
+    function attExportRows(obj) {
+      obj = obj || {};
+      var lines = String(obj.att == null ? '' : obj.att).replace(/\r/g, '').split('\n');
+      var n = Math.max(lines.length, parseInt(obj.attCount, 10) || 0, Array.isArray(obj.attNos) ? obj.attNos.length : 0);
+      var out = [];
+      for (var i = 0; i < n; i++) {
+        var s = String(lines[i] == null ? '' : lines[i]).trim();
+        out.push(attSerial(obj.attNos, i) + (s ? ' ' + s : ''));
       }
-      return out.join('\n');
+      return out;
+    }
+    function attCell(l, obj) {
+      if (l == null) return;
+      fills.push({ t: 'cellAttRows', l: l, rows: attExportRows(obj) });
     }
     var cover = loc.cover || {};
     longText(cover.name, state.project.name || '');
@@ -125,7 +135,7 @@
     /* 第 3 章基本规定：共用评价要点与实际提交材料 */
     if (loc.basic) {
       if (loc.basic.ev != null) longText(loc.basic.ev, state.basic.ev || '', { splitLines: true });
-      if (loc.basic.att != null) longText(loc.basic.att, numberedAtt(state.basic.att || '', state.basic.attNos));
+      if (loc.basic.att != null) attCell(loc.basic.att, state.basic);
     }
     var ovT = loc.ovTotal || {};
     ['4', '5', '6', '7', '8', '9', '10', '11'].forEach(function (ch) {
@@ -145,7 +155,7 @@
       if (l.ov != null) txt(l.ov, v === '—' ? '—' : scoreTxt);
       if (l.score != null && !c.preNo) txt(l.score, scoreTxt);
       if (l.ev != null) longText(l.ev, st.ev || '', { splitLines: true });
-      if (l.att != null) longText(l.att, numberedAtt(st.att || '', st.attNos));
+      if (l.att != null) attCell(l.att, st);
     });
     return fills;
   }
@@ -156,8 +166,9 @@
     state = normalizeState(state, data);
     var T = totals(state, data);
     var P = state.project || {};
-    /* 自定义模板的最终等级同样只取核算结果，避免手填建设目标被写成自评结论 */
-    var starLabel = T.starLabel || '';
+    /* 自定义模板的最终等级同样只取软件里的项目自评等级 project.level，不由核算结果覆盖 */
+    var declaredLevel = canonicalLevel(P.level || '');
+    var starLabel = declaredLevel || '';
     var chapters = {};
     ['4', '5', '6', '7', '8', '9', '10', '11'].forEach(function (ch) {
       chapters[ch] = round(T.chEarned[ch] || 0, 3);
@@ -205,7 +216,7 @@
         level: starLabel,
         stage: stage
       },
-      summary: { q: T.total, starLabel: starLabel, finalStar: T.star || 0, stage: stage },
+      summary: { q: T.total, starLabel: starLabel, finalStar: levelRank(starLabel), stage: stage },
       chapters: chapters,
       clauses: clauses
     };
@@ -358,6 +369,8 @@
     var out = [], nos = [], custom = false, lineNo = 0;
     docLines(s).forEach(function (l) {
       if (isPlaceholderLine(l)) return;
+      /* 模板预留的空白材料行导出为仅有序号（如“4”），回读时不能当成一条名为“4”的材料 */
+      if (/^(?:[A-Za-z][.．\-]?\d{1,3}(?:[.．\-]\d{1,2})*|\d{1,3}(?:[.．\-]\d{1,2})*|[一二三四五六七八九十]{1,3})[.、．]?$/.test(l)) return;
       lineNo++;
       var no = '';
       var m = attNoMatch(l);
@@ -533,7 +546,7 @@
     if (!lvN && /^[★*]{1,3}$/.test(starRaw)) lvN = starRaw.length;
     if (lvN >= 1 && lvN <= 3) state.project.level = LEVEL_BY_RANK[lvN];
     var T = totals(state, data);
-    return { ok: true, state: state, warnings: warnings, summary: { earned: T.earned, denom: T.denom, converted: T.converted, tech: T.tech, total: T.total, starLabel: T.starLabel } };
+    return { ok: true, state: state, warnings: warnings, summary: { earned: T.earned, denom: T.denom, converted: T.converted, tech: T.tech, total: T.total, starLabel: state.project.level || T.starLabel } };
   }
 
   /* ---------- PDF / 纯文本回读 ---------- */
@@ -898,7 +911,7 @@
     if (missing.length) warnings.push('有 ' + missing.length + ' 条未从报告中识别到自评得分，已留空，请人工核对');
     if (!Object.keys(blocks).length && !scoreCount && !state.project.name) return { ok: false, error: '未从这份报告中识别到工业自评估报告内容' };
     var T = totals(state, data);
-    return { ok: true, state: state, warnings: warnings, summary: { earned: T.earned, denom: T.denom, converted: T.converted, tech: T.tech, total: T.total, starLabel: T.starLabel } };
+    return { ok: true, state: state, warnings: warnings, summary: { earned: T.earned, denom: T.denom, converted: T.converted, tech: T.tech, total: T.total, starLabel: state.project.level || T.starLabel } };
   }
 
   var api = {

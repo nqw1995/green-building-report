@@ -4,6 +4,18 @@
   root.GBAppEvents = function (rawEnv) {
     var env = rawEnv || {};
     var __app = env.app || {};
+  /* 手填自由文本单字段上限与落盘 sanitizeState 共用同一阈值；
+     超长输入（典型为误贴整篇文档）立即截断并提示，避免静默丢字或把存档撑大。 */
+  function clipFieldInput(t) {
+    var max = __app.FREE_TEXT_MAX || 50000;
+    var v = String(t && t.value != null ? t.value : '');
+    if (v.length > max) {
+      v = v.slice(0, max);
+      if (t) t.value = v;
+      if (typeof __app.toast === 'function') __app.toast('单个字段最多 ' + max + ' 字，超出部分已截断');
+    }
+    return v;
+  }
   /* 7.2.15 混合结构自动填值后，同步页面上的分值芯片高亮与计分提示 */
   function t715RefreshUI(c, st) {
     if (!__app.view || !st) return;
@@ -648,20 +660,20 @@
       /* 多行列表：把同一组的输入框按顺序收集成换行文本 */
       var bk = t.dataset.mfK;
       var box2 = document.querySelector('.mf-list[data-mf="' + bk + '"]');
-      var vals = box2 ? [].map.call(box2.querySelectorAll('input'), function (x) { return x.value; }) : [t.value];
+      var vals = box2 ? [].map.call(box2.querySelectorAll('input'), function (x) { return clipFieldInput(x); }) : [clipFieldInput(t)];
       __app.S.project[bk] = vals.join('\n'); __app.save();
       return;
     }
     if (t.dataset && t.dataset.sz) {
-      __app.szZ()[t.dataset.sz] = t.value; __app.save();
+      __app.szZ()[t.dataset.sz] = clipFieldInput(t); __app.save();
       return;
     }
     if (t.dataset && t.dataset.rv) {
-      __app.rvZ()[t.dataset.rv] = t.value; __app.save();
+      __app.rvZ()[t.dataset.rv] = clipFieldInput(t); __app.save();
       return;
     }
     if (t.dataset && t.dataset.p !== undefined) {
-      __app.S.project[t.dataset.p] = t.value; __app.save();
+      __app.S.project[t.dataset.p] = clipFieldInput(t); __app.save();
       if (t.dataset.p === 'level') __app.refreshGradeHint();
       /* 建筑类型会影响住宅/公建条文的计分与显示，改完即时重算当前页并保持原滚动位置与焦点 */
       if (t.dataset.p === 'type') {
@@ -676,7 +688,7 @@
 
     if (t.dataset && t.dataset.scene) {
       __app.S.scene = __app.S.scene || {};
-      __app.S.scene[t.dataset.scene] = t.value;
+      __app.S.scene[t.dataset.scene] = clipFieldInput(t);
       __app.save(); return;
     }
 
@@ -684,7 +696,7 @@
       var kp = t.dataset.tk.split('.');
       __app.S.tech = __app.S.tech || {};
       __app.S.tech[kp[0]] = __app.S.tech[kp[0]] || {};
-      __app.S.tech[kp[0]][kp[1]] = t.value;
+      __app.S.tech[kp[0]][kp[1]] = clipFieldInput(t);
       __app.save(); return;
     }
 
@@ -695,7 +707,8 @@
       var cn = __app.BY[__app.CUR.id], sn = cn ? __app.cs(__app.CUR.id) : null;
       if (cn && sn) {
         var lo = parseFloat(t.dataset.min) || 0, hi = parseFloat(t.dataset.max) || 0;
-        var rawv = t.value.replace(/[^\d.]/g, '');
+        var normVal = __app.normNumText ? __app.normNumText(t.value) : t.value;
+        var rawv = normVal.replace(/[^\d.]/g, '');
         if (rawv !== t.value) t.value = rawv;
         var vn = rawv === '' ? '' : Math.min(Math.max(Math.round(__app.num(rawv)), lo), hi);
         var gapN = parseFloat(t.dataset.gap) || 0;
@@ -723,7 +736,7 @@
       var key = t.dataset.ek;
       if (key) {
         st.ev = st.ev || {};
-        st.ev[key] = t.value;
+        st.ev[key] = clipFieldInput(t);
         if (id === '5.2.1') {
           var m521 = key.match(/^t2_([^_]+)_(\d+)_1$/);
           if (m521 && (+m521[2] % 2 === 1)) __app.iaCheck521Row(m521[1]);
@@ -793,7 +806,7 @@
     if (t.dataset.k === 'att') {
       var r = +t.dataset.r, cc = +t.dataset.c;
       st.att[r] = st.att[r] || ['', '', ''];
-      st.att[r][cc] = t.value;
+      st.att[r][cc] = clipFieldInput(t);
       __app.save();
     }
   });
